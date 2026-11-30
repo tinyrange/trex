@@ -2,6 +2,7 @@ package windows
 
 import (
 	"bytes"
+	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/asn1"
@@ -87,5 +88,43 @@ func TestPEPageHashes(t *testing.T) {
 	mutated, err := pePageHashes(data)
 	if err != nil || bytes.Equal(mutated[36:72], hashes[36:72]) {
 		t.Fatal("mapped page mutation was missed")
+	}
+}
+
+func TestLegacyPageHashes(t *testing.T) {
+	data := signingTestPE(0x8664)
+	hashes, err := pePageHashesWithDigest(data, peSHA1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const stride = 4 + sha1.Size
+	if len(hashes) != 4*stride {
+		t.Fatalf("wrong number of legacy page records: %d", len(hashes))
+	}
+	section := make([]byte, 4096)
+	copy(section, data[0x200:0x300])
+	want := sha1.Sum(section)
+	if binary.LittleEndian.Uint32(hashes[stride:]) != 0x200 || !bytes.Equal(hashes[stride+4:2*stride], want[:]) {
+		t.Fatal("wrong first section offset or SHA-1 page hash")
+	}
+	if binary.LittleEndian.Uint32(hashes[3*stride:]) != 0x400 || !bytes.Equal(hashes[3*stride+4:], make([]byte, sha1.Size)) {
+		t.Fatal("wrong final legacy page record")
+	}
+	var image struct {
+		Flags asn1.BitString
+		File  struct {
+			Moniker struct{ ClassID, Data []byte } `asn1:"tag:1"`
+		} `asn1:"tag:0"`
+	}
+	unmarshalSigningTest(t, pePageHashImageData(hashes, peSHA1), &image)
+	var attrs []testAttribute
+	rest, err := asn1.UnmarshalWithParams(image.File.Moniker.Data, &attrs, "set")
+	if err != nil || len(rest) != 0 || len(attrs) != 1 || attrs[0].Type.String() != "1.3.6.1.4.1.311.2.3.1" || len(attrs[0].Values) != 1 {
+		t.Fatal("expected a V1 page hash attribute", err)
+	}
+	var embedded []byte
+	unmarshalSigningTest(t, attrs[0].Values[0].FullBytes, &embedded)
+	if !bytes.Equal(embedded, hashes) {
+		t.Fatal("legacy page table changed during encoding")
 	}
 }

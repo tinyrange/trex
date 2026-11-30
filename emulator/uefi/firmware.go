@@ -199,3 +199,20 @@ func (m *Machine) AttachDevice(device block.Device, opts BlockOptions) (uint64, 
 func (f *Firmware) AttachBlockPartition(parent uint64, offset, size int64, path []byte, handle uint64) (uint64, error) {
 	return f.machine.AttachBlockPartition(parent, offset, size, path, handle)
 }
+
+// AllocateRuntimeMemory reserves pages whose EFI descriptor and runtime
+// attribute survive ExitBootServices. The CPU owner supplies their contents.
+func (f *Firmware) AllocateRuntimeMemory(size int, executable bool) (uint64, error) {
+	if size <= 0 || f.machine.exited {
+		return 0, fmt.Errorf("uefi: invalid runtime allocation")
+	}
+	typ := uint64(6)
+	if executable {
+		typ = 5
+	}
+	p := f.machine.allocate(1, typ, (uint64(size)+page-1)/page, ^uint64(0))
+	if p == 0 {
+		return 0, fmt.Errorf("uefi: out of runtime memory")
+	}
+	return p, nil
+}

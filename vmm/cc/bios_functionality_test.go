@@ -49,3 +49,21 @@ func TestVGAFunctionalityPagedBuffer(t *testing.T) {
 		t.Fatal("invalid query wrote caller memory")
 	}
 }
+
+func TestVGAModeReplacesFirmwareScanout(t *testing.T) {
+	p, _, _ := pagedBIOSFixture(t)
+	p.vga = newVGA(make([]byte, 32768))
+	p.framebuffer = make([]byte, 4096)
+	copy(p.framebuffer, []byte{'T', 'R', 'F', '1', 1})
+	r := x86state.Registers{Rax: 0x12}
+	if carry, err := p.videoBIOS(&r); err != nil || carry {
+		t.Fatalf("INT10: %v %v", carry, err)
+	}
+	if binary.LittleEndian.Uint32(p.framebuffer[4:]) != 0 || string(p.framebuffer[:4]) != "TRF1" {
+		t.Fatalf("unexpected scanout header %x", p.framebuffer[:8])
+	}
+	frame, err := p.capture()
+	if err != nil || frame.Bounds().Dx() != 640 || frame.Bounds().Dy() != 480 {
+		t.Fatalf("wrong VGA capture: %v %v", frame, err)
+	}
+}

@@ -32,6 +32,8 @@ func (r request) execute() {
 }
 
 type driver struct {
+	recordMu       sync.Mutex
+	recording      *ccRecording
 	backend        *Backend
 	runSlots       chan struct{}
 	entered        bool
@@ -437,6 +439,11 @@ func (d *driver) Powerdown(ctx context.Context) error {
 func (d *driver) Close(ctx context.Context) error {
 	d.cancel()
 	d.cancelCPUs()
+	d.recordMu.Lock()
+	if d.recording != nil {
+		_ = d.recording.Close()
+	}
+	d.recordMu.Unlock()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -503,21 +510,25 @@ func (d *driver) Capture(ctx context.Context) (*image.RGBA, error) {
 
 func (d *driver) CaptureInto(ctx context.Context, dst *image.RGBA) (*image.RGBA, error) {
 	var frame *image.RGBA
-	reply, err := d.submit(ctx, func() error {
+	err := d.readDisplay(ctx, func() error {
 		var err error
 		frame, err = d.pc.captureInto(dst)
 		return err
 	})
+	return frame, err
+}
+
+func (d *driver) readDisplay(ctx context.Context, fn func() error) error {
+	reply, err := d.submit(ctx, fn)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	// After submission, a canceled request either exits before capture or
-	// completes its in-progress copy before the caller can reuse dst.
+	// Wait for the CPU loop to release caller-owned buffers even on cancellation.
 	select {
 	case err := <-reply:
-		return frame, err
+		return err
 	case <-d.done:
-		return nil, &vmm.Error{Code: vmm.ErrorState, Message: "cc VM is closed"}
+		return &vmm.Error{Code: vmm.ErrorState, Message: "cc VM is closed"}
 	}
 }
 

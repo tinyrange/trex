@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	channelpkg "github.com/tinyrange/trex/channel"
 	"github.com/tinyrange/trex/storage"
 	starfile "github.com/tinyrange/trex/storage/star"
 	vmmapi "github.com/tinyrange/trex/vmm"
+	"github.com/tinyrange/trex/vmm/rawvideo"
 )
 
 // All process details stay in the native QEMU backend. FFmpeg only receives
@@ -225,132 +225,20 @@ func (r *qemuRecording) run(processCtx, captureCtx context.Context, binary strin
 	}
 }
 func (r *qemuRecording) frames(ctx, life context.Context, w io.Writer, capture func(context.Context) (image.Image, error)) error {
-	period := time.Second / time.Duration(r.options.FPS)
-	maxFrames := int64(r.options.Duration / period)
-	if maxFrames < 1 {
-		maxFrames = 1
-	}
-	start := r.started
-	var previous []byte
-	var count int64
-	emit := func(frame []byte, duplicate bool) error {
-		if err := channelpkg.WriteAll(w, frame); err != nil {
-			return err
-		}
-		count++
+	return rawvideo.Stream(ctx, life, w, r.options, r.started, capture, func(count int64, duplicate bool) {
 		if count == 1 && r.first != nil {
 			close(r.first)
 		}
 		r.mu.Lock()
+		defer r.mu.Unlock()
 		r.stats.Frames = count
 		if duplicate {
 			r.stats.Duplicated++
 		}
-		r.stats.Elapsed = time.Since(start)
-		r.mu.Unlock()
-		return nil
-	}
-	for count < maxFrames {
-		delay := time.Until(start.Add(time.Duration(count) * period))
-		if delay > 0 {
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil
-			case <-timer.C:
-			}
-		}
-		if ctx.Err() != nil {
-			return nil
-		}
-		shotCtx, cancel := context.WithTimeout(life, 3*time.Second)
-		img, err := capture(shotCtx)
-		cancel()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return fmt.Errorf("recording capture: %w", err)
-		}
-		frame, err := recordingRGB(img, r.options.Width, r.options.Height)
-		if err != nil {
-			return err
-		}
-		// Do not accelerate guest time when capture or encoding misses deadlines.
-		// Fill missed slots with the last observed frame and report those duplicates.
-		target := int64(time.Since(start) / period)
-		if target-count > int64(r.options.FPS)*5 {
-			return fmt.Errorf("recording fell more than five seconds behind real time")
-		}
-		if previous == nil {
-			previous = frame
-		}
-		for count < target && count < maxFrames {
-			if err := emit(previous, true); err != nil {
-				return err
-			}
-		}
-		if count < maxFrames {
-			if err := emit(frame, false); err != nil {
-				return err
-			}
-		}
-		previous = frame
-	}
-	return nil
+		r.stats.Elapsed = time.Since(r.started)
+	})
 }
 
-// Fit the guest raster into a fixed black canvas. Only integer upscales are
-// allowed: fractional enlargement gives pixel text uneven stroke widths. A
-// source larger than the canvas still uses nearest-neighbor downscaling.
-// Lossless refers to encoding this canvas, not to reversing downscaling.
-func recordingRGB(src image.Image, width, height int) ([]byte, error) {
-	b := src.Bounds()
-	sw, sh := b.Dx(), b.Dy()
-	if sw < 1 || sh < 1 || sw > 16384 || sh > 16384 {
-		return nil, fmt.Errorf("invalid source raster")
-	}
-	dw, dh := width, height
-	if int64(sw)*int64(height) > int64(sh)*int64(width) {
-		dh = sh * width / sw
-	} else {
-		dw = sw * height / sh
-	}
-	if sw <= width && sh <= height {
-		scale := min(width/sw, height/sh)
-		dw, dh = sw*scale, sh*scale
-	}
-	if dw < 1 {
-		dw = 1
-	}
-	if dh < 1 {
-		dh = 1
-	}
-	out := make([]byte, width*height*3)
-	ox, oy := (width-dw)/2, (height-dh)/2
-	if rgba, ok := src.(*image.RGBA); ok {
-		for y := 0; y < dh; y++ {
-			row := (y * sh / dh) * rgba.Stride
-			for x := 0; x < dw; x++ {
-				si := row + (x*sw/dw)*4
-				di := ((oy+y)*width + ox + x) * 3
-				copy(out[di:di+3], rgba.Pix[si:si+3])
-			}
-		}
-		return out, nil
-	}
-	for y := 0; y < dh; y++ {
-		for x := 0; x < dw; x++ {
-			red, green, blue, _ := src.At(b.Min.X+x*sw/dw, b.Min.Y+y*sh/dh).RGBA()
-			i := ((oy+y)*width + ox + x) * 3
-			out[i] = byte(red >> 8)
-			out[i+1] = byte(green >> 8)
-			out[i+2] = byte(blue >> 8)
-		}
-	}
-	return out, nil
-}
 func (r *qemuRecording) Stop(ctx context.Context) (storage.File, error) {
 	r.stop()
 	select {

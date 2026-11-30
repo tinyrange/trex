@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/tinyrange/trex/storage"
+	"io"
 	"time"
 )
 
@@ -47,4 +48,11 @@ type Recording interface {
 }
 type RecordingDriver interface {
 	Record(context.Context, RecordingOptions) (Recording, error)
+}
+
+// FrameRecordingDriver writes complete uncompressed RGB24 frames into an owned
+// channel. Duration bounds the stream. Maximum and Lossless apply only to
+// encoded file output. Stop finalizes the stream and returns a nil file.
+type FrameRecordingDriver interface {
+	RecordFrames(context.Context, RecordingOptions, io.WriteCloser) (Recording, error)
 }

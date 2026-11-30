@@ -5664,9 +5664,9 @@ Observes read/write/zero completed bytes and exact unique byte unions without ad
 
 ### `block.overlay`
 
-`block.overlay(base, max_dirty_bytes=128MiB, chunk_size=64KiB, trace_operations=0, coverage_ranges=0)`
+`block.overlay(base, max_dirty_bytes=128MiB, chunk_size=64KiB, trace_operations=0, coverage_ranges=0, compress=False)`
 
-Creates a bounded writable copy-on-write layer over a base block device. Writes affect the overlay, leaving the base unchanged; max_dirty_bytes bounds retained changes. Optional coverage_ranges (0 disables, maximum 1048576) bounds exact unions of successful read and write/zero byte ranges separately. stats.unique_read_bytes and unique_write_bytes include repeated accesses only once, including writes equal to the base. coverage_complete is false when disabled or either union exceeds its range bound; after overflow affected counts remain frozen lower bounds. No I/O behavior changes on observation overflow.
+Creates a bounded writable copy-on-write layer over a base block device. Writes affect the overlay, leaving the base unchanged; max_dirty_bytes bounds retained changes. With compress=True the overlay retains independently Zstandard-compressed chunks in memory. The dirty limit counts logical changed bytes. Optional coverage_ranges (0 disables, maximum 1048576) bounds exact unions of successful read and write/zero byte ranges separately. stats.unique_read_bytes and unique_write_bytes include repeated accesses only once, including writes equal to the base. coverage_complete is false when disabled or either union exceeds its range bound; after overflow affected counts remain frozen lower bounds. No I/O behavior changes on observation overflow.
 
 ### `block.temporary_overlay`
 
@@ -5682,9 +5682,9 @@ Returns a read-only file view of a live block device. Later device changes remai
 
 ### `cc.backend`
 
-`cc.backend(acpi=False, pci_ide=False, pci_display=False, virtio_gpu=False, hpet=False, uefi=False, usb=False, sb16=False, ide_model='synthetic', ide_dma=True, overlay_limit=268435456, run_timeout=30.0, private_apple_isa=False) -> vmm_backend`
+`cc.backend(acpi=False, pci_ide=False, pci_display=False, virtio_gpu=False, hpet=False, uefi=False, usb=False, sb16=False, ide_model='synthetic', ide_dma=True, overlay_limit=268435456, run_timeout=30.0, private_apple_isa=False, nested_vmx=False) -> vmm_backend`
 
-Creates an in-process CrumbleCracker backend for Linux/amd64 KVM or native macOS ARM64 HVF. ARM64 uses explicit CPU/load state and an optional caller-composed vmm.arm64_platform. The native loop dispatches MMIO, optional polling/lifecycle hooks and platform HVC before PSCI; it has no board map or OEM service policy. Native protocol devices receive placement, backing and wiring from the platform factory. run_timeout bounds ARM64 execution in seconds (default 30). private_apple_isa=True selects HVF private ISA level 3 before VM creation and requires com.apple.private.hypervisor on a configured host; this host option is independent of board selection and nested EL2. ARM64 is headless and supports one CPU, named byte channels and snapshot-backed block resources. RAM must align to host pages; memory protection applies to both guest CPU access and emulated DMA. PC devices and Intel symbol/disassembly helpers below apply to x86 guests. The i386 and x86_64 platforms provide Go BIOS services, one ATA disk, VGA capture and PS/2 input. ACPI is automatic for x86_64 and optional for i386. uefi=True selects native Go UEFI for x86_64 GPT disks, enables PCI IDE, and provides a 1280x720 GOP framebuffer. Native UEFI PCs accept cpus=1..4 as one package without SMT; other PC profiles remain single-CPU. All-core pause/stop/capture barriers precede inspection and teardown. cc.v1.cpus() returns per-core register summaries; state/read_virtual use CPU0, and breakpoint/step require one CPU. RAM supports 16 MiB through 8 GiB for x86_64 BIOS/direct Darwin, 3 GiB for i386, or 16 GiB with uefi=True. usb=True on x86_64 enables a UHCI keyboard and absolute pointer with wheel; PS/2 keyboard fallback remains until USB enumeration. RAM beyond 3 GiB is mapped above 4 GiB, leaving the PCI MMIO window unmapped as RAM. hpet=True adds a 100 MHz HPET with three comparators and enables ACPI. pci_display=True exposes the 1234:cc02 TRF1 PCI framebuffer at bus 0 device 2, with an 8 MiB BAR at 0xe0000000; it requires a compatible guest display driver. virtio_gpu=True adds a native 2D virtio-MMIO display on x86_64 UEFI, with guest scanout available to capture. pci_ide enables ACPI and a generic PCI IDE controller with PIO and bus-master DMA; ide_dma=False selects a PIO-only disk. ide_model='synthetic' preserves the generic compatibility controller; 'ich7-pata' requires PCI IDE and selects the 8086:27df profile with one primary disk, compatibility IRQ14 and native INTA routed to GSI16. The secondary channel has no disk. Timing registers are recorded; electrical cable timing is not simulated. The cc.v1 extension provides bounded read_virtual, original kernel symbol lookup and read-only disassemble observations for direct Darwin boot. overlay_limit bounds dirty snapshot memory in bytes (default 256 MiB). vmm.start creates the guest from portable memory and disk intent.
+Creates an in-process CrumbleCracker backend for Linux/amd64 KVM or native macOS ARM64 HVF. For direct Linux x86-64 boot, nested_vmx=True exposes Intel VMX when the accelerator supports it. ARM64 uses explicit CPU/load state and an optional caller-composed vmm.arm64_platform. The native loop dispatches MMIO, optional polling/lifecycle hooks and platform HVC before PSCI; it has no board map or OEM service policy. Native protocol devices receive placement, backing and wiring from the platform factory. run_timeout bounds ARM64 execution in seconds (default 30). private_apple_isa=True selects HVF private ISA level 3 before VM creation and requires com.apple.private.hypervisor on a configured host; this host option is independent of board selection and nested EL2. ARM64 is headless and supports one CPU, named byte channels and snapshot-backed block resources. RAM must align to host pages; memory protection applies to both guest CPU access and emulated DMA. PC devices and Intel symbol/disassembly helpers below apply to x86 guests. The i386 and x86_64 platforms provide Go BIOS services, one ATA disk, VGA capture and PS/2 input. ACPI is automatic for x86_64 and optional for i386. uefi=True selects native Go UEFI for x86_64 GPT disks, enables PCI IDE, and provides a 1280x720 GOP framebuffer. Native UEFI PCs accept cpus=1..4 as one package without SMT; other PC profiles remain single-CPU. All-core pause/stop/capture barriers precede inspection and teardown. cc.v1.cpus() returns per-core register summaries; state/read_virtual use CPU0, and breakpoint/step require one CPU. RAM supports 16 MiB through 8 GiB for x86_64 BIOS/direct Darwin, 3 GiB for i386, or 16 GiB with uefi=True. usb=True on x86_64 enables a UHCI keyboard and absolute pointer with wheel; PS/2 keyboard fallback remains until USB enumeration. RAM beyond 3 GiB is mapped above 4 GiB, leaving the PCI MMIO window unmapped as RAM. hpet=True adds a 100 MHz HPET with three comparators and enables ACPI. pci_display=True exposes the 1234:cc02 TRF1 PCI framebuffer at bus 0 device 2, with an 8 MiB BAR at 0xe0000000; it requires a compatible guest display driver. virtio_gpu=True adds a native 2D virtio-MMIO display on x86_64 UEFI, with guest scanout available to capture. pci_ide enables ACPI and a generic PCI IDE controller with PIO and bus-master DMA; ide_dma=False selects a PIO-only disk. ide_model='synthetic' preserves the generic compatibility controller; 'ich7-pata' requires PCI IDE and selects the 8086:27df profile with one primary disk, compatibility IRQ14 and native INTA routed to GSI16. The secondary channel has no disk. Timing registers are recorded; electrical cable timing is not simulated. The cc.v1 extension provides bounded read_virtual, original kernel symbol lookup and read-only disassemble observations for direct Darwin boot. overlay_limit bounds dirty snapshot memory in bytes (default 256 MiB). vmm.start creates the guest from portable memory and disk intent.
 
 ### `cc.boot_bsd`
 
@@ -5739,6 +5739,12 @@ Native-only web display station for a channel.tn5250 terminal: serves a browser 
 `channel.serve_tn5250_telnet(terminal, address='127.0.0.1:0', public=False) -> telnet_tn5250`
 
 Native-only TN5250 server that lets 5250 emulator programs share a channel.tn5250 terminal's session on a host TCP address (loopback unless public=True). Each client is negotiated (terminal type, binary, end of record), starts from the terminal's current screen, then receives the host's display records; its AID input and System Request/Attention keys go to the host. The terminal keeps answering the host's queries and save requests, so client replies to them are dropped. Call sync() from the machine loop after feeding host bytes and write the returned bytes to the host connection. No authentication: anyone who can connect can use the session.
+
+### `channel.stdout_pipe`
+
+`channel.stdout_pipe() -> byte_channel`
+
+Opens an independent writer to the native command's piped stdout. Pass it to vm.record(output=...) to feed an external rawvideo encoder. Diagnostics use stderr.
 
 ### `channel.tcp_ipv4`
 
@@ -7833,9 +7839,9 @@ Links an in-memory ELF32/i386 cdecl object into a PE32 DLL, executable, or nativ
 
 ### `windows.pe_sign`
 
-`windows.pe_sign(file, identity, replace=False, page_hashes=False) -> bytes`
+`windows.pe_sign(file, identity, replace=False, page_hashes=False, digest='sha256') -> bytes`
 
-Signs a PE32 or PE32+ file with RSA/SHA-256 Authenticode entirely in memory and returns new bytes with an aligned WIN_CERTIFICATE and updated checksum. Preserves sections and overlay data. Existing certificate tables require replace=True. Optional page_hashes=True embeds SHA-256 page hashes. No timestamp, nested signatures, or trust-store changes are generated. See docs/pe-signing.md.
+Signs a PE32 or PE32+ file with RSA/SHA-256 Authenticode entirely in memory and returns new bytes with an aligned WIN_CERTIFICATE and updated checksum. Preserves sections and overlay data. Existing certificate tables require replace=True. Optional page_hashes=True embeds page hashes. The digest defaults to SHA-256. Legacy Windows images can request SHA-1 with digest='sha1'. No timestamp, nested signatures, or trust-store changes are generated. See docs/pe-signing.md.
 
 ### `windows.pe_signature`
 
@@ -8058,7 +8064,7 @@ Retrieves a bounded symbol file from a symbol-server layout using its name and i
 
 ### `windows.test_signing_identity`
 
-`windows.test_signing_identity(subject, not_before, not_after) -> signing identity`
+`windows.test_signing_identity(subject, not_before, not_after, digest='sha256') -> signing identity`
 
 Generates an ephemeral RSA-2048 key and self-signed code-signing certificate. not_before and not_after are explicit Unix seconds supplied by the caller. Returns an opaque identity with a public certificate attribute; does not install trust or change driver-signing policy.
 
@@ -8569,9 +8575,9 @@ Methods and attributes: `directory`, `mode`, `mtime`, `size`.
 
 ### `video_recording` value
 
-Continuous wall-clock video capture, independent of script input. stop() finalizes and returns the MP4 file; repeated stop returns the same video. close() aborts/discards. stats contains frames, duplicated (missed sampling slots filled with the previous frame), elapsed seconds and done. Stop before stopping/closing the VM; VM teardown aborts owned recorders. QEMU requires FFmpeg with libx264; no audio or host display server. Captures into a fixed letterboxed canvas at a fixed rate. Upscaling uses integer factors; sources larger than the canvas downscale with nearest-neighbor. Default is 1440x900/30fps, libx264 CRF10/YUV420. lossless=True uses libx264rgb CRF0/RGB without color subsampling; the encoded canvas is pixel-exact, but browser playback is not guaranteed. Guest resolution changes are supported. duration auto-finalizes; output/capture/encoder failures are reported by stop, not silently accepted as success. Bounds: even dimensions 2..4096, at most 4096x2160 pixels, 1..60 fps, maximum 1KiB..512MiB, duration (0,3600] seconds. For boot capture: start_paused=True, recorder=vm.record(), vm.resume(), then video=recorder.stop().
+Continuous wall-clock video capture, independent of script input. CC writes RGB24 frames to the supplied output channel and stop() returns None. For QEMU, stop() finalizes and returns the MP4 file. close() aborts/discards. stats contains frames, duplicated (missed sampling slots filled with the previous frame), elapsed seconds and done. Stop before stopping/closing the VM; VM teardown aborts owned recorders. QEMU requires FFmpeg with libx264; no audio or host display server. Captures into a fixed letterboxed canvas at a fixed rate. Upscaling uses integer factors; sources larger than the canvas downscale with nearest-neighbor. Default is 1440x900/30fps, libx264 CRF10/YUV420. lossless=True uses libx264rgb CRF0/RGB without color subsampling; the encoded canvas is pixel-exact, but browser playback is not guaranteed. Guest resolution changes are supported. duration auto-finalizes; output/capture/encoder failures are reported by stop, not silently accepted as success. Bounds: even dimensions 2..4096, at most 4096x2160 pixels, 1..60 fps, maximum 1KiB..512MiB, duration (0,3600] seconds. For boot capture: start_paused=True, recorder=vm.record(), vm.resume(), then video=recorder.stop().
 
-Methods and attributes: `close()`, `stats`, `stop() -> file`.
+Methods and attributes: `close()`, `stats`, `stop() -> file or None`.
 
 ### `vm` value
 

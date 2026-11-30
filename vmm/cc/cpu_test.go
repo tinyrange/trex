@@ -182,3 +182,28 @@ func TestAMDPortableSMPFeatureControl(t *testing.T) {
 		t.Fatal("AP must reuse machine-owner policy:", err)
 	}
 }
+
+func TestNestedVMXRequiresIntelAndAcceleratorSupport(t *testing.T) {
+	cpu := &cpuidTestCPU{input: []x86state.CPUIDEntry{{Function: 0, Eax: 7, Ebx: 0x756e6547, Edx: 0x49656e69, Ecx: 0x6c65746e}, {Function: 1, Ecx: 1 << 5}, {Function: 0x80000001, Edx: 1 << 29}}}
+	if err := configurePCFeatures(cpu, true, 0, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, leaf := range cpu.output {
+		if leaf.Function == 1 {
+			found = leaf.Ecx&(1<<5) != 0
+		}
+	}
+	if !found {
+		t.Fatal("missing VMX on explicit request")
+	}
+	cpu.input[1].Ecx = 0
+	if err := configurePCFeatures(cpu, true, 0, 1, true); err == nil {
+		t.Fatal("invented VMX support")
+	}
+	cpu.input[1].Ecx = 1 << 5
+	cpu.input[0].Ebx = 0x68747541
+	if err := configurePCFeatures(cpu, true, 0, 1, true); err == nil {
+		t.Fatal("accepted non-Intel VMX")
+	}
+}

@@ -3,6 +3,7 @@ package star
 import (
 	"context"
 	"fmt"
+	channelstar "github.com/tinyrange/trex/channel/star"
 	starvalue "github.com/tinyrange/trex/script/value"
 	"github.com/tinyrange/trex/storage"
 	starfile "github.com/tinyrange/trex/storage/star"
@@ -13,8 +14,9 @@ import (
 
 func (v *vmmSessionValue) recordBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	o := vmmapi.RecordingOptions{Width: 1440, Height: 900, FPS: 30, Maximum: 64 << 20}
+	var output *channelstar.Value
 	duration := starvalue.Number(600)
-	if err := starlark.UnpackArgs("record", args, kwargs, "width?", &o.Width, "height?", &o.Height, "fps?", &o.FPS, "maximum?", &o.Maximum, "duration?", &duration, "lossless?", &o.Lossless); err != nil {
+	if err := starlark.UnpackArgs("record", args, kwargs, "width?", &o.Width, "height?", &o.Height, "fps?", &o.FPS, "maximum?", &o.Maximum, "duration?", &duration, "lossless?", &o.Lossless, "output?", &output); err != nil {
 		return nil, err
 	}
 	if duration <= 0 || duration > 3600 {
@@ -24,13 +26,23 @@ func (v *vmmSessionValue) recordBuiltin(_ *starlark.Thread, _ *starlark.Builtin,
 	if err := o.Validate(); err != nil {
 		return nil, err
 	}
-	driver, ok := v.driver.(vmmapi.RecordingDriver)
-	if !ok {
-		return nil, unsupportedVMM("video recording")
-	}
 	ctx, cancel := context.WithTimeout(v.ctx, 30*time.Second)
 	defer cancel()
-	recording, err := driver.Record(ctx, o)
+	var recording vmmapi.Recording
+	var err error
+	if output != nil {
+		driver, ok := v.driver.(vmmapi.FrameRecordingDriver)
+		if !ok {
+			return nil, unsupportedVMM("raw video recording")
+		}
+		recording, err = driver.RecordFrames(ctx, o, output)
+	} else {
+		driver, ok := v.driver.(vmmapi.RecordingDriver)
+		if !ok {
+			return nil, unsupportedVMM("encoded video recording")
+		}
+		recording, err = driver.Record(ctx, o)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -67,6 +79,9 @@ func (v *recordingValue) Attr(name string) (starlark.Value, error) {
 			f, err := v.recording.Stop(ctx)
 			if err != nil {
 				return nil, err
+			}
+			if f == nil {
+				return starlark.None, nil
 			}
 			return &recordingFile{File: f}, nil
 		}), nil
