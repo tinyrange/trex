@@ -21,12 +21,30 @@ func configureCPUArchitecture(cpu hypervisor.X86, longMode bool) error {
 }
 
 func configureCPUTopology(cpu hypervisor.X86, longMode bool, id, count int) error {
+	return configurePCFeatures(cpu, longMode, id, count, false)
+}
+
+func configurePCFeatures(cpu hypervisor.X86, longMode bool, id, count int, nestedVMX bool) error {
 	if count < 1 || count > 4 || id < 0 || id >= count {
 		return fmt.Errorf("invalid PC CPU topology")
 	}
 	entries, err := cpu.SupportedCPUID()
 	if err != nil {
 		return err
+	}
+	if nestedVMX {
+		vendor, vmx := false, false
+		for _, leaf := range entries {
+			switch leaf.Function {
+			case 0:
+				vendor = leaf.Ebx == 0x756e6547 && leaf.Edx == 0x49656e69 && leaf.Ecx == 0x6c65746e
+			case 1:
+				vmx = leaf.Ecx&(1<<5) != 0
+			}
+		}
+		if !longMode || !vendor || !vmx {
+			return fmt.Errorf("accelerator does not offer Intel VMX")
+		}
 	}
 	// With SMP topology, the portable Intel identity has a basic leaf range
 	// including leaf 7. Windows then reads FEATURE_CONTROL even without VMX.
@@ -99,7 +117,11 @@ func configureCPUTopology(cpu hypervisor.X86, longMode bool, id, count int) erro
 			// describes one package with no SMT. AMD64 guests may use the
 			// SSE4 instruction family and 16-byte atomic operations.
 			if longMode {
-				entry.Ecx &= 1<<0 | 1<<9 | 1<<13 | 1<<19 | 1<<20 | 1<<23 // SSE3, SSSE3, CX16, SSE4.1/4.2, POPCNT.
+				mask := uint32(1<<0 | 1<<9 | 1<<13 | 1<<19 | 1<<20 | 1<<23)
+				if nestedVMX {
+					mask |= 1 << 5
+				}
+				entry.Ecx &= mask // SSE3, SSSE3, CX16, SSE4.1/4.2, POPCNT.
 			} else {
 				entry.Ecx = 0
 			}

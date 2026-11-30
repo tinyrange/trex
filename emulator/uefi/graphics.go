@@ -61,7 +61,10 @@ func (f *Firmware) graphicsCall(name string, a [10]uint64) (uint64, error) {
 		if uint32(a[1]) != 0 || a[2] == 0 || a[3] == 0 {
 			return invalidParameter, nil
 		}
-		p := m.allocate(0, 4, 1, 0)
+		// QueryMode returns caller-owned pool memory. Allocate from the high
+		// end so transient firmware buffers do not consume the loader's
+		// next low fixed-address allocation from its last memory map.
+		p := m.allocate(1, 4, 1, ^uint64(0))
 		if p == 0 {
 			return outOfResources, nil
 		}

@@ -66,6 +66,8 @@ type Options struct {
 	// DevicePath identifies the volume from which the EFI image was loaded.
 	// It is a serialized EFI_DEVICE_PATH_PROTOCOL, including its end node.
 	DevicePath []byte
+	// LoadOptions is the original application-specific byte buffer.
+	LoadOptions []byte
 	// Observe runs synchronously. It may inspect state and register verified
 	// rewrites, but must not re-enter Run or change guest CPU/RAM. Returning an
 	// error stops execution, for example when an observation budget fills.
@@ -268,6 +270,18 @@ func (m *Machine) loadImage(pe *peimage.Image) (uint64, uint64, error) {
 	copy(filePath[len(filePath)-4:], []byte{0x7f, 0xff, 4, 0})
 	m.put(m.ramBase+0x2000, filePath)
 	m.u64(loaded+32, m.ramBase+0x2000)
+	if n := uint64(len(m.opts.LoadOptions)); n != 0 {
+		if n > 0xffffffff {
+			return 0, 0, fmt.Errorf("uefi: load options exceed 32-bit size")
+		}
+		address := m.allocate(0, 2, (n+page-1)/page, 0)
+		if address == 0 {
+			return 0, 0, fmt.Errorf("uefi: no space for load options")
+		}
+		m.put(address, m.opts.LoadOptions)
+		m.u32(loaded+48, uint32(n))
+		m.u64(loaded+56, address)
+	}
 	m.u64(loaded+64, base)
 	m.u64(loaded+72, uint64(len(pe.Data)))
 	m.u32(loaded+80, 1)

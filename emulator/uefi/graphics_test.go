@@ -18,6 +18,17 @@ func TestGraphicsBlitStrideOverlapAndBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := f.graphics.protocol
+	// A loader may already have selected the next conventional page using
+	// an earlier memory map. QueryMode hands back an independent pool buffer.
+	low := p + page
+	status, err := f.graphicsCall("GOP.QueryMode", [10]uint64{p, 0, p + 240, p + 248})
+	modeInfo := m.read64(p + 248)
+	if err != nil || status != 0 || m.read64(p+240) != 36 || modeInfo <= low || !m.free(modeInfo, 1) {
+		t.Fatalf("QueryMode buffer %#x, status %#x, error %v", modeInfo, status, err)
+	}
+	if got := m.allocate(2, 2, 1, low); got != low {
+		t.Fatalf("next low loader page %#x is unavailable", low)
+	}
 	devicePath := m.protocols[p][devicePathGUID]
 	path := m.get(devicePath, 24)
 	if devicePath == 0 || path[0] != 1 || path[2] != 20 || !bytes.Equal(path[20:], []byte{0x7f, 0xff, 4, 0}) {

@@ -27,7 +27,9 @@ type Backend struct {
 	ACPI, PCIIDE, HPET, UEFI bool
 	// PCIDisplay exposes the TRF1 aperture as the 1234:cc02 PCI display device.
 	PCIDisplay bool
-	VirtioGPU  bool
+	// NestedVMX exposes accelerator-supported Intel VMX to a directly booted Linux guest.
+	NestedVMX bool
+	VirtioGPU bool
 	// USB enables the UHCI keyboard and absolute pointer.
 	USB bool
 	// SB16 opts into ISA DSP 4.05 PCM with DMA1/5 and bounded capture.
@@ -55,7 +57,7 @@ func Capabilities() []string {
 	return pcCapabilities()
 }
 func pcCapabilities() []string {
-	return []string{"boot.darwin", "boot.linux", "boot.amd64", "disk", "disk.bus.ide", "disk.bus.nvme", "disk.snapshot", "disk.geometry.chs", "display.capturable", "screenshot", "input.key", "input.pointer", "lifecycle.pause", "lifecycle.stop", "extension.cc.v1", "network.ethernet", "channel.shared-memory", "channel.serial"}
+	return []string{"boot.darwin", "boot.linux", "boot.amd64", "disk", "disk.bus.ide", "disk.bus.nvme", "disk.snapshot", "disk.geometry.chs", "display.capturable", "screenshot", "video.record.raw", "input.key", "input.pointer", "lifecycle.pause", "lifecycle.stop", "extension.cc.v1", "network.ethernet", "channel.shared-memory", "channel.serial"}
 }
 func (b *Backend) ID() string {
 	if b.Name != "" {
@@ -79,6 +81,9 @@ func (b *Backend) Capabilities() []string {
 }
 func (b *Backend) Validate(m vmm.Machine) []vmm.ValidationIssue {
 	if m.Architecture == "arm64" {
+		if b.NestedVMX {
+			return []vmm.ValidationIssue{{Code: "cc.unsupported", Field: "nested_vmx", Message: "nested VMX requires the native Linux x86 accelerator", Backend: b.ID()}}
+		}
 		if b.VirtioGPU {
 			return []vmm.ValidationIssue{{Code: "cc.unsupported", Field: "virtio_gpu", Message: "ACPI virtio graphics requires the x86_64 UEFI platform", Backend: b.ID()}}
 		}
@@ -96,6 +101,9 @@ func (b *Backend) Validate(m vmm.Machine) []vmm.ValidationIssue {
 	}
 	if b.PrivateAppleISA {
 		add("private_apple_isa", "private Apple ISA requires the native ARM64 backend")
+	}
+	if b.NestedVMX && (m.Boot == nil || m.Architecture != "x86_64" || b.CPUFactory != nil || runtime.GOOS != "linux") {
+		add("nested_vmx", "nested VMX requires Linux direct boot with the Linux native x86 accelerator")
 	}
 	if b.VirtioGPU && (!b.UEFI || m.Architecture != "x86_64") {
 		add("virtio_gpu", "ACPI virtio graphics requires the x86_64 UEFI platform")
@@ -116,8 +124,8 @@ func (b *Backend) Validate(m vmm.Machine) []vmm.ValidationIssue {
 		add("ide_model", "ich7-pata requires PCI IDE")
 	}
 	if m.Boot != nil {
-		if m.Architecture != "x86_64" || b.UEFI || m.CPUs != 1 || m.DarwinBoot != nil {
-			add("boot", "Linux direct boot requires a single x86_64 CPU without another boot profile")
+		if m.Architecture != "x86_64" || b.UEFI || m.DarwinBoot != nil {
+			add("boot", "Linux direct boot requires x86_64 without another boot profile")
 		}
 		if err := m.Boot.Validate(); err != nil {
 			add("boot", err.Error())
@@ -173,8 +181,8 @@ func (b *Backend) Validate(m vmm.Machine) []vmm.ValidationIssue {
 	if m.CPUs < 1 || m.CPUs > 4 {
 		add("cpus", "cc PC supports one to four CPUs")
 	}
-	if m.CPUs > 1 && (!b.UEFI || m.Architecture != "x86_64" || m.DarwinBoot != nil) {
-		add("cpus", "multiple CPUs require the x86_64 UEFI PC profile")
+	if m.CPUs > 1 && ((!b.UEFI && m.Boot == nil) || m.Architecture != "x86_64" || m.DarwinBoot != nil) {
+		add("cpus", "multiple CPUs require x86_64 UEFI or Linux direct boot")
 	}
 	maxMemory := int64(pciMemoryBase)
 	if m.Architecture == "x86_64" {
@@ -327,7 +335,7 @@ func (b *Backend) newPlatform(ctx context.Context, m vmm.Machine, disk vmm.Disk)
 		err = configureDarwinCPU(cpu)
 	} else {
 		for id, core := range cpus {
-			if err = configureCPUTopology(core, m.Architecture == "x86_64", id, len(cpus)); err != nil {
+			if err = configurePCFeatures(core, m.Architecture == "x86_64", id, len(cpus), b.NestedVMX); err != nil {
 				break
 			}
 		}

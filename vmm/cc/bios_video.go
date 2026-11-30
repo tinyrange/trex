@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 
+	"github.com/tinyrange/trex/vmm/ramfb"
 	"j5.nz/cc/hypervisor"
 	"j5.nz/cc/hypervisor/x86state"
 )
@@ -125,6 +126,12 @@ func (p *pc) videoBIOS(r *x86state.Registers, segments ...*uint16) (bool, error)
 	case 0:
 		if err := p.vga.setMode(al); err != nil {
 			return false, err
+		}
+		// A successful VGA modeset switches scanout away from the linear
+		// firmware framebuffer. Preserve its pixels and dimension fields
+		// so a later native display modeset can activate it again.
+		if len(p.framebuffer) >= 8 && binary.LittleEndian.Uint32(p.framebuffer) == ramfb.Magic {
+			binary.LittleEndian.PutUint32(p.framebuffer[4:], 0)
 		}
 		p.mode = al & 0x7f
 		p.ram[0x449] = p.mode

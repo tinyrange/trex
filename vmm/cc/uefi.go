@@ -4,16 +4,11 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"strings"
 	"time"
 
-	"github.com/tinyrange/trex/auto/adapter"
 	"github.com/tinyrange/trex/emulator/cpu"
 	"github.com/tinyrange/trex/emulator/uefi"
-	"github.com/tinyrange/trex/filesystem/fat"
-	"github.com/tinyrange/trex/filesystem/gpt"
 	"github.com/tinyrange/trex/memory"
-	"github.com/tinyrange/trex/storage"
 	"github.com/tinyrange/trex/vmm/ramfb"
 	"github.com/tinyrange/trex/windows/guid"
 	"j5.nz/cc/hypervisor/x86state"
@@ -107,56 +102,14 @@ func (m efiMemory) WriteMemory(a uint64, b []byte) error {
 
 func (p *pc) installUEFI() error {
 	source := io.NewSectionReader(p.disk.Device, 0, p.disk.Device.Geometry().Size)
-	partitions, err := gpt.Read(source)
+	boot, err := uefi.OpenBootDisk(source, storageDevicePath(p.nvme != nil))
 	if err != nil {
 		return err
 	}
-	espGUID, _ := guid.Parse("{C12A7328-F81F-11D2-BA4B-00A0C93EC93B}")
-	var image storage.Reader
-	var espIndex int
-	for i, part := range partitions {
-		if part.TypeGUID != espGUID {
-			continue
-		}
-		files, err := fat.Entries(adapter.File(part.File))
-		if err != nil {
-			return err
-		}
-		for _, file := range files {
-			if strings.EqualFold(file.Name, "/EFI/Boot/bootx64.efi") {
-				image = file.File
-				espIndex = i
-				break
-			}
-		}
-		if image != nil {
-			break
-		}
-	}
-	if image == nil {
-		return fmt.Errorf("cc: GPT ESP has no EFI/Boot/bootx64.efi")
-	}
-	diskPath := storageDevicePath(p.nvme != nil)
-	end := []byte{0x7f, 0xff, 4, 0}
-	partPath := func(part gpt.Partition) []byte {
-		b := append([]byte(nil), diskPath...)
-		hd := make([]byte, 42)
-		hd[0] = 4
-		hd[1] = 1
-		hd[2] = 42
-		binary.LittleEndian.PutUint32(hd[4:], part.Index)
-		binary.LittleEndian.PutUint64(hd[8:], uint64(part.StartLBA))
-		binary.LittleEndian.PutUint64(hd[16:], uint64(part.EndLBA-part.StartLBA+1))
-		copy(hd[24:], part.UniqueGUID[:])
-		hd[40] = 2
-		hd[41] = 2
-		b = append(b, hd...)
-		return append(b, end...)
-	}
 	p.efiMemory = &efiMemory{p: p}
-	p.efi, err = uefi.NewFirmware(image, uefi.FirmwareOptions{
+	p.efi, err = uefi.NewFirmware(boot.Image, uefi.FirmwareOptions{
 		PhysicalMemory: efiMemory{p: p},
-		Options: uefi.Options{MemoryBase: 0x10000, Memory: efiPhysicalEnd(uint64(len(p.ram))) - 0x10000, Reservations: efiReservations(uint64(len(p.ram))), TimeUnix: p.started.Unix(), DevicePath: partPath(partitions[espIndex]), Observe: func(e uefi.Event) error {
+		Options: uefi.Options{MemoryBase: 0x10000, Memory: efiPhysicalEnd(uint64(len(p.ram))) - 0x10000, Reservations: efiReservations(uint64(len(p.ram))), TimeUnix: p.started.Unix(), DevicePath: boot.ImageDevicePath(), Observe: func(e uefi.Event) error {
 			if e.Kind == "console" {
 				p.console = append(p.console, []byte(e.Text)...)
 			}
@@ -174,18 +127,8 @@ func (p *pc) installUEFI() error {
 		binary.LittleEndian.PutUint32(p.framebuffer[i*4:], v)
 	}
 	entry := p.efi.Entry()
-	disk, err := p.efi.AttachBlockDevice(p.disk.Device, uefi.BlockOptions{DevicePath: append(append([]byte(nil), diskPath...), end...), ReadOnly: p.disk.ReadOnly})
-	if err != nil {
+	if err = boot.Attach(p.efi, p.disk.Device, p.disk.ReadOnly); err != nil {
 		return err
-	}
-	for i, part := range partitions {
-		handle := uint64(0)
-		if i == espIndex {
-			handle = entry.DeviceHandle
-		}
-		if _, err = p.efi.AttachBlockPartition(disk, part.StartLBA*512, (part.EndLBA-part.StartLBA+1)*512, partPath(part), handle); err != nil {
-			return err
-		}
 	}
 	if _, err = p.efi.InstallConfigurationTable("{8868E871-E4F1-11D3-BC22-0080C73C8881}", p.ram[0xe0000:0xe0000+36], 9); err != nil {
 		return err
@@ -271,6 +214,12 @@ func (p *pc) efiCall() error {
 		record["caller"] = fmt.Sprintf("%#x", binary.LittleEndian.Uint64(caller[:]))
 	} else {
 		record["caller_error"] = e.Error()
+	}
+	if name == "AllocatePages" && args[0] != 0 {
+		var target [8]byte
+		if err := p.efiMemory.ReadMemory(args[3], target[:], cpu.Read); err == nil {
+			record["requested_address"] = fmt.Sprintf("%#x", binary.LittleEndian.Uint64(target[:]))
+		}
 	}
 	status, err := p.efi.Call(address, args)
 	record["status"] = fmt.Sprintf("%#x", status)
