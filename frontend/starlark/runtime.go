@@ -124,6 +124,7 @@ func predeclared() starlark.StringDict {
 	nativeIO := storagenative.Builtins()
 	vmmstar.RegisterBackend("rfe.v1", (&rfeapi.Backend{}).Capabilities())
 	channelBuiltins := channelstar.Builtins()
+	channelBuiltins["stdout_pipe"] = starlark.NewBuiltin("stdout_pipe", channelnative.StdoutPipeBuiltin)
 	channelBuiltins["expose_tcp"] = starlark.NewBuiltin("expose_tcp", channelnative.ExposeTCPBuiltin)
 	channelBuiltins["serve_tn5250"] = starlark.NewBuiltin("serve_tn5250", channelnative.ServeTN5250Builtin)
 	channelBuiltins["serve_tn5250_telnet"] = starlark.NewBuiltin("serve_tn5250_telnet", channelnative.ServeTN5250TelnetBuiltin)

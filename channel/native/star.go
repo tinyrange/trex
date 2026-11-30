@@ -5,6 +5,7 @@ import (
 	channelstar "github.com/tinyrange/trex/channel/star"
 	"github.com/tinyrange/trex/lifecycle"
 	"go.starlark.net/starlark"
+	"os"
 )
 
 func ExposeTCPBuiltin(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -57,4 +58,33 @@ func (b *bridgeValue) Attr(name string) (starlark.Value, error) {
 		}), nil
 	}
 	return nil, nil
+}
+
+// StdoutPipeBuiltin opens an independent writer so stopping a raw capture
+// closes its frame stream without taking ownership of the process stdout.
+func StdoutPipeBuiltin(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if err := starlark.UnpackArgs("stdout_pipe", args, kwargs); err != nil {
+		return nil, err
+	}
+	info, err := os.Stdout.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeNamedPipe == 0 {
+		return nil, fmt.Errorf("stdout_pipe requires stdout to be piped to a reader")
+	}
+	resources, err := lifecycle.ForThread(thread)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile("/dev/stdout", os.O_WRONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	stream := channelstar.New("stdout", f)
+	if _, err = resources.Add(stream); err != nil {
+		_ = stream.Close()
+		return nil, err
+	}
+	return stream, nil
 }

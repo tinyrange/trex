@@ -3,6 +3,7 @@ package qemu
 import (
 	"bytes"
 	"context"
+	"github.com/tinyrange/trex/vmm/rawvideo"
 	"image"
 	"image/color"
 	"image/png"
@@ -42,7 +43,7 @@ func TestRecordingDecodedPixelFidelity(t *testing.T) {
 			o.Height = 64
 			o.Duration = 300 * time.Millisecond
 			o.Lossless = lossless
-			expected, err := recordingRGB(src, o.Width, o.Height)
+			expected, err := rawvideo.RGB(src, o.Width, o.Height, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -126,7 +127,11 @@ func TestRecordedArtifactFidelity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected, err := recordingRGB(img, 1440, 900)
+	width, height := 1440, 900
+	if os.Getenv("TREX_RECORDING_NATIVE_SIZE") == "true" {
+		width, height = img.Bounds().Dx(), img.Bounds().Dy()
+	}
+	expected, err := rawvideo.RGB(img, width, height, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
