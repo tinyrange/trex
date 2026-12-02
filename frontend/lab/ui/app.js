@@ -355,8 +355,29 @@ function addNode(recipeId, x, y, config = {}) {
   const id = uniqueId(r.id);
   const node = { id, name: uniqueName(r.title), recipe: r.id, x: Math.round(x - NODE_W / 2), y: Math.round(y - NODE_H / 2), config: {}, media: {} };
   for (const f of r.fields || []) if (f.default !== undefined && f.key !== "software") node.config[f.key] = clone(f.default);
+  if (recipeId === "vax-vms55") {
+    const members = S.draft.nodes.filter(n => n.recipe === recipeId);
+    const ids = new Set(members.map(n => n.config?.scsID ?? 1025));
+    const names = new Set(members.map(n => n.config?.member ?? "VAXA"));
+    let id = 1025;
+    while (ids.has(id) || names.has("V" + id)) id++;
+    node.config.scsID = id;
+    node.name = node.config.member = "V" + id;
+  }
   Object.assign(node.config, config);
-  mutate((d) => d.nodes.push(node));
+  const clusterPeer = recipeId === "vax-vms55" && S.draft.nodes.find(n => n.recipe === recipeId && n.config?.boot === "cluster");
+  let cable;
+  if (clusterPeer) {
+    const link = S.draft.links.find(l => l.a.node === clusterPeer.id || l.b.node === clusterPeer.id);
+    const sw = link && nodeById(link.a.node === clusterPeer.id ? link.b.node : link.a.node);
+    const port = sw && portLayout(sw).find(p => linkFor(sw.id, p.id) < 0);
+    if (port) {
+      node.config.boot = "cluster";
+      node.media = clone(clusterPeer.media || {});
+      cable = { a: { node: sw.id, port: port.id }, b: { node: id, port: "lan" } };
+    }
+  }
+  mutate((d) => { d.nodes.push(node); if (cable) d.links.push(cable); });
   S.sel.nodes = new Set([id]); S.sel.link = -1;
   renderAll();
   return node;
@@ -1997,7 +2018,7 @@ function openTerminal(nodeId, s, name) {
     build: (w) => {
       const out = el("div", { class: "term" });
       const status = el("span", { class: "note", text: "Connecting…" });
-      const terminal = new Terminal({ cols: 96, rows: 28, scrollback: 1024, fontSize: 13,
+      const terminal = new Terminal({ cols: s.columns || 96, rows: s.rows || 28, scrollback: 1024, fontSize: 13,
         fontFamily: "ui-monospace, SFMono-Regular, Consolas, monospace", cursorBlink: true,
         theme: { background: "#0b0b10", foreground: "#e3e3ea", cursor: "#e3e3ea" } });
       let alive = true, socket, retry;

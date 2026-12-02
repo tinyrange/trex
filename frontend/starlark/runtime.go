@@ -265,6 +265,7 @@ func predeclared() starlark.StringDict {
 				"hfs_build":            starlark.NewBuiltin("hfs_build", filesystemhfs.BuildBuiltin),
 				"ufs":                  starlark.NewBuiltin("ufs", filesystemufs.Builtin),
 				"ods2":                 starlark.NewBuiltin("ods2", filesystemods2.Builtin),
+				"ods2_restore_image":   starlark.NewBuiltin("ods2_restore_image", filesystemods2.RestoreBuiltin),
 				"ultrix_label":         starlark.NewBuiltin("ultrix_label", filesystemultrix.Builtin),
 				"ckd_scan":             starlark.NewBuiltin("ckd_scan", filesystemckd.ScanBuiltin),
 				"ckd_volume":           starlark.NewBuiltin("ckd_volume", filesystemckd.VolumeBuiltin),

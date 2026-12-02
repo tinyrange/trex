@@ -170,6 +170,7 @@ var nativeStarlarkSignatures = map[string]string{
 
 	"emulator.shell.filesystem": "emulator.shell.filesystem(maximum=64MiB) -> unix_filesystem",
 	"emulator.s390":             "emulator.s390(memory=64MiB, cpus=1, mips=50, start='', idle_skip=True, architecture='esa390') -> s390_machine",
+	"emulator.vax":              "emulator.vax(disc, memory=16MiB, writable=False, boot_flags=0, switch=None, mac=\"\") -> record",
 	"emulator.ip24":             "emulator.ip24(rom=None, newport=False) -> ip24_machine",
 	"emulator.ip12":             "emulator.ip12(memory=32MiB, rom=None) -> ip12_machine",
 	"emulator.r3000":            "emulator.r3000(rom, memory=64MiB, nvram=None, station_id=None, start='') -> r3000_machine",
@@ -268,6 +269,7 @@ var nativeStarlarkSignatures = map[string]string{
 	"filesystem.hfs":                    "filesystem.hfs(file, maximum_entries=1M, raw_forks=False) -> record",
 	"filesystem.ufs":                    "filesystem.ufs(file, maximum_entries=1M, maximum_blocks=1M) -> record",
 	"filesystem.ods2":                   "filesystem.ods2(file, maximum_entries=1M, maximum_depth=64) -> record",
+	"filesystem.ods2_restore_image":     "filesystem.ods2_restore_image(saveset, sectors, tracks, cylinders, fixed_files=[]) -> file",
 	"filesystem.ultrix_label":           "filesystem.ultrix_label(file) -> record",
 	"filesystem.ckd_scan":               "filesystem.ckd_scan(file, max_tracks=16777216, max_errors=0) -> record",
 	"filesystem.cms":                    "filesystem.cms(file, cylinder, cylinders=0, directory_origin=0, max_files=100000) -> record",

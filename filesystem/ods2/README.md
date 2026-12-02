@@ -41,3 +41,21 @@ have been read and hashed. All312 logical sizes and SHA-256 hashes also match
 independent Starlark extent reconstruction. This validates file access, not
 nested savesets or record-format conversion.
 All committed test fixtures are constructed, not copied from the media.
+
+## Restoring a VAX system disk
+
+`filesystem.ods2_restore_image(saveset, sectors, tracks, cylinders)`
+constructs a writable-volume layout from a bootable single-volume BACKUP
+image saveset. It preserves file numbers, reuse sequences, directory data
+and RMS attributes. It allocates new extents, builds the primary and alternate
+indexes and allocation bitmaps, and points the saved bootstrap descriptor to
+the restored boot file. The distribution kits omit page and swap contents,
+so the restore allocates zero-filled working space for those files. The
+5.5-2 and 5.5-2H4 B savesets boot on RP06 geometry (22 × 19 × 815).
+
+The optional `fixed_files` argument adds fixed-length RMS files in existing
+directories. The restore assigns file IDs, inserts sorted directory entries and
+allocates the new files. The VAXcluster recipe uses this to install the
+cluster authorization record and operator startup procedure before boot.
+`filesystem.ods2(image).with_label(label)` updates both checksummed home blocks
+in a private view of the same image.

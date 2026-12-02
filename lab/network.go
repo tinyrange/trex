@@ -1,6 +1,7 @@
 package lab
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"net/netip"
@@ -19,15 +20,18 @@ func usableLANIP(ip netip.Addr) bool {
 }
 
 type networkSegment struct {
-	switcher *ethernet.Switch
-	observer *ethernet.Port
-	mu       sync.Mutex
-	seen     map[[6]byte]netip.Addr
+	clusterCredential [4]byte
+	switcher          *ethernet.Switch
+	observer          *ethernet.Port
+	mu                sync.Mutex
+	seen              map[[6]byte]netip.Addr
 }
 
 func newNetworkSegment() *networkSegment {
 	switcher := ethernet.NewSwitch()
-	return &networkSegment{switcher: switcher, observer: switcher.Connect(), seen: make(map[[6]byte]netip.Addr)}
+	s := &networkSegment{switcher: switcher, observer: switcher.Connect(), seen: make(map[[6]byte]netip.Addr)}
+	rand.Read(s.clusterCredential[:])
+	return s
 }
 
 func (s *networkSegment) address(id string) netip.Addr {

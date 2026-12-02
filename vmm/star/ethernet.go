@@ -15,11 +15,12 @@ type switchValue struct{ switcher *ethernet.Switch }
 // embedding application's machine recipe. It does not attach a host network.
 func NewSwitchValue(s *ethernet.Switch) starlark.Value { return &switchValue{switcher: s} }
 
-func (*switchValue) String() string        { return "<vmm.switch>" }
-func (*switchValue) Type() string          { return "vmm_switch" }
-func (*switchValue) Freeze()               {}
-func (*switchValue) Truth() starlark.Bool  { return true }
-func (*switchValue) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable vmm switch") }
+func (v *switchValue) ConnectEthernet() ethernet.Endpoint { return v.switcher.Connect() }
+func (*switchValue) String() string                       { return "<vmm.switch>" }
+func (*switchValue) Type() string                         { return "vmm_switch" }
+func (*switchValue) Freeze()                              {}
+func (*switchValue) Truth() starlark.Bool                 { return true }
+func (*switchValue) Hash() (uint32, error)                { return 0, fmt.Errorf("unhashable vmm switch") }
 func switchBuiltin(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var internet bool
 	mac := "02:54:52:00:00:01"

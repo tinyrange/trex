@@ -133,7 +133,7 @@ func Run(args []string, extension Extension) error {
 	if err != nil {
 		return err
 	}
-	factory := lab.StarFactory{Context: ctx, Recipes: workspace.FS(), Media: media.open, QEMUEthernet: qemuEthernet, Alpine: alpine}
+	factory := lab.StarFactory{Context: ctx, Recipes: workspace.FS(), Media: media.open, QEMUEthernet: qemuEthernet, Alpine: alpine, VMS: &lab.MediaTemplate{}}
 	prepared := make(chan struct{})
 	if *prepareIndy {
 		i := slices.IndexFunc(guestRec, func(recipe lab.Recipe) bool { return recipe.ID == "irix-indy" })

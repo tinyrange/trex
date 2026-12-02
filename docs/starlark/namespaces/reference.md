@@ -6010,6 +6010,12 @@ Creates an in-process ESA/390 or System/370 (architecture='s370') machine with s
 
 Loads an ARM64 EFI image into a configurable in-process interpreter. Runs stop at budgets, watches, explicit breakpoints, unsupported operations or validated ExitBootServices. CPU, RAM, firmware and disk overlays support checkpoints; digest-checked rewrites accelerate recognized routines. See the [UEFI inspection API](../../../emulator/uefi/README.md) for configuration and limitations. Native HVF can execute directly from the EFI entry point or continue suspended firmware state; see the [native UEFI API](../../../docs/uefi-native.md).
 
+### `emulator.vax`
+
+`emulator.vax(disc, memory=16MiB, writable=False, boot_flags=0, switch=None, mac="") -> record`
+
+Boots the VAX-11/780 from its VAX disk bootstrap descriptor. The disk uses an RP06 on MASSBUS. writable directs guest writes to a memory overlay available through the disk view. Supply a switch and a unicast MAC address to attach a DEUNA through a DW780 UNIBUS adapter. boot_flags initializes R5. run(instructions, until_pc=...) returns the stop reason, retired instruction count, PC, registers and disk-read count. console is a byte channel, read(address, size, virtual=False) inspects RAM, and screenshot() captures the console as PNG.
+
 ### `emulator.x86`
 
 `emulator.x86(image|code, base=0x1000, entry=None, instruction_limit=2M, memory_limit=32MiB, stack_size=1MiB, call_depth_limit=1024, trace=False, trace_limit=4096, profile=False, profile_interval=256, profile_limit=16384, image_name='main', fs_base=0, segment_size=4096)`
@@ -6298,7 +6304,13 @@ Decodes F 80 object card content (TEXT files, TXTLIB members). Returns symbols (
 
 `filesystem.ods2(file, maximum_entries=1M, maximum_depth=64) -> record`
 
-Reads Files-11 ODS-2 version1 home blocks, index headers and versioned directory trees. Verifies home/header checksums, primary and backup index maps, file identities, allocation bounds, EOF fields, directory records and traversal limits. Returns entries, files, exact-path find(path), raw home bytes and padded volume_name. Entries retain raw names, version, file_number, sequence, header, record_attributes, characteristics, data and size. Names include ;version, with unsafe bytes percent-escaped; the root self-reference is a directory_link and is not followed. Data is a borrowed read-only extent view; RMS records are not translated and allocation slack is excluded. Supports retrieval formats1/2/3. Extension chains, placement-control pointers, alternate-volume resolution and other ODS generations remain explicit gaps. Opening an ODS-2 view does not validate any enclosing CD-image trailer or decode nested backup savesets.
+Reads Files-11 ODS-2 version1 home blocks, index headers and versioned directory trees. Verifies home/header checksums, primary and backup index maps, file identities, allocation bounds, EOF fields, directory records and traversal limits. Returns entries, files, exact-path find(path), raw home bytes and padded volume_name. with_label(label) returns a new disk view with a checksummed primary and alternate volume label. Entries retain raw names, version, file_number, sequence, header, record_attributes, characteristics, data, size and extents as (logical block number, block count) pairs. Names include ;version, with unsafe bytes percent-escaped; the root self-reference is a directory_link and is not followed. Data is a borrowed read-only extent view; RMS records are not translated and allocation slack is excluded. Supports retrieval formats1/2/3. Extension chains, placement-control pointers, alternate-volume resolution and other ODS generations remain explicit gaps. Opening an ODS-2 view does not validate any enclosing CD-image trailer or decode nested backup savesets.
+
+### `filesystem.ods2_restore_image`
+
+`filesystem.ods2_restore_image(saveset, sectors, tracks, cylinders, fixed_files=[]) -> file`
+
+Restores a bootable, single-volume Files-11 level 2 BACKUP image saveset into a fresh cluster-size-one disk. Preserves directory records and file IDs, rebuilds the index, free-space bitmap and boot-file pointer, and provisions working storage for omitted NOBACKUP page and swap files. Each optional fixed_files tuple (parent BACKUP directory name, filename, record size, data) adds a version-one protected RMS file. Record sizes must divide 512. Returns an in-memory disk file.
 
 ### `filesystem.openbsd_label`
 

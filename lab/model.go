@@ -25,13 +25,14 @@ func Blank() Definition {
 }
 
 type Node struct {
-	ID     string            `json:"id"`
-	Name   string            `json:"name"`
-	Recipe string            `json:"recipe"`
-	X      float64           `json:"x"`
-	Y      float64           `json:"y"`
-	Config map[string]any    `json:"config"`
-	Media  map[string]string `json:"media"`
+	expectedVotes int               // Applied disk setting, retained if a later member fails to start.
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	Recipe        string            `json:"recipe"`
+	X             float64           `json:"x"`
+	Y             float64           `json:"y"`
+	Config        map[string]any    `json:"config"`
+	Media         map[string]string `json:"media"`
 }
 
 type End struct {
@@ -131,6 +132,7 @@ type Plan struct {
 type MediaCheck func(recipe Recipe, slot Media, ref string) error
 
 var (
+	vmsName      = regexp.MustCompile(`^[A-Z0-9]{1,6}$`)
 	nodeID       = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 	computerName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,14}$`)
 )
@@ -196,9 +198,13 @@ func (d Definition) Clone() Definition {
 
 func (d Definition) normalized(catalog map[string]Recipe) Definition {
 	out := d.Clone()
+	total := d.vmsVotes(catalog)
 	switches := make(map[string]map[string]bool)
 	for i := range out.Nodes {
 		n := &out.Nodes[i]
+		if catalog[n.Recipe].Function == "vms" {
+			n.expectedVotes = total[d.Network(n.ID)]
+		}
 		if isWebServer(catalog[n.Recipe]) {
 			delete(n.Config, "memoryMiB") // Definitions saved by the earlier VM recipe.
 		}
@@ -259,6 +265,26 @@ func switchPortID(number int) string { return "port" + strconv.Itoa(number) }
 
 func isController(n Node, r Recipe) bool {
 	return r.ProvidesDomain && n.String(r, "role") == "domain-controller"
+}
+
+func vmsNumber(n Node, r Recipe, field string) int {
+	switch v := n.Value(r, field).(type) {
+	case int:
+		return v
+	case float64:
+		return int(v)
+	}
+	return 0
+}
+
+func (d Definition) vmsVotes(recipes map[string]Recipe) map[string]int {
+	total := map[string]int{}
+	for _, n := range d.Nodes {
+		if r := recipes[n.Recipe]; r.Function == "vms" {
+			total[d.Network(n.ID)] += vmsNumber(n, r, "votes")
+		}
+	}
+	return total
 }
 
 func isSwitch(r Recipe) bool    { return r.Function == "switch" }
@@ -370,6 +396,8 @@ func Validate(d Definition, catalog map[string]Recipe, check MediaCheck) []Issue
 	if len(d.Nodes) > 64 || len(d.Links) > 128 {
 		add("", "", "A lab can contain up to 64 nodes and 128 links.")
 	}
+	vmsNames, vmsIDs := map[string]bool{}, map[int]bool{}
+	vmsTotal := d.vmsVotes(catalog)
 	nodes := make(map[string]Node)
 	for _, n := range d.Nodes {
 		if _, ok := nodes[n.ID]; ok || !nodeID.MatchString(n.ID) {
@@ -389,6 +417,23 @@ func Validate(d Definition, catalog map[string]Recipe, check MediaCheck) []Issue
 		}
 		if r.Blocked != "" && check != nil {
 			add(n.ID, "recipe", r.Blocked)
+		}
+		if r.Function == "vms" {
+			name, id := n.String(r, "member"), vmsNumber(n, r, "scsID")
+			if !vmsName.MatchString(name) || !strings.ContainsAny(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") || vmsNames[name] {
+				add(n.ID, "member", "Choose a unique SCS name of 1–6 uppercase letters and digits including a letter.")
+			}
+			if vmsIDs[id] {
+				add(n.ID, "scsID", "Each VMS member needs a unique SCS system ID.")
+			}
+			segment := d.Network(n.ID)
+			if n.String(r, "boot") == "cluster" && segment == "" {
+				add(n.ID, "links", "Connect the live VMS member to its cluster switch.")
+			}
+			if vmsTotal[segment] < 1 || vmsTotal[segment] > 127 {
+				add(n.ID, "votes", "Total VMS votes must be between 1 and 127.")
+			}
+			vmsNames[name], vmsIDs[id] = true, true
 		}
 		for key, value := range n.Config {
 			found := slices.IndexFunc(r.Fields, func(f Field) bool { return f.Key == key })
@@ -521,6 +566,7 @@ func equalValue(a, b any) bool {
 // Diff compares the proposed lab with the nodes that actually own resources.
 func Diff(d Definition, actual Definition, recipes map[string]Recipe, check MediaCheck) Plan {
 	p := Plan{Changes: []Change{}, Issues: Validate(d, recipes, check)}
+	desiredVotes, activeVotes := d.vmsVotes(recipes), actual.vmsVotes(recipes)
 	for _, old := range actual.Nodes {
 		if _, exists := d.Node(old.ID); !exists {
 			p.Changes = append(p.Changes, Change{old.ID, "stop", "Remove " + old.Name + " from the running lab."})
@@ -543,6 +589,15 @@ func Diff(d Definition, actual Definition, recipes map[string]Recipe, check Medi
 			}
 			p.Changes = append(p.Changes, Change{n.ID, "rebuild", detail})
 		default:
+			if r.Function == "vms" {
+				previous := old.expectedVotes
+				if previous == 0 {
+					previous = activeVotes[actual.Network(n.ID)]
+				} // A definition read from JSON has no runtime settings.
+				if previous != desiredVotes[d.Network(n.ID)] {
+					p.Changes = append(p.Changes, Change{n.ID, "rebuild", "Update the member disk's expected votes."})
+				}
+			}
 			if old.Name != n.Name || old.X != n.X || old.Y != n.Y {
 				p.Changes = append(p.Changes, Change{n.ID, "layout", "Update the editor layout and label."})
 			}
