@@ -5098,6 +5098,72 @@ Parses a ZIP archive (Stored, Deflate, Shrink and Implode) and exposes member fi
 
 Opens a Zstandard stream as a portable file with a 64 MiB decoder window limit. Frame headers provide decoded sizes when available; streams without content sizes require a counting pass. Reads and seeks replay decompression without extracting host files.
 
+### `binary.aix_boot`
+
+`binary.aix_boot(...)`
+
+Opens an AIX PReP boot extent and returns its encoded RAM disk. Supplying a replacement filesystem and starting LBA builds a disk boot image and IPL record, optionally including savebase data.
+
+### `binary.aix_jfs_image`
+
+`binary.aix_jfs_image(...)`
+
+Builds a JFS v3p volume from mount-relative file entries, ownership, modes, device numbers and hard links. Size is in bytes.
+
+### `binary.aix_jfs_log`
+
+`binary.aix_jfs_log(...)`
+
+Creates a clean AIX JFS journal of the requested byte size.
+
+### `binary.aix_jfs_tree`
+
+`binary.aix_jfs_tree(...)`
+
+Reads an AIX JFS volume into path-keyed records with contents, mode, ownership, device number and hard-link target. Enable ram_disk to decode boot RAM pages first.
+
+### `binary.aix_lpp_ids`
+
+`binary.aix_lpp_ids(...)`
+
+Reserves consecutive fileset IDs in an AIX software VPD lpp class and returns the updated class and first reserved ID.
+
+### `binary.aix_lvcb`
+
+`binary.aix_lvcb(...)`
+
+Encodes the first-sector control block for an AIX logical volume using its group ID, minor number, partition count, name, type, label and timestamp.
+
+### `binary.aix_odm_append`
+
+`binary.aix_odm_append(...)`
+
+Appends objects described by field dictionaries to an AIX ODM class using its stored schema. Returns the updated class and variable-length string collection.
+
+### `binary.aix_savebase`
+
+`binary.aix_savebase(...)`
+
+Encodes the customized AIX device, attribute, dependency, VPD and driver records for the disk boot volume.
+
+### `binary.aix_stanzas`
+
+`binary.aix_stanzas(...)`
+
+Parses an AIX stanza file into a dictionary from stanza name to ordered lists of attribute dictionaries.
+
+### `binary.aix_terminfo`
+
+`binary.aix_terminfo(...)`
+
+Compiles terminal descriptions using capability tables read from the target AIX tic executable. Returns binary entries keyed by tuples of terminal names.
+
+### `binary.aix_volume_metadata`
+
+`binary.aix_volume_metadata(...)`
+
+Builds single-physical-volume AIX LVM metadata from disk geometry, volume identifiers and logical-to-physical partition assignments. The returned bytes begin at sector one.
+
 ### `binary.amd64_translate`
 
 `binary.amd64_translate(file, cr3, address) -> record`
@@ -5385,6 +5451,12 @@ Histograms POWER instruction words over (offset, size) ranges without execution:
 `binary.ppc_instructions(source, offset=0, size=256, address=0, byte_order="big", maximum=4096) -> list[record]`
 
 Inspects a four-byte-aligned POWER instruction range without execution. Accepts source, offset=0, size=256, address=0, byte_order=big and maximum=4096. Reads at most 64KiB, returns offset/address/length/word/opcode/GNU text/typed operands, resolved 64-bit branch target and explicit decode errors. Absolute branch labels are sign-extended for target; upstream GNU display uses 32-bit label spelling. Prefixed instructions consume eight bytes; unknown words consume four and are not proof of executable code. Maximum is at most 16384; source bounds, alignment, address overflow and instruction budget fail explicitly.
+
+### `binary.prep_boot_image`
+
+`binary.prep_boot_image(...)`
+
+Opens a PReP firmware boot partition and returns its load image, relative entry offset and starting LBA.
 
 ### `binary.read_f32be`
 
