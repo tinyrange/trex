@@ -47,12 +47,30 @@ func (m *Machine) StateDigest() string {
 			word(uint64(k))
 			word(c.SPR[k])
 		}
+		if c.legacySegments() {
+			word(uint64(c.rtcOffsetNS))
+			word(uint64(c.legacyDECZero))
+			for _, sr := range c.segmentRegisters {
+				word(uint64(sr))
+			}
+		}
 		for _, e := range c.SLB {
 			word(e.ESID)
 			word(e.VSID)
 			word(e.Flags)
 			buf = append(buf, b2u8(e.Valid), e.B)
 		}
+	}
+	if m.prep != nil {
+		word(uint64(m.prep.address))
+		word(uint64(m.prep.epoch))
+		word(uint64(m.prep.held))
+		buf = append(buf, m.prep.index, m.prep.systemControl)
+		buf = append(buf, m.prep.cmos[:]...)
+		buf = append(buf, m.prep.data...)
+		buf = append(buf, m.prep.pciSCSI.config[:]...)
+		buf = append(buf, m.prep.pciISA.config[:]...)
+		buf = append(buf, m.prep.serial.StateBytes()...)
 	}
 	h.Write(buf)
 	for _, t := range m.tags {

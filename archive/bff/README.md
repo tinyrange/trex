@@ -26,6 +26,7 @@ Nested `liblpp.a` files use AIX small indexed ar; some `.a`-named payloads inste
 start with XCOFF executable headers, so extensions are not format evidence.
 
 Distribution padding after the end record may be nonzero and is retained as
-`trailer`. Exact-end and 1024-byte-rounded files are accepted. Older record
+`trailer`. The archive can end immediately or at a 1024-byte or 62-sector physical
+record boundary. Older record
 generations, continuation volumes and larger physical tails fail explicitly;
 this is not a claim of complete support for every AIX backup generation.

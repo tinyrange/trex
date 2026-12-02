@@ -1,6 +1,9 @@
 package scsi
 
-import "encoding/binary"
+import (
+	"bytes"
+	"encoding/binary"
+)
 
 // modeSense reports the target's fixed read-only parameters. Changeable
 // values contain masks, not the current settings; no parameter is writable.
@@ -30,6 +33,22 @@ func (d *Optical) modeSense(cdb []byte) Result {
 	} else {
 		b[2] = 0x80
 	} // immutable medium
+	if d.sectorSize != 0 && cdb[1]&8 == 0 && (!ten || cdb[1]&0x10 == 0) {
+		desc := make([]byte, 8)
+		size := d.sectorSize
+		if pc == 1 {
+			size = 0xffffff
+		} else if pc == 2 {
+			size = 2048
+		}
+		binary.BigEndian.PutUint32(desc[4:], size)
+		if ten {
+			b[7] = 8
+		} else {
+			b[3] = 8
+		}
+		b = append(b, desc...)
+	}
 	if page == 1 || page == 0x3f {
 		// Read/write error recovery: no automatic reallocation or retries.
 		r := make([]byte, 12)
@@ -55,4 +74,58 @@ func (d *Optical) modeSense(cdb []byte) Result {
 		b[0] = byte(len(b) - 1)
 	}
 	return Result{Data: allocation(b, n)}
+}
+
+func (d *Optical) selectMode(cdb, data []byte) Result {
+	header, n := 4, int(cdb[4])
+	ten := cdb[0] == 0x55
+	if ten {
+		header, n = 8, int(binary.BigEndian.Uint16(cdb[7:9]))
+	}
+	if cdb[1]&^byte(0x10) != 0 {
+		return d.check(5, 0x24, 0)
+	}
+	if len(data) != n {
+		return d.check(5, 0x1a, 0)
+	}
+	if n == 0 {
+		return Result{}
+	}
+	if n < header {
+		return d.check(5, 0x1a, 0)
+	}
+	desc := int(data[3])
+	if ten {
+		desc = int(binary.BigEndian.Uint16(data[6:8]))
+	}
+	if desc != 0 && desc != 8 || header+desc > len(data) {
+		return d.check(5, 0x26, 0)
+	}
+	size := d.sectorSize
+	if desc == 8 {
+		size = binary.BigEndian.Uint32(data[header+4:]) & 0xffffff
+		if size == 0 {
+			size = d.sectorSize
+		}
+		if size != 512 && size != 1024 && size != 2048 {
+			return d.check(5, 0x26, 0)
+		}
+	}
+	for pages := data[header+desc:]; len(pages) > 0; {
+		if len(pages) < 2 || int(pages[1])+2 > len(pages) {
+			return d.check(5, 0x1a, 0)
+		}
+		page := pages[0]
+		if page != 1 && page != 0x2a {
+			return d.check(5, 0x26, 0)
+		}
+		current := d.modeSense([]byte{0x1a, 8, page, 0, 255, 0})
+		count := int(pages[1]) + 2
+		if !bytes.Equal(pages[:count], current.Data[4:]) {
+			return d.check(5, 0x26, 0)
+		}
+		pages = pages[count:]
+	}
+	d.sectorSize = size
+	return Result{}
 }

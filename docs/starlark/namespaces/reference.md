@@ -4682,7 +4682,7 @@ Reads an AWS tape image into logical records and tape marks, checking block fram
 
 `archive.bff(file, maximum_entries=1M, maximum_decoded_bytes=512MiB) -> record`
 
-Reads single-volume AIX by-name backup archives with extended name records (FS_NAME_X=11), checking every header checksum, record and security bounds, declared sizes and end framing. Stored payloads, raw headers and ACL/PCL bytes remain borrowed file views; packed Huffman bodies decode natively using the enclosing logical size and a cumulative decoded-byte limit. Entries preserve original names, paths, modes, inode/link identity, owners, device numbers and timestamps without applying them. The returned trailer retains final unused distribution-block bytes, which may be nonzero. This initial generation handles exact-end or 1KiB-rounded distribution archives; other record generations, continuation volumes and larger physical tails fail explicitly. It does not run scripts, plan installation, interpret XCOFF or validate uncompressed file contents with a nonexistent payload checksum.
+Reads single-volume AIX by-name backup archives with extended name records (FS_NAME_X=11), checking every header checksum, record and security bounds, declared sizes and end framing. Stored payloads, raw headers and ACL/PCL bytes remain borrowed file views; packed Huffman bodies decode natively using the enclosing logical size and a cumulative decoded-byte limit. Entries preserve original names, paths, modes, inode/link identity, owners, device numbers and timestamps without applying them. The returned trailer retains final unused distribution-block bytes, which may be nonzero. This initial generation handles exact-end distribution archives and tails rounded to 1 KiB or 62 sectors; other record generations, continuation volumes and larger physical tails fail explicitly. It does not run scripts, plan installation, interpret XCOFF or validate uncompressed file contents with a nonexistent payload checksum.
 
 ### `archive.bom`
 
@@ -5098,6 +5098,72 @@ Parses a ZIP archive (Stored, Deflate, Shrink and Implode) and exposes member fi
 
 Opens a Zstandard stream as a portable file with a 64 MiB decoder window limit. Frame headers provide decoded sizes when available; streams without content sizes require a counting pass. Reads and seeks replay decompression without extracting host files.
 
+### `binary.aix_boot`
+
+`binary.aix_boot(source) -> file or binary.aix_boot(source, filesystem, start_lba[, savebase]) -> record`
+
+Opens an AIX PReP boot extent and returns its encoded RAM disk. Supplying a replacement filesystem and starting LBA builds a disk boot image and IPL record, optionally including savebase data.
+
+### `binary.aix_jfs_image`
+
+`binary.aix_jfs_image(size, label, log_device, timestamp, entries) -> file`
+
+Builds a JFS v3p volume from mount-relative file entries, ownership, modes, device numbers and hard links. Size is in bytes.
+
+### `binary.aix_jfs_log`
+
+`binary.aix_jfs_log(size) -> file`
+
+Creates a clean AIX JFS journal of the requested byte size.
+
+### `binary.aix_jfs_tree`
+
+`binary.aix_jfs_tree(file, ram_disk=False) -> dict`
+
+Reads an AIX JFS volume into path-keyed records with contents, mode, ownership, device number and hard-link target. Enable ram_disk to decode boot RAM pages first.
+
+### `binary.aix_lpp_ids`
+
+`binary.aix_lpp_ids(class, count) -> tuple`
+
+Reserves consecutive fileset IDs in an AIX software VPD lpp class and returns the updated class and first reserved ID.
+
+### `binary.aix_lvcb`
+
+`binary.aix_lvcb(group_id, minor, partitions, name, kind, label, timestamp) -> file`
+
+Encodes the first-sector control block for an AIX logical volume using its group ID, minor number, partition count, name, type, label and timestamp.
+
+### `binary.aix_odm_append`
+
+`binary.aix_odm_append(class, collection, objects) -> tuple`
+
+Appends objects described by field dictionaries to an AIX ODM class using its stored schema. Returns the updated class and variable-length string collection.
+
+### `binary.aix_savebase`
+
+`binary.aix_savebase(devices, attributes, dependencies, vpd, drivers) -> file`
+
+Encodes the customized AIX device, attribute, dependency, VPD and driver records for the disk boot volume.
+
+### `binary.aix_stanzas`
+
+`binary.aix_stanzas(file) -> dict`
+
+Parses an AIX stanza file into a dictionary from stanza name to ordered lists of attribute dictionaries.
+
+### `binary.aix_terminfo`
+
+`binary.aix_terminfo(tic, sources) -> dict`
+
+Compiles terminal descriptions using capability tables read from the target AIX tic executable. Returns binary entries keyed by tuples of terminal names.
+
+### `binary.aix_volume_metadata`
+
+`binary.aix_volume_metadata(disk_sectors, partition_shift, group_id, physical_id, seconds, nanoseconds, volumes) -> file`
+
+Builds single-physical-volume AIX LVM metadata from disk geometry, volume identifiers and logical-to-physical partition assignments. The returned bytes begin at sector one.
+
 ### `binary.amd64_translate`
 
 `binary.amd64_translate(file, cr3, address) -> record`
@@ -5385,6 +5451,12 @@ Histograms POWER instruction words over (offset, size) ranges without execution:
 `binary.ppc_instructions(source, offset=0, size=256, address=0, byte_order="big", maximum=4096) -> list[record]`
 
 Inspects a four-byte-aligned POWER instruction range without execution. Accepts source, offset=0, size=256, address=0, byte_order=big and maximum=4096. Reads at most 64KiB, returns offset/address/length/word/opcode/GNU text/typed operands, resolved 64-bit branch target and explicit decode errors. Absolute branch labels are sign-extended for target; upstream GNU display uses 32-bit label spelling. Prefixed instructions consume eight bytes; unknown words consume four and are not proof of executable code. Maximum is at most 16384; source bounds, alignment, address overflow and instruction budget fail explicitly.
+
+### `binary.prep_boot_image`
+
+`binary.prep_boot_image(file) -> record`
+
+Opens a PReP firmware boot partition and returns its load image, relative entry offset and starting LBA.
 
 ### `binary.read_f32be`
 

@@ -675,6 +675,12 @@ func (j *jitCompiler) setCA(ca, ca32 int) {
 	a := &j.a
 	a.load64(rDX, memXER)
 	a.aluRI(aluAnd, rDX, ^int32(XERCA|XERCA32))
+	if j.m.CPUs[0].legacySegments() {
+		a.shiftRI(shShl, ca32, 29)
+		a.aluRR(aluOr, rDX, ca32)
+		a.store64(memXER, rDX)
+		return
+	}
 	a.shiftRI(shShl, ca, 29)
 	a.aluRR(aluOr, rDX, ca)
 	a.shiftRI(shShl, ca32, 18)
@@ -1748,11 +1754,7 @@ func (j *jitCompiler) op31(w uint32) bool {
 		switch rb<<5 | ra {
 		case 1:
 			a.load64(rAX, gpr(rt))
-			if j.m.as {
-				a.aluImm64(aluAnd, rAX, 0x0000ffffffff007f, rDX)
-			} else {
-				a.aluImm64(aluAnd, rAX, XERSO|XEROV|XERCA|XEROV32|XERCA32|0x7f, rDX)
-			}
+			a.aluImm64(aluAnd, rAX, j.m.xerWriteMask(), rDX)
 			a.store64(memXER, rAX)
 		case 8:
 			a.load64(rAX, gpr(rt))
@@ -1993,6 +1995,9 @@ func (j *jitCompiler) op31(w uint32) bool {
 		a.movRR32(rAX, r11)
 		j.crField(0)
 	case 1014: // dcbz
+		if j.m.CPUs[0].legacySegments() {
+			return false // 32-byte cache block on the 601 and 603
+		}
 		j.loadRA0(rSI, ra)
 		a.aluRM(aluAdd, rSI, gpr(rb))
 		a.aluRI(aluAnd, rSI, ^int32(127))
