@@ -29,7 +29,7 @@ type pc struct {
 	biosKeyPause    byte
 	darwin          map[string]any
 	darwinSymbols   map[string]uint64
-	serial          uart16550
+	serial          uart16550Device
 	efiTrace        []any
 	efi             *uefi.Firmware
 	efiMemory       *efiMemory
@@ -89,7 +89,7 @@ func newPC(cpu hypervisor.X86, ram []byte, disk vmm.Disk, now func() time.Time) 
 
 func newPCBoot(cpu hypervisor.X86, ram []byte, disk vmm.Disk, now func() time.Time, legacyBoot bool) (*pc, error) {
 	p := &pc{cpu: cpu, ram: ram, disk: disk, now: now, started: now(), mode: 3, ports: make(map[uint16]byte)}
-	p.serial.setIRQ, p.serial.modem = cpu.SetIRQ, 0xb0
+	p.serial.SetIRQ, p.serial.Modem = cpu.SetIRQ, 0xb0
 	p.cmos[0x0a], p.cmos[0x0b] = 0x26, 2
 	if disk.Device != nil {
 		size := disk.Device.Geometry().Size

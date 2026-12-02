@@ -130,15 +130,18 @@ type CPU struct {
 	// CTRL (152, read as 136), and the offsets of IC (848), VTB (849),
 	// PURR (309) and SPURR (308) from their underlying counters.
 	ctrl, icOffset, vtbOffset, purrOffset, spurrOffset uint64
+	rtcOffsetNS                                        int64
+	legacyDECZero                                      int64 // absolute tick at which the written DEC reaches zero
 	decAt                                              int64 // time base value at which DEC becomes negative
 
-	SLB      [64]SLBEntry
-	slbNext  uint64
-	slbHint  uint8
-	slbValid uint64 // bit i: SLB[i].Valid (maintained by setSLB)
-	resValid bool
-	resAddr  uint64
-	resSize  int
+	segmentRegisters [16]uint32
+	SLB              [64]SLBEntry
+	slbNext          uint64
+	slbHint          uint8
+	slbValid         uint64 // bit i: SLB[i].Valid (maintained by setSLB)
+	resValid         bool
+	resAddr          uint64
+	resSize          int
 
 	Instructions uint64
 	// Parked CPUs retain registers but do not execute in Machine.Run until
@@ -235,12 +238,30 @@ func (c *CPU) SetExternalInterrupt(asserted bool) { c.external, c.sync = asserte
 
 // SetDEC writes the decrementer.
 func (c *CPU) SetDEC(v uint64) {
-	c.decAt = int64(c.m.TB()) + int64(int32(uint32(v)))
+	now := int64(c.m.TB())
+	if c.legacySegments() {
+		old := int32(c.DEC())
+		c.legacyDECZero = now + int64(uint32(v))
+		if c.decAt > now {
+			c.decAt = c.legacyDECZero + 1
+			if old >= 0 && int32(v) < 0 {
+				c.decAt = now
+			}
+		}
+	} else {
+		c.decAt = now + int64(int32(uint32(v)))
+	}
 	c.sync = true
 }
 
 // DEC reads the decrementer.
-func (c *CPU) DEC() uint64 { return uint64(uint32(int32(c.decAt - int64(c.m.TB())))) }
+func (c *CPU) DEC() uint64 {
+	zero := c.decAt
+	if c.legacySegments() {
+		zero = c.legacyDECZero
+	}
+	return uint64(uint32(zero - int64(c.m.TB())))
+}
 
 // CRBit returns condition register bit n (0 is the most significant).
 func (c *CPU) CRBit(n uint) bool { return c.CR&(1<<(31-n)) != 0 }
@@ -308,6 +329,10 @@ func (c *CPU) setCR0(v uint64) {
 // continues at the vector in real mode. srr0 is the address to resume at.
 func (c *CPU) Interrupt(vector, srr0, srr1 uint64) {
 	c.Waiting = false
+	if c.legacySegments() && vector == VecDecrementer {
+		// A 60x interrupt acknowledges all pending 0 -> 1 sign transitions.
+		c.decAt = int64(c.m.TB()) + int64(c.DEC()) + 1
+	}
 	const set = 0x0000_0000_783f_0000 // SRR1 bits 33:36 and 42:47
 	c.SRR0 = srr0
 	c.SRR1 = c.MSR&^set | srr1&set
@@ -316,7 +341,15 @@ func (c *CPU) Interrupt(vector, srr0, srr1 uint64) {
 		// AS Book III Figure30: interrupt delivery does not change TA.
 		keep |= MSRTA
 	}
-	c.MSR = MSRSF | c.MSR&keep
+	if c.legacySegments() {
+		const ip = 0x40
+		if c.MSR&ip != 0 {
+			vector |= 0xfff00000
+		}
+		c.MSR &= MSRME | ip
+	} else {
+		c.MSR = MSRSF | c.MSR&keep
+	}
 	c.PC = vector
 	c.nextPC = vector
 	c.fault = true
@@ -358,6 +391,11 @@ func (c *CPU) mask(ea uint64) uint64 {
 }
 
 func (c *CPU) setMSR(v uint64) {
+	if c.legacySegments() {
+		c.MSR = uint64(uint32(v))
+		c.sync = true
+		return
+	}
 	// The partition cannot enter hypervisor state; HV and ME are preserved.
 	v = v&^(MSRHV|MSRME) | c.MSR&(MSRHV|MSRME)
 	if v&MSRPR != 0 {
@@ -365,4 +403,15 @@ func (c *CPU) setMSR(v uint64) {
 	}
 	c.MSR = v
 	c.sync = true
+}
+
+// rtc601 returns seconds and nanoseconds, with the 601's 128 ns resolution.
+func (c *CPU) rtc601() (uint32, uint32) {
+	ns := c.rtcOffsetNS + c.elapsedNS()
+	return uint32(ns / 1000000000), uint32(ns%1000000000) &^ 127
+}
+
+func (c *CPU) elapsedNS() int64 {
+	tb := c.m.TB()
+	return int64(tb/512000000)*1000000000 + int64(tb%512000000)*1000000000/512000000
 }

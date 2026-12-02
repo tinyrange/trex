@@ -279,7 +279,7 @@ func (p *pc) pollDevices() (time.Time, func() error, func(), error) {
 			return time.Time{}, nil, nil, err
 		}
 	}
-	if err := p.serial.poll(now); err != nil {
+	if err := p.serial.Poll(now); err != nil {
 		return time.Time{}, nil, nil, err
 	}
 	if p.uhci != nil {
@@ -343,10 +343,10 @@ func (p *pc) pollDevices() (time.Time, func() error, func(), error) {
 		}
 	}
 
-	if next := p.serial.deadline(); !next.IsZero() && (deadline.IsZero() || next.Before(deadline)) {
+	if next := p.serial.Deadline(); !next.IsZero() && (deadline.IsZero() || next.Before(deadline)) {
 		deadline = next
 		deliver = func() error { return p.cpu.SetIRQ(4, true) }
-		commit = func() { p.serial.timeout, p.serial.irq = true, true }
+		commit = func() { p.serial.Timeout, p.serial.IRQ = true, true }
 	}
 	if p.sound != nil {
 		if next := p.sound.deadline(); !next.IsZero() && (deadline.IsZero() || next.Before(deadline)) {

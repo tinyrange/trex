@@ -435,7 +435,7 @@ func (b *Backend) newPlatform(ctx context.Context, m vmm.Machine, disk vmm.Disk)
 		platform.channelName = m.Channels[0].Name
 		platform.channelKind = m.Channels[0].Kind
 		if platform.channelKind == "serial" {
-			platform.serial.attached = true
+			platform.serial.Attached = true
 			binary.LittleEndian.PutUint16(platform.ram[0x400:], 0x3f8)
 			binary.LittleEndian.PutUint16(platform.ram[0x410:], binary.LittleEndian.Uint16(platform.ram[0x410:])|0x200)
 			platform.ram[0x47c] = 1

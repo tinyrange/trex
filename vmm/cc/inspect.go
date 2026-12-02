@@ -360,7 +360,7 @@ func (p *pc) inspectState() (starlark.Value, error) {
 		"text":        string(text), "instruction_bytes": fmt.Sprintf("%x", pcBytes), "bios_ticks": int64(binary.LittleEndian.Uint32(p.ram[0x46c:])),
 		"code_mapping": mapping, "unsupported_bios": biosGaps,
 		"virtio_input": map[string]any{"status": int(p.input.status), "reports": int64(p.input.reports), "queue_ready": p.input.queues[0].ready, "used": int(p.input.queues[0].written), "descriptor": int64(p.input.queues[0].desc), "available": int64(p.input.queues[0].avail), "pending": len(p.input.pending)},
-		"serial":       map[string]any{"attached": p.serial.attached, "divisor": int(p.serial.dll) | int(p.serial.dlm)<<8, "ier": int(p.serial.ier), "iir": int(p.serial.cause()), "lcr": int(p.serial.lcr), "mcr": int(p.serial.mcr), "modem": int(p.serial.modem), "rx_bytes": p.serial.rxCount, "tx_bytes": len(p.serial.tx), "irq": p.serial.irq},
+		"serial":       map[string]any{"attached": p.serial.Attached, "divisor": int(p.serial.DLL) | int(p.serial.DLM)<<8, "ier": int(p.serial.IER), "iir": int(p.serial.Cause()), "lcr": int(p.serial.LCR), "mcr": int(p.serial.MCR), "modem": int(p.serial.Modem), "rx_bytes": p.serial.RXCount, "tx_bytes": len(p.serial.TX), "irq": p.serial.IRQ},
 		"ata_failures": failures, "ata_sleeping": p.ide.sleeping, "ata_last_command": int(p.ide.lastCommand), "ata_dma_pending": p.ide.dmaPending, "ata_irq_pending": p.ide.pending,
 		"pci_address": int64(p.pciAddress), "pci_ide": pciIDE, "nvme": nvmeState,
 		"network": network, "hpet": timer, "smc": smcState, "usb": usbState,

@@ -125,13 +125,13 @@ func (e *TranslateError) Error() string {
 // Translate maps an effective address under the CPU's current state without
 // raising interrupts. instruction selects MSR[IR] instead of MSR[DR].
 func (c *CPU) Translate(ea uint64, instruction bool, access int) (uint64, error) {
-	r, _, _, _, err := c.translateEA(ea, instruction, access)
+	r, _, _, _, err := c.translateEA(ea, instruction, access, false)
 	return r, err
 }
 
 // translateEA is Translate, also reporting whether the mapping permits
 // stores and, for a hashed page table translation, the page's key.
-func (c *CPU) translateEA(ea uint64, instruction bool, access int) (real uint64, writable bool, key PageKey, paged bool, err error) {
+func (c *CPU) translateEA(ea uint64, instruction bool, access int, update bool) (real uint64, writable bool, key PageKey, paged bool, err error) {
 	ea = c.mask(ea)
 	bit := MSRDR
 	if instruction {
@@ -140,8 +140,17 @@ func (c *CPU) translateEA(ea uint64, instruction bool, access int) (real uint64,
 	if c.MSR&bit == 0 {
 		return ea & (1<<60 - 1), true, PageKey{}, false, nil
 	}
+	if c.m.cfg.PVR>>16 == 3 {
+		if real, writable, found, err := c.translate603BAT(ea, instruction, access); found {
+			return real, writable, PageKey{}, false, err
+		}
+	}
 	if real, found, err := c.translateWindow(ea, access); found {
 		writable := err == nil && (access&accessWrite != 0 || c.windowWritable(ea))
+		return real, writable, PageKey{}, false, err
+	}
+	if c.m.cfg.PVR>>16 == 1 {
+		real, writable, err := c.walk601Page(ea, access, update)
 		return real, writable, PageKey{}, false, err
 	}
 	e, ok := c.segment(ea)
@@ -159,6 +168,32 @@ func (c *CPU) translateEA(ea uint64, instruction bool, access int) (real uint64,
 		return 0, false, PageKey{}, false, &TranslateError{EA: ea, Protect: true}
 	}
 	return p.Real | off&(1<<shift-1), p.Write, key, true, nil
+}
+
+// translate603BAT checks the four instruction or data block address translations.
+func (c *CPU) translate603BAT(ea uint64, instruction bool, access int) (real uint64, writable, found bool, err error) {
+	first := 536
+	if instruction {
+		first = 528
+	}
+	valid := uint64(2) // Vs
+	if c.MSR&MSRPR != 0 {
+		valid = 1 // Vp
+	}
+	for reg := first; reg < first+8; reg += 2 {
+		upper := c.SPR[reg]
+		mask := (upper&0x1ffc)<<15 | 0x1ffff
+		if upper&valid == 0 || ea&^mask != upper&0xfffe0000&^mask {
+			continue
+		}
+		lower := c.SPR[reg+1]
+		pp := lower & 3
+		if pp == 0 || access == accessWrite && pp != 2 || instruction && lower&8 != 0 {
+			return 0, false, true, &TranslateError{EA: ea, Protect: true}
+		}
+		return lower&0xfffe0000&^mask | ea&mask, pp == 2, true, nil
+	}
+	return 0, false, false, nil
 }
 
 func (c *CPU) windowWritable(ea uint64) bool {
@@ -241,7 +276,7 @@ func (c *CPU) translate(ea uint64, access int) (uint64, bool) {
 		// for this access kind; clearing them changes hptGen.
 		return t.real | ea&0xfff, true
 	}
-	r, writable, key, paged, err := c.translateEA(ea, instruction, access)
+	r, writable, key, paged, err := c.translateEA(ea, instruction, access, true)
 	if err != nil {
 		te := err.(*TranslateError)
 		switch {
@@ -371,6 +406,13 @@ func (c *CPU) loadSlow(ea uint64, n int) (uint64, bool) {
 		}
 		return v, true
 	}
+	if c.m.prep != nil {
+		if r, err := c.Translate(ea, false, accessRead); err == nil {
+			if value, ok := c.m.prep.access(c.m, r, false, 0, n); ok {
+				return uint64(value), true
+			}
+		}
+	}
 	r, ok := c.translate(ea, accessRead)
 	if !ok {
 		return 0, false
@@ -415,6 +457,13 @@ func (c *CPU) storeSlow(ea uint64, n int, v uint64) bool {
 			}
 		}
 		return true
+	}
+	if c.m.prep != nil {
+		if r, err := c.Translate(ea, false, accessWrite); err == nil {
+			if _, ok := c.m.prep.access(c.m, r, true, v, n); ok {
+				return true
+			}
+		}
 	}
 	r, ok := c.translate(ea, accessWrite)
 	if !ok {

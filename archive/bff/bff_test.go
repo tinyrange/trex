@@ -134,3 +134,33 @@ func TestPhysicalTail(t *testing.T) {
 		t.Fatal("accepted unframed tail")
 	}
 }
+
+func TestBOSSymlinkHasInlineTarget(t *testing.T) {
+	base := fixture(false)
+	h := base[72:144]
+	binary.LittleEndian.PutUint32(h[12:], 0120777)
+	binary.LittleEndian.PutUint32(h[24:], 8)
+	binary.LittleEndian.PutUint32(h[56:], 27)
+	seal(h)
+	b := append(bytes.Clone(base[:144]), "/usr/lib"...)
+	b = append(b, base[len(base)-8:]...)
+	a, err := Open(&starfile.Bytes{Data: b}, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := a.Entries[0]
+	target, err := starfile.ReadAll(entry.Data)
+	if err != nil || entry.Kind != "symlink" || string(target) != "/usr/lib" || entry.ACL.Size() != 0 || entry.PCL.Size() != 0 {
+		t.Fatalf("symlink target %q: %v", target, err)
+	}
+}
+
+func TestFullBackupPhysicalRecord(t *testing.T) {
+	b := fixture(false)
+	length := len(b)
+	b = append(b, bytes.Repeat([]byte{0xcd}, 62*512-length)...)
+	a, err := Open(&starfile.Bytes{Data: b}, 1, 4)
+	if err != nil || a.Trailer.Size() != int64(len(b)-length) {
+		t.Fatal(a, err)
+	}
+}

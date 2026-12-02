@@ -127,22 +127,22 @@ func (c *memoryChannel) Read(data []byte) (int, error) { return c.operation(data
 func (p *pc) serialTransfer(data []byte, write bool) (int, error) {
 	u := &p.serial
 	if write {
-		if u.mcr&0x10 != 0 {
+		if u.MCR&0x10 != 0 {
 			return 0, nil
 		}
-		n := min(len(data), u.capacity()-u.rxCount)
+		n := min(len(data), u.Capacity()-u.RXCount)
 		for _, value := range data[:n] {
-			u.receive(value, p.now())
+			u.Receive(value, p.now())
 		}
-		return n, u.syncIRQ()
+		return n, u.SyncIRQ()
 	}
-	n := copy(data, u.tx)
-	copy(u.tx, u.tx[n:])
-	u.tx = u.tx[:len(u.tx)-n]
+	n := copy(data, u.TX)
+	copy(u.TX, u.TX[n:])
+	u.TX = u.TX[:len(u.TX)-n]
 	if n != 0 {
-		u.thre = true
+		u.THRE = true
 	}
-	return n, u.syncIRQ()
+	return n, u.SyncIRQ()
 }
 func (c *memoryChannel) Write(data []byte) (int, error) {
 	written := 0

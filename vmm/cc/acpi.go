@@ -177,7 +177,7 @@ func (p *pc) installACPI() error {
 		}
 		aml = append(aml, data...)
 	}
-	if p.serial.attached {
+	if p.serial.Attached {
 		data, err := (acpi.ISADevice{Name: "COM1", ID: "PNP0501", Parent: `\_SB.PCI0`, Ports: [][2]uint16{{0x3f8, 8}}, IRQs: []uint8{4}}).AML()
 		if err != nil {
 			return err
