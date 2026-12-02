@@ -11,14 +11,17 @@ import (
 
 // IndyTemplates retains one prepared Indy boot in the Lab service. The cached
 // checkpoint represents an untouched login screen, independent of any guest.
-type IndyTemplates struct {
+type IndyTemplates = MediaTemplate
+
+// MediaTemplate retains one in-memory construction keyed by its original media.
+type MediaTemplate struct {
 	mu        sync.Mutex
-	ready     *indyTemplate
+	ready     *preparedMedia
 	preparing map[string]starlark.Value
 	prepared  chan struct{}
 }
 
-type indyTemplate struct {
+type preparedMedia struct {
 	media      map[string]starlark.Value
 	checkpoint starlark.Value
 }
@@ -27,7 +30,7 @@ type versionedMedia interface {
 	SameMediaVersion(starfile.File) bool
 }
 
-func sameIndyMedia(a, b map[string]starlark.Value) bool {
+func sameTemplateMedia(a, b map[string]starlark.Value) bool {
 	if len(a) == 0 || len(a) != len(b) {
 		return false
 	}
@@ -41,18 +44,18 @@ func sameIndyMedia(a, b map[string]starlark.Value) bool {
 	return true
 }
 
-func (t *IndyTemplates) checkpoint(ctx context.Context, media map[string]starlark.Value, prepare func() (starlark.Value, error)) (starlark.Value, error) {
+func (t *MediaTemplate) checkpoint(ctx context.Context, media map[string]starlark.Value, prepare func() (starlark.Value, error)) (starlark.Value, error) {
 	if t == nil {
 		return starlark.None, nil
 	}
 	for {
 		t.mu.Lock()
-		if t.ready != nil && sameIndyMedia(t.ready.media, media) {
+		if t.ready != nil && sameTemplateMedia(t.ready.media, media) {
 			result := t.ready.checkpoint
 			t.mu.Unlock()
 			return result, nil
 		}
-		if t.prepared != nil && (prepare != nil || sameIndyMedia(t.preparing, media)) {
+		if t.prepared != nil && (prepare != nil || sameTemplateMedia(t.preparing, media)) {
 			done := t.prepared
 			t.mu.Unlock()
 			select {
@@ -66,9 +69,9 @@ func (t *IndyTemplates) checkpoint(ctx context.Context, media map[string]starlar
 			t.mu.Unlock()
 			return starlark.None, nil
 		}
-		if !sameIndyMedia(media, media) {
+		if !sameTemplateMedia(media, media) {
 			t.mu.Unlock()
-			return nil, fmt.Errorf("Indy template requires identifiable original media")
+			return nil, fmt.Errorf("template requires identifiable original media")
 		}
 		done := make(chan struct{})
 		t.preparing, t.prepared = media, done
@@ -78,7 +81,7 @@ func (t *IndyTemplates) checkpoint(ctx context.Context, media map[string]starlar
 
 		t.mu.Lock()
 		if err == nil {
-			t.ready = &indyTemplate{media, result}
+			t.ready = &preparedMedia{media, result}
 		}
 		t.preparing, t.prepared = nil, nil
 		close(done)

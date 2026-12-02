@@ -1,7 +1,9 @@
 package ods2
 
 import (
+	"bytes"
 	"fmt"
+	"github.com/tinyrange/trex/storage"
 	starfile "github.com/tinyrange/trex/storage/star"
 	"go.starlark.net/starlark"
 )
@@ -41,8 +43,12 @@ func Builtin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 		if e.Directory {
 			kind = "directory"
 		}
+		extents := make(starlark.Tuple, len(e.Header.Extents))
+		for i, ex := range e.Header.Extents {
+			extents[i] = starlark.Tuple{starlark.MakeUint(uint(ex.LBN)), starlark.MakeUint(uint(ex.Blocks))}
+		}
 		r := starfile.NewRecord(starlark.StringDict{
-			"path": starlark.String(e.Path), "name": starlark.Bytes(e.Name), "version": starlark.MakeUint(uint(e.Version)),
+			"extents": extents, "path": starlark.String(e.Path), "name": starlark.Bytes(e.Name), "version": starlark.MakeUint(uint(e.Version)),
 			"entry_type": starlark.String(kind), "directory_link": starlark.Bool(e.DirectoryLink),
 			"file_number": starlark.MakeUint(uint(e.Header.ID.Number)), "sequence": starlark.MakeUint(uint(e.Header.ID.Sequence)),
 			"header": starlark.Bytes(e.Header.Raw), "record_attributes": starlark.Bytes(e.Header.RecordAttributes),
@@ -62,5 +68,70 @@ func Builtin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 		}
 		return starlark.None, nil
 	})
-	return starfile.NewRecord(starlark.StringDict{"entries": starlark.NewList(entries), "files": starlark.NewList(paths), "find": find, "home": starlark.Bytes(v.Home.Raw), "volume_name": starlark.Bytes(v.Home.VolumeName)}), nil
+	withLabel := starlark.NewBuiltin("ods2.with_label", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var label string
+		if err := starlark.UnpackArgs("with_label", args, kwargs, "label", &label); err != nil {
+			return nil, err
+		}
+		if len(label) < 1 || len(label) > 12 {
+			return nil, fmt.Errorf("ODS-2 label requires 1..12 characters")
+		}
+		for _, c := range label {
+			if !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '$' || c == '-') {
+				return nil, fmt.Errorf("invalid ODS-2 volume label")
+			}
+		}
+		var src storage.Reader = f
+		for _, lbn := range []uint32{1, v.Home.AlternateHome} {
+			home, err := ReadHome(f, lbn)
+			if err != nil {
+				return nil, err
+			}
+			b := home.Raw
+			copy(b[472:484], bytes.Repeat([]byte{' '}, 12))
+			copy(b[472:], label)
+			finishBlock(b)
+			off := int64(lbn) * 512
+			src, err = storage.Compose(storage.Range{Source: src, Length: off}, storage.Range{Source: bytes.NewReader(b), Length: 512}, storage.Range{Source: src, Offset: off + 512, Length: src.Size() - off - 512})
+			if err != nil {
+				return nil, err
+			}
+		}
+		return starfile.NewReader(label, src), nil
+	})
+	return starfile.NewRecord(starlark.StringDict{"with_label": withLabel, "entries": starlark.NewList(entries), "files": starlark.NewList(paths), "find": find, "home": starlark.Bytes(v.Home.Raw), "volume_name": starlark.Bytes(v.Home.VolumeName)}), nil
+}
+
+func RestoreBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var source starlark.Value
+	var sectors, tracks, cylinders uint32
+	var fixed *starlark.List
+	if err := starlark.UnpackArgs("ods2_restore_image", args, kwargs, "saveset", &source, "sectors", &sectors, "tracks", &tracks, "cylinders", &cylinders, "fixed_files?", &fixed); err != nil {
+		return nil, err
+	}
+	f, ok := source.(starfile.File)
+	if !ok {
+		return nil, fmt.Errorf("expected image saveset file")
+	}
+	var additions []FixedRecordFile
+	if fixed != nil {
+		for i := 0; i < fixed.Len(); i++ {
+			row, ok := fixed.Index(i).(starlark.Tuple)
+			if !ok {
+				return nil, fmt.Errorf("fixed_files: expected (parent, name, record_size, data)")
+			}
+			var file FixedRecordFile
+			var data starlark.Bytes
+			if err := starlark.UnpackPositionalArgs("fixed_files", row, nil, 4, &file.Parent, &file.Name, &file.RecordSize, &data); err != nil {
+				return nil, err
+			}
+			file.Data = []byte(data)
+			additions = append(additions, file)
+		}
+	}
+	disk, err := RestoreImage(f, sectors, tracks, cylinders, additions...)
+	if err != nil {
+		return nil, err
+	}
+	return &starfile.Bytes{Name: "restored ODS-2 volume", Data: disk}, nil
 }

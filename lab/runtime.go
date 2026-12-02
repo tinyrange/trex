@@ -14,6 +14,8 @@ import (
 )
 
 type Surface struct {
+	Columns  int               `json:"columns,omitempty"`
+	Rows     int               `json:"rows,omitempty"`
 	ID       string            `json:"id"`
 	Name     string            `json:"name"`
 	Kind     string            `json:"kind"`
@@ -59,13 +61,14 @@ type Guest interface {
 }
 
 type StartRequest struct {
-	Node    Node
-	Recipe  Recipe
-	Switch  *ethernet.Switch
-	Domain  Guest
-	Phase   func(string, string)
-	Log     func(string)
-	Address func(string)
+	clusterCredential [4]byte
+	Node              Node
+	Recipe            Recipe
+	Switch            *ethernet.Switch
+	Domain            Guest
+	Phase             func(string, string)
+	Log               func(string)
+	Address           func(string)
 }
 
 type Factory interface {
@@ -437,7 +440,11 @@ func (m *Manager) apply(ctx context.Context, draft Definition, plan Plan) error 
 						message = "Preparing HTTP service"
 					}
 					m.setNode(n.ID, "preparing", message, nil)
-					guest, err = m.factory.Start(ctx, StartRequest{Node: n, Recipe: r, Switch: switcher, Domain: domain,
+					var credential [4]byte
+					if segment != nil {
+						credential = segment.clusterCredential
+					}
+					guest, err = m.factory.Start(ctx, StartRequest{clusterCredential: credential, Node: n, Recipe: r, Switch: switcher, Domain: domain,
 						Phase: func(phase, message string) { m.setNode(n.ID, phase, message, nil) },
 						Log: func(entry string) {
 							m.mu.Lock()

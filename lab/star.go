@@ -32,6 +32,7 @@ type StarFactory struct {
 	QEMUEthernet func(context.Context, *ethernet.Switch) (string, func() error, error)
 	Alpine       *AlpineRepository
 	Indy         *IndyTemplates
+	VMS          *MediaTemplate
 }
 
 type labCommand struct {
@@ -226,6 +227,12 @@ func (f StarFactory) run(life, apply context.Context, req StartRequest, guest *s
 	for _, field := range req.Recipe.Fields {
 		cfg[field.Key] = configValue(req.Node.Value(req.Recipe, field.Key))
 	}
+	if req.Recipe.Function == "vms" {
+		if req.Switch != nil {
+			cfg["clusterCredential"] = starlark.Bytes(string(req.clusterCredential[:]))
+		}
+		cfg["expectedVotes"] = starlark.MakeInt(req.Node.expectedVotes)
+	}
 	computer := computerID(req)
 	var domain *starGuest
 	var trust *machineTrust
@@ -293,6 +300,19 @@ func (f StarFactory) run(life, apply context.Context, req StartRequest, guest *s
 	}
 
 	builtins := starlark.StringDict{}
+	if req.Recipe.Function == "vms" {
+		builtins["lab_vms_disk"] = starlark.NewBuiltin("lab_vms_disk", func(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var build starlark.Callable
+			if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "build", &build); err != nil {
+				return nil, err
+			}
+			prepare := func() (starlark.Value, error) { return starlark.Call(thread, build, nil, nil) }
+			if f.VMS == nil {
+				return prepare()
+			}
+			return f.VMS.checkpoint(life, map[string]starlark.Value{"archive": media["archive"]}, prepare)
+		})
+	}
 	if req.Recipe.Function == "indy" {
 		builtins["lab_indy_checkpoint"] = starlark.NewBuiltin("lab_indy_checkpoint", func(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var build starlark.Callable
@@ -357,13 +377,13 @@ func (f StarFactory) run(life, apply context.Context, req StartRequest, guest *s
 		if !ok {
 			return nil, errors.New("recipe did not return a machine record")
 		}
-		vm, ok := value(info, "vm").(interface {
-			VMMDisplay() (vmm.DisplaySource, error)
-		})
-		if !ok {
-			return nil, errors.New("recipe did not return a display-capable machine")
-		}
 		if value(info, "display") != starlark.False {
+			vm, ok := value(info, "vm").(interface {
+				VMMDisplay() (vmm.DisplaySource, error)
+			})
+			if !ok {
+				return nil, errors.New("recipe did not return a display-capable machine")
+			}
 			display, err := vm.VMMDisplay()
 			if err != nil {
 				if !req.Recipe.UsesQEMU() {
@@ -379,7 +399,11 @@ func (f StarFactory) run(life, apply context.Context, req StartRequest, guest *s
 		}
 		if console, ok := value(info, "console").(channel.ByteChannel); ok {
 			serial := &serialConsole{link: console, changed: make(chan struct{})}
-			guest.surfaces = append(guest.surfaces, Surface{ID: "serial", Name: "Serial console", Kind: "terminal", Terminal: serial})
+			surface := Surface{ID: "serial", Name: "Serial console", Kind: "terminal", Terminal: serial}
+			if value(info, "terminal") == starlark.String("vt220") {
+				surface.Name, surface.Columns, surface.Rows = "OPA0 · VT220", 80, 24
+			}
+			guest.surfaces = append(guest.surfaces, surface)
 			go serial.read()
 			defer serial.link.Close()
 		}
@@ -395,14 +419,28 @@ func (f StarFactory) run(life, apply context.Context, req StartRequest, guest *s
 		if guest.guid != nil {
 			guest.guid.Freeze()
 		}
+		if len(guest.surfaces) == 0 {
+			return nil, errors.New("recipe did not provide a console or display")
+		}
 		close(ready)
 
 		provision := value(info, "provision")
 		machine, _ := value(info, "vm").(starlark.HasAttrs)
 		statusCheck := time.NewTicker(time.Second)
 		defer statusCheck.Stop()
+		var ticks <-chan time.Time
+		step, stepped := value(info, "step").(starlark.Callable)
+		if stepped {
+			ticker := time.NewTicker(10 * time.Millisecond)
+			defer ticker.Stop()
+			ticks = ticker.C
+		}
 		for {
 			select {
+			case <-ticks:
+				if _, err := starlark.Call(thread, step, nil, nil); err != nil {
+					return nil, err
+				}
 			case <-life.Done():
 				return starlark.None, nil
 			case <-statusCheck.C:
