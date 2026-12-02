@@ -5100,67 +5100,67 @@ Opens a Zstandard stream as a portable file with a 64 MiB decoder window limit. 
 
 ### `binary.aix_boot`
 
-`binary.aix_boot(...)`
+`binary.aix_boot(source) -> file or binary.aix_boot(source, filesystem, start_lba[, savebase]) -> record`
 
 Opens an AIX PReP boot extent and returns its encoded RAM disk. Supplying a replacement filesystem and starting LBA builds a disk boot image and IPL record, optionally including savebase data.
 
 ### `binary.aix_jfs_image`
 
-`binary.aix_jfs_image(...)`
+`binary.aix_jfs_image(size, label, log_device, timestamp, entries) -> file`
 
 Builds a JFS v3p volume from mount-relative file entries, ownership, modes, device numbers and hard links. Size is in bytes.
 
 ### `binary.aix_jfs_log`
 
-`binary.aix_jfs_log(...)`
+`binary.aix_jfs_log(size) -> file`
 
 Creates a clean AIX JFS journal of the requested byte size.
 
 ### `binary.aix_jfs_tree`
 
-`binary.aix_jfs_tree(...)`
+`binary.aix_jfs_tree(file, ram_disk=False) -> dict`
 
 Reads an AIX JFS volume into path-keyed records with contents, mode, ownership, device number and hard-link target. Enable ram_disk to decode boot RAM pages first.
 
 ### `binary.aix_lpp_ids`
 
-`binary.aix_lpp_ids(...)`
+`binary.aix_lpp_ids(class, count) -> tuple`
 
 Reserves consecutive fileset IDs in an AIX software VPD lpp class and returns the updated class and first reserved ID.
 
 ### `binary.aix_lvcb`
 
-`binary.aix_lvcb(...)`
+`binary.aix_lvcb(group_id, minor, partitions, name, kind, label, timestamp) -> file`
 
 Encodes the first-sector control block for an AIX logical volume using its group ID, minor number, partition count, name, type, label and timestamp.
 
 ### `binary.aix_odm_append`
 
-`binary.aix_odm_append(...)`
+`binary.aix_odm_append(class, collection, objects) -> tuple`
 
 Appends objects described by field dictionaries to an AIX ODM class using its stored schema. Returns the updated class and variable-length string collection.
 
 ### `binary.aix_savebase`
 
-`binary.aix_savebase(...)`
+`binary.aix_savebase(devices, attributes, dependencies, vpd, drivers) -> file`
 
 Encodes the customized AIX device, attribute, dependency, VPD and driver records for the disk boot volume.
 
 ### `binary.aix_stanzas`
 
-`binary.aix_stanzas(...)`
+`binary.aix_stanzas(file) -> dict`
 
 Parses an AIX stanza file into a dictionary from stanza name to ordered lists of attribute dictionaries.
 
 ### `binary.aix_terminfo`
 
-`binary.aix_terminfo(...)`
+`binary.aix_terminfo(tic, sources) -> dict`
 
 Compiles terminal descriptions using capability tables read from the target AIX tic executable. Returns binary entries keyed by tuples of terminal names.
 
 ### `binary.aix_volume_metadata`
 
-`binary.aix_volume_metadata(...)`
+`binary.aix_volume_metadata(disk_sectors, partition_shift, group_id, physical_id, seconds, nanoseconds, volumes) -> file`
 
 Builds single-physical-volume AIX LVM metadata from disk geometry, volume identifiers and logical-to-physical partition assignments. The returned bytes begin at sector one.
 
@@ -5454,7 +5454,7 @@ Inspects a four-byte-aligned POWER instruction range without execution. Accepts 
 
 ### `binary.prep_boot_image`
 
-`binary.prep_boot_image(...)`
+`binary.prep_boot_image(file) -> record`
 
 Opens a PReP firmware boot partition and returns its load image, relative entry offset and starting LBA.
 
