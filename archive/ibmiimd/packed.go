@@ -106,11 +106,15 @@ type FrameDecodeInfo struct {
 }
 
 func DecodeFrameWithInfo(frame []byte) ([]byte, FrameDecodeInfo, error) {
-	if len(frame) < 16 || len(frame) > 65536 || binary.BigEndian.Uint32(frame) != 0x03000080 || uint64(binary.BigEndian.Uint32(frame[4:])) != uint64(len(frame)) {
+	return decodeFrameWithLimits(frame, 65536, 32768)
+}
+
+func decodeFrameWithLimits(frame []byte, maxStored, maxExpanded int) ([]byte, FrameDecodeInfo, error) {
+	if len(frame) < 16 || len(frame) > maxStored || binary.BigEndian.Uint32(frame) != 0x03000080 || uint64(binary.BigEndian.Uint32(frame[4:])) != uint64(len(frame)) {
 		return nil, FrameDecodeInfo{}, fmt.Errorf("ibmi packed: malformed frame")
 	}
 	want := int(binary.BigEndian.Uint32(frame[8:]))
-	if want < 1 || want > 32768 {
+	if want < 1 || want > maxExpanded {
 		return nil, FrameDecodeInfo{}, fmt.Errorf("ibmi packed: frame output budget")
 	}
 	r := bitReader{data: frame[12:]}
@@ -204,6 +208,7 @@ func DecodeFrameWithInfo(frame []byte) ([]byte, FrameDecodeInfo, error) {
 
 type packedReader struct {
 	source      storage.Reader
+	byteAligned bool
 	frames      []Frame
 	size        int64
 	mu          sync.Mutex
@@ -233,7 +238,14 @@ func (r *packedReader) ReadAt(dst []byte, off int64) (int, error) {
 			if _, err := starfile.ReadFullAt(r.source, raw, f.Offset); err != nil {
 				return n, err
 			}
-			decoded, err := DecodeFrame(raw)
+			decoded, info, err := DecodeFrameWithInfo(raw)
+			valid := info.TerminationVerified
+			if r.byteAligned {
+				valid = info.EndControlBits == 15 && info.StopBit && info.PostStopZero && info.PaddingBits <= 8
+			}
+			if err == nil && !valid {
+				err = fmt.Errorf("invalid end control or stop-bit padding")
+			}
 			if err != nil {
 				return n, fmt.Errorf("ibmi packed frame %d: %w", i, err)
 			}

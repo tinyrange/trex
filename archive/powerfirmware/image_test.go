@@ -141,3 +141,38 @@ func TestOverlappingIndividuallyValidLIDs(t *testing.T) {
 		t.Fatal("accepted overlapping valid records")
 	}
 }
+
+func TestSingleMarkerLID(t *testing.T) {
+	payload := make([]byte, 40)
+	be := binary.BigEndian
+	be.PutUint32(payload, 1)
+	be.PutUint32(payload[4:], 12)
+	be.PutUint32(payload[12:], 9)
+	copy(payload[16:], "SF240_284")
+	b := make([]byte, 108+len(payload))
+	copy(b, "\x02\x22\x00\x03")
+	be.PutUint32(b[4:], 0x80a00001)
+	be.PutUint32(b[20:], uint32(len(payload)))
+	be.PutUint32(b[24:], 108)
+	copy(b[108:], payload)
+	source := &starfile.Bytes{Data: b}
+	r, err := auto.Identify(source, auto.Options{})
+	if err != nil || r.Format != "power_firmware_lid" {
+		t.Fatal(r, err)
+	}
+	lid, err := OpenLID(source)
+	if err != nil || lid.ID != 0x80a00001 || lid.Payload.Size() != int64(len(payload)) {
+		t.Fatal(lid, err)
+	}
+	keyword, err := MIKeyword(lid.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k, _ := starfile.ReadAll(keyword); string(k) != "SF240_284" {
+		t.Fatal(string(k))
+	}
+	be.PutUint32(b[20:], uint32(len(payload)+1))
+	if r, err := auto.Identify(source, auto.Options{}); err == nil && r.Format == "power_firmware_lid" {
+		t.Fatal("accepted a LID whose payload exceeds the file")
+	}
+}

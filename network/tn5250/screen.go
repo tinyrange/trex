@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"golang.org/x/text/encoding/charmap"
 )
@@ -27,7 +28,8 @@ type Screen struct {
 	// Records counts the display records applied; a viewer's input is
 	// meant for the screen with the same count.
 	Records int
-	// Inhibited reports that the host cancelled input (keyboard locked).
+	// Inhibited reports a locked keyboard: the host cancelled input, or
+	// sent input has not yet been followed by the host's next read.
 	Inhibited bool
 }
 
@@ -46,7 +48,7 @@ type ScreenField struct {
 
 // Screen returns a copy of the display.
 func (t *Terminal) Screen() Screen {
-	s := Screen{Attributes: make([]byte, len(t.data)), AttributeCell: make([]bool, len(t.data)), Records: t.Records, Inhibited: t.inputCancelled}
+	s := Screen{Attributes: make([]byte, len(t.data)), AttributeCell: make([]bool, len(t.data)), Records: t.Records, Inhibited: t.inputCancelled || t.awaiting}
 	// A field's attribute byte describes the field; the positions after it
 	// up to the next attribute byte display normally rather than inheriting
 	// the field's highlight (an error's reverse image, a password's
@@ -84,7 +86,7 @@ func (t *Terminal) Screen() Screen {
 				b.WriteRune('█')
 			default:
 				r := charmap.CodePage037.DecodeByte(v)
-				if r < 32 {
+				if unicode.IsControl(r) {
 					r = ' '
 				}
 				b.WriteRune(r)

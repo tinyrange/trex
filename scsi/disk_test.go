@@ -256,4 +256,137 @@ func TestDiskWriteSameBackedPatternAndZero(t *testing.T) {
 	if err != nil || r.Status != 2 || r.Sense[12] != 0x24 {
 		t.Fatal("unsupported thin provisioning claimed")
 	}
+	short := []byte{0x41, 0, 0, 0, 0, 2, 0, 0, 3, 0}
+	if n, err := d.DataOutSize(short); err != nil || n != 512 {
+		t.Fatalf("WRITE SAME(10) pattern length %d: %v", n, err)
+	}
+	r, err = d.Execute(short, pattern)
+	if err != nil || r.Status != 0 {
+		t.Fatal("10-byte repeat", err)
+	}
+	for _, lba := range []int64{2, 3, 4} {
+		media.ReadAt(got, lba*512)
+		if !bytes.Equal(got, pattern) {
+			t.Fatal("10-byte repeat missing", lba)
+		}
+	}
+	media.ReadAt(got, 5*512)
+	if !bytes.Equal(got, make([]byte, 512)) {
+		t.Fatal("10-byte repeat exceeded range")
+	}
+}
+
+func TestDiskModeSelectSavedAndAtomic(t *testing.T) {
+	base, err := block.NewZeroDevice(1<<20, 512)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := NewDisk(base, DiskIdentity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sense := []byte{0x1a, 8, 1, 0, 64, 0}
+	page, err := d.Execute(sense, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parameters := bytes.Clone(page.Data)
+	parameters[0], parameters[2], parameters[6] = 0, 0, 0xc4
+	selectCDB := []byte{0x15, 0x11, 0, 0, byte(len(parameters)), 0}
+	r, err := d.Execute(selectCDB, parameters)
+	if err != nil || r.Status != 0 {
+		t.Fatalf("select: %+v %v", r, err)
+	}
+	parameters[6] = 0
+	parameters = append(parameters, 0x14, 1, 0)
+	selectCDB[4] = byte(len(parameters))
+	r, err = d.Execute(selectCDB, parameters)
+	if err != nil || r.Status != 2 {
+		t.Fatalf("invalid trailing page: %+v %v", r, err)
+	}
+	for pc, want := range []byte{0xc4, 0xc4, 0, 0xc4} {
+		sense[2] = byte(pc)<<6 | 1
+		r, err = d.Execute(sense, nil)
+		if err != nil || r.Status != 0 || r.Data[6] != want {
+			t.Fatalf("page control %d: %+v %v", pc, r, err)
+		}
+	}
+}
+
+func TestDiskSkipReadWritePreservesHoles(t *testing.T) {
+	base, _ := block.NewZeroDevice(1<<20, 512)
+	overlay, _ := blockstar.NewOverlayDevice(base, 1<<20, 4096)
+	disk, err := NewDisk(overlay, DiskIdentity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Real 571A mask: first 64 sectors, then 32 at offsets 224..255.
+	cdb := []byte{0xea, 0, 0, 0, 0, 9, 32, 0, 96, 0}
+	mask := make([]byte, 32)
+	copy(mask, bytes.Repeat([]byte{0xff}, 8))
+	copy(mask[28:], []byte{0xff, 0xff, 0xff, 0xff})
+	data := append(bytes.Repeat([]byte{0x51}, 64*512), bytes.Repeat([]byte{0x92}, 32*512)...)
+	before := bytes.Repeat([]byte{0x37}, 256*512)
+	if _, err := overlay.WriteAt(before, 9*512); err != nil {
+		t.Fatal(err)
+	}
+	write, err := disk.PrepareSkip(0, cdb, mask, data)
+	if err != nil || write.Result().Status != 0 {
+		t.Fatalf("prepare masked write: %v", err)
+	}
+	if err := write.Complete(); err != nil {
+		t.Fatal(err)
+	}
+	actual := make([]byte, len(before))
+	if _, err := overlay.ReadAt(actual, 9*512); err != nil {
+		t.Fatal(err)
+	}
+	copy(before, data[:64*512])
+	copy(before[224*512:], data[64*512:])
+	if !bytes.Equal(actual, before) {
+		t.Fatal("masked write misplaced sectors or touched skipped LBAs")
+	}
+	cdb[0] = 0xe8
+	read, err := disk.PrepareSkip(0, cdb, mask, nil)
+	if err != nil || !bytes.Equal(read.Result().Data, data) {
+		t.Fatalf("masked read: %v", err)
+	}
+	mask[10] = 1
+	bad, err := disk.PrepareSkip(0, cdb, mask, nil)
+	if err != nil || bad.Result().Status == 0 {
+		t.Fatalf("bad mask population: %v", err)
+	}
+}
+
+func TestDiskLogSenseSupportedPagesOnly(t *testing.T) {
+	base, err := block.NewZeroDevice(1<<20, 512)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := NewDisk(base, DiskIdentity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := d.Execute([]byte{0x4d, 0, 0x40, 0, 0, 0, 0, 0, 0xff, 0}, nil)
+	if err != nil || r.Status != 0 || !bytes.Equal(r.Data, []byte{0, 0, 0, 1, 0}) {
+		t.Fatalf("supported pages: %+v %v", r, err)
+	}
+	r, err = d.Execute([]byte{0x4d, 0, 0x40, 0, 0, 0, 0, 0, 3, 0}, nil)
+	if err != nil || !bytes.Equal(r.Data, []byte{0, 0, 0}) {
+		t.Fatalf("allocation length: %+v %v", r, err)
+	}
+	// RS540-G LIC requests cumulative vendor page 30 from its 4327 disk.
+	for _, cdb := range [][]byte{
+		{0x4d, 0, 0x70, 0, 0, 0, 0, 0, 0xff, 0},
+		{0x4d, 1, 0x40, 0, 0, 0, 0, 0, 0xff, 0},
+	} {
+		r, err = d.Execute(cdb, nil)
+		if err != nil || r.Status != 2 || r.Sense[2] != 5 || r.Sense[12] != 0x24 {
+			t.Fatalf("%x: %+v %v", cdb, r, err)
+		}
+		r, err = d.Execute([]byte{3, 0, 0, 0, 18, 0}, nil)
+		if err != nil || r.Data[2] != 5 || r.Data[12] != 0x24 {
+			t.Fatalf("request sense after %x: %+v %v", cdb, r, err)
+		}
+	}
 }

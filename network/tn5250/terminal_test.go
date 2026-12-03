@@ -298,3 +298,50 @@ func TestWriteErrorCode(t *testing.T) {
 		t.Fatalf("cursor %d,%d", row, col)
 	}
 }
+
+func TestResetStartsANewSessionOnTheSameStation(t *testing.T) {
+	x := New()
+	x.Environment = map[string]string{"USER": "TEST"}
+	x.Lenient = true
+	if _, err := x.Feed([]byte{255, 253, 24}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.Feed(append(gds([]byte{4, 0x11, 0, 0, 0x11, 1, 1, 0xc1}), 255, 239)); err != nil {
+		t.Fatal(err)
+	}
+	// A partial record must not leak into the new session.
+	if _, err := x.Feed([]byte{0, 9}); err != nil {
+		t.Fatal(err)
+	}
+	x.Reset()
+	if strings.TrimSpace(x.Rows()[0]) != "" || x.Records != 1 || !x.Lenient || x.Environment["USER"] != "TEST" || x.TerminalType != "IBM-3179-2" {
+		t.Fatalf("after reset rows %q records %d lenient %v environment %v type %q", x.Rows()[0], x.Records, x.Lenient, x.Environment, x.TerminalType)
+	}
+	b, err := x.Feed([]byte{255, 253, 24})
+	if err != nil || !bytes.Equal(b, []byte{255, 251, 24}) {
+		t.Fatalf("new session negotiation %x %v", b, err)
+	}
+	if _, err := x.Feed(append(gds([]byte{4, 0x11, 0, 0, 0x11, 1, 1, 0xc2}), 255, 239)); err != nil || !strings.HasPrefix(x.Rows()[0], "B") || x.Records != 2 {
+		t.Fatalf("new session record %v rows %q records %d", err, x.Rows()[0], x.Records)
+	}
+}
+
+func TestInputInhibitsUntilTheHostReadsOrReportsAnError(t *testing.T) {
+	x := New()
+	if x.ReadyForInput() {
+		t.Fatal("new terminal is ready before the first host read")
+	}
+	if err := x.Apply(gds([]byte{4, 0x11, 0, 0, 0x11, 1, 1, 0x1d, 0x40, 0, 0x24, 0, 4, 4, 0x52, 0, 0})); err != nil {
+		t.Fatal(err)
+	}
+	if !x.ReadyForInput() || len(x.Input(0xf1)) == 0 || x.ReadyForInput() || x.Input(0xf1) != nil || !x.Screen().Inhibited || len(x.Key(0xf1)) == 0 {
+		t.Fatal("second operator input was not inhibited (Key stays a pure encoder)")
+	}
+	// Write Error Code answers the input; the read it answers stays pending.
+	if err := x.Apply(gds([]byte{4, 0x21, 0xc5})); err != nil || !x.ReadyForInput() || x.Screen().Inhibited || len(x.Input(0xf1)) == 0 {
+		t.Fatalf("Write Error Code did not reopen input: %v", err)
+	}
+	if err := x.Apply(gds([]byte{4, 0x52, 0, 0})); err != nil || !x.ReadyForInput() || len(x.Input(0xf1)) == 0 {
+		t.Fatalf("read did not reopen input: %v", err)
+	}
+}

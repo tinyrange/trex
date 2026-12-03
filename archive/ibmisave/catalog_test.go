@@ -145,3 +145,92 @@ func TestCatalogDescription(t *testing.T) {
 		t.Fatal(d, err)
 	}
 }
+
+func TestRS540CatalogProfileNames(t *testing.T) {
+	for _, generation := range []uint16{0x0144, 0x0244, 0x0444, 0x0b44} {
+		cat := objectFixture(t, 0x19db)
+		cat.Group, cat.Release, cat.TargetRelease = 1, 0x4100, 0x4105
+		putText(t, cat.RawName, "QSRDSSPC.1")
+		data := cat.Data.(*starfile.Bytes).Data
+		copy(data[0x24:], cat.RawName)
+		b := catalogFixture(t, 2)
+		binary.BigEndian.PutUint16(b, generation)
+		copy(data[pageSize:], b)
+		obj := objectFixture(t, 0x1904)
+		obj.Group, obj.Release, obj.TargetRelease, obj.Offset = 1, 0x4100, 0x4105, 8192
+		putText(t, obj.RawName, "QBATCH")
+		h := obj.Data.(*starfile.Bytes).Data
+		copy(h[0x24:], obj.RawName)
+		const owner = 0x123456000000
+		binary.BigEndian.PutUint64(h[0x58:], owner)
+		a := Archive{Objects: []Object{cat, obj}}
+		bindings, err := a.SavedProfileNames()
+		if err != nil || len(bindings) != 1 || bindings[owner] != "QPGMR" {
+			t.Fatalf("catalog %#x: %v, %v", generation, bindings, err)
+		}
+		putText(t, data[pageSize+catalogPrefixSize+catalogEntrySize+32:pageSize+catalogPrefixSize+catalogEntrySize+62], "ANOTHER")
+		if _, err := a.SavedProfileNames(); err == nil {
+			t.Fatal("accepted incompatible bindings within a group")
+		}
+		a.Objects[1].Group = 2
+		bindings, err = a.SavedProfileNames()
+		if err != nil || len(bindings) != 0 {
+			t.Fatal("bound a profile using another save group", bindings, err)
+		}
+	}
+}
+
+func TestRS540JobQueueCatalog(t *testing.T) {
+	body := catalogFixture(t, 1)
+	be := binary.BigEndian
+	be.PutUint16(body, 0x0244)
+	entry := body[catalogPrefixSize:]
+	be.PutUint16(entry[30:], 0xe01)
+	at := uint32(len(body))
+	be.PutUint32(entry[71:], at)
+	be.PutUint32(entry[75:], at+32)
+	attributes := make([]byte, 32)
+	be.PutUint32(attributes[4:], 16)
+	be.PutUint16(attributes[16:], 0xff1c)
+	be.PutUint16(attributes[18:], 0x3810)
+	section := append(make([]byte, pageSize), body...)
+	section = append(section, attributes...)
+	src := &starfile.Bytes{Data: section}
+	a := Archive{Objects: []Object{{Type: 0x19db, Release: 0x4100, Sections: []Section{{Data: src}}}}}
+	queues, err := a.JobQueues()
+	if err != nil || len(queues) != 1 || queues[0].Name != "QBATCH" || queues[0].Owner != "QPGMR" || queues[0].Library != "QGPL" || queues[0].Public != 0x3810 {
+		t.Fatal(queues, err)
+	}
+	for _, off := range []int{pageSize + catalogPrefixSize + 71, pageSize + catalogPrefixSize + 75, pageSize + int(at) + 4, pageSize + int(at) + 16} {
+		src.Data = bytes.Clone(section)
+		src.Data[off] ^= 0xff
+		if _, err := a.JobQueues(); err == nil {
+			t.Errorf("accepted corrupt job queue field at %d", off)
+		}
+	}
+}
+
+func TestRS540OutputQueueCatalog(t *testing.T) {
+	body := catalogFixture(t, 1)
+	be := binary.BigEndian
+	entry := body[catalogPrefixSize:]
+	be.PutUint16(entry[30:], 0xe02)
+	at := len(body)
+	be.PutUint32(entry[71:], uint32(at))
+	fields := make([]byte, 16+0x17a4)
+	be.PutUint32(fields[4:], 0x17a4)
+	be.PutUint16(fields[16:], 0xff1c)
+	be.PutUint16(fields[18:], 0x3810)
+	fields[16+0x179f] = 2
+	be.PutUint32(entry[75:], uint32(at+len(fields)))
+	src := &starfile.Bytes{Data: append(append(make([]byte, pageSize), body...), fields...)}
+	a := Archive{Objects: []Object{{Type: 0x19db, Release: 0x4100, Sections: []Section{{Data: src}}}}}
+	rows, err := a.OutputQueues()
+	if err != nil || len(rows) != 1 || rows[0].Library != "QGPL" || !bytes.Equal(rows[0].Attributes, fields[16:]) {
+		t.Fatalf("output queue catalog: %d records: %v", len(rows), err)
+	}
+	be.PutUint32(src.Data[pageSize+at+4:], 0x17a3)
+	if _, err = a.OutputQueues(); err == nil {
+		t.Fatal("accepted truncated output queue definition")
+	}
+}

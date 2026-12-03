@@ -15,7 +15,10 @@ func init() {
 		}
 		profile := "catalog"
 		if !bytes.HasPrefix(p[4:34], catalogName) {
-			profile = "boot750"
+			profile = BootProfile(uint16(p[0x52])<<8|uint16(p[0x53]), uint16(p[0x54])<<8|uint16(p[0x55]))
+			if profile == "" {
+				return nil, auto.ErrNoMatch
+			}
 		}
 		a, err := OpenProfile(adapter.File(r), o.MaxEntries, profile)
 		if err != nil {

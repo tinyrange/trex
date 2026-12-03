@@ -18,7 +18,7 @@ func (*terminal5250) Freeze()               {}
 func (*terminal5250) Truth() starlark.Bool  { return starlark.True }
 func (*terminal5250) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: terminal5250") }
 func (*terminal5250) AttrNames() []string {
-	return []string{"feed", "apply", "key", "rows", "cursor", "records", "last_record", "fields", "set_field", "set_lenient", "skipped", "skip_error"}
+	return []string{"feed", "apply", "key", "input", "ready_for_input", "rows", "cursor", "set_cursor", "records", "last_record", "fields", "set_field", "set_lenient", "reset", "skipped", "skip_error"}
 }
 func (t *terminal5250) Attr(name string) (starlark.Value, error) {
 	switch name {
@@ -47,6 +47,14 @@ func (t *terminal5250) Attr(name string) (starlark.Value, error) {
 			values[i] = starlark.String(row)
 		}
 		return starlark.NewList(values), nil
+	case "set_cursor":
+		return starlark.NewBuiltin(name, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var row, column int
+			if err := starlark.UnpackArgs(name, args, kwargs, "row", &row, "column", &column); err != nil {
+				return nil, err
+			}
+			return starlark.None, t.terminal.SetCursor(row, column)
+		}), nil
 	case "cursor":
 		row, col := t.terminal.Cursor()
 		return starlark.Tuple{starlark.MakeInt(row), starlark.MakeInt(col)}, nil
@@ -63,6 +71,14 @@ func (t *terminal5250) Attr(name string) (starlark.Value, error) {
 				return nil, err
 			}
 			t.terminal.Lenient = on
+			return starlark.None, nil
+		}), nil
+	case "reset":
+		return starlark.NewBuiltin(name, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+				return nil, err
+			}
+			t.terminal.Reset()
 			return starlark.None, nil
 		}), nil
 	case "last_record":
@@ -85,14 +101,19 @@ func (t *terminal5250) Attr(name string) (starlark.Value, error) {
 			}
 			return starlark.Bytes(output), nil
 		}), nil
-	case "key":
+	case "ready_for_input":
+		return starlark.Bool(t.terminal.ReadyForInput()), nil
+	case "input", "key":
 		return starlark.NewBuiltin(name, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var aid int
-			if err := starlark.UnpackArgs("key", args, kwargs, "aid", &aid); err != nil {
+			if err := starlark.UnpackArgs(name, args, kwargs, "aid", &aid); err != nil {
 				return nil, err
 			}
 			if aid < 0 || aid > 255 {
 				return nil, fmt.Errorf("tn5250: AID must fit a byte")
+			}
+			if name == "input" {
+				return starlark.Bytes(t.terminal.Input(byte(aid))), nil
 			}
 			return starlark.Bytes(t.terminal.Key(byte(aid))), nil
 		}), nil

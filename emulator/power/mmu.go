@@ -222,6 +222,10 @@ func (c *CPU) tlbTag(ea uint64, instruction bool) uint64 {
 
 // translate maps ea for an access, raising the architected interrupt on failure.
 func (c *CPU) translate(ea uint64, access int) (uint64, bool) {
+	return c.translateAccess(ea, access, false)
+}
+
+func (c *CPU) translateAccess(ea uint64, access int, mmio bool) (uint64, bool) {
 	ea = c.mask(ea)
 	instruction := access == accessExec
 	bit := MSRDR
@@ -229,7 +233,11 @@ func (c *CPU) translate(ea uint64, access int) (uint64, bool) {
 		bit = MSRIR
 	}
 	if c.MSR&bit == 0 {
-		return c.real(ea&(1<<60-1), 1)
+		r := ea & (1<<60 - 1)
+		if mmio && c.m.citrine.contains(r) {
+			return r, true
+		}
+		return c.real(r, 1)
 	}
 	tag := c.tlbTag(ea, instruction)
 	t := &c.tlb[c.tlbIndex(ea)]
@@ -295,6 +303,9 @@ func (c *CPU) translate(ea uint64, access int) (uint64, bool) {
 			slotVer: c.m.slotVersion(slot), ok: ok}
 	}
 	c.referenceHPTE(slot, access)
+	if mmio && c.m.citrine.contains(r) {
+		return r, true
+	}
 	return c.real(r, 1)
 }
 
@@ -371,9 +382,12 @@ func (c *CPU) loadSlow(ea uint64, n int) (uint64, bool) {
 		}
 		return v, true
 	}
-	r, ok := c.translate(ea, accessRead)
+	r, ok := c.translateAccess(ea, accessRead, true)
 	if !ok {
 		return 0, false
+	}
+	if r >= uint64(len(c.m.Mem)) {
+		return c.citrineAccess(r, n, false, 0)
 	}
 	if _, ok := c.real(r, n); !ok {
 		return 0, false
@@ -416,9 +430,13 @@ func (c *CPU) storeSlow(ea uint64, n int, v uint64) bool {
 		}
 		return true
 	}
-	r, ok := c.translate(ea, accessWrite)
+	r, ok := c.translateAccess(ea, accessWrite, true)
 	if !ok {
 		return false
+	}
+	if r >= uint64(len(c.m.Mem)) {
+		_, ok := c.citrineAccess(r, n, true, v)
+		return ok
 	}
 	if _, ok := c.real(r, n); !ok {
 		return false

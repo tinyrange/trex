@@ -136,3 +136,45 @@ func TestPackedHeaderBounds(t *testing.T) {
 		t.Fatal("frame budget ignored")
 	}
 }
+
+func TestByteAlignedFrameStream(t *testing.T) {
+	// A literal A followed by the length-255 end token and stop bit uses
+	// 25 bits. Two literals use 34 bits, hence a five-byte token stream.
+	f1 := testFrame("0 01000001", 1)
+	f2 := testFrame("0 01000010 0 01000011", 2)[:17]
+	binary.BigEndian.PutUint32(f2[4:], uint32(len(f2)))
+	if _, err := DecodeFrame(f2); err == nil {
+		t.Fatal("word-aligned component accepted a byte-aligned frame")
+	}
+	stream := append(append([]byte{}, f1...), f2...)
+	padded := append(append([]byte{}, stream...), make([]byte, 2048-len(stream))...)
+	pagePadded := append(append([]byte{}, padded...), make([]byte, 2048)...)
+	for _, src := range [][]byte{stream, padded, pagePadded} {
+		r, err := OpenFrameStream(&starfile.Bytes{Data: src}, 2, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := starfile.ReadAll(r)
+		if err != nil || string(got) != "ABC" {
+			t.Fatalf("%q %v", got, err)
+		}
+	}
+	invalid := [][]byte{
+		stream[:len(stream)-1],
+		append(append([]byte{}, stream...), 0),
+		append(append([]byte{}, padded[:2047]...), 1),
+		append(append([]byte{}, pagePadded[:4095]...), 1),
+		append(pagePadded, make([]byte, 4096)...),
+	}
+	for _, bad := range invalid {
+		if _, err := OpenFrameStream(&starfile.Bytes{Data: bad}, 2, 3); err == nil {
+			t.Fatal("accepted invalid frame extent or sector fill")
+		}
+	}
+	if _, err := OpenFrameStream(&starfile.Bytes{Data: stream}, 2, 2); err == nil {
+		t.Fatal("ignored expansion budget")
+	}
+	if _, err := OpenFrameStream(&starfile.Bytes{Data: stream}, 1, 3); err == nil {
+		t.Fatal("ignored frame count budget")
+	}
+}

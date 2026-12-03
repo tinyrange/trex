@@ -82,14 +82,30 @@ func Open(file starfile.File, maximum int) (*Archive, error) {
 	return OpenProfile(file, maximum, "catalog")
 }
 
-// OpenProfile selects catalog framing explicitly. boot750 is restricted to the
-// independently inspected QGENESIST/QINTAPE initial descriptors and generation.
-// It is not an arbitrary bypass for malformed or missing catalogs.
+// OpenProfile selects catalog framing explicitly. boot750 and boot540 are
+// restricted to the independently inspected QGENESIST/QINTAPE initial
+// descriptors of the 7.5 (4705/4705) and V5R4 (4100/4105) generations. They
+// are not an arbitrary bypass for malformed or missing catalogs.
+// bootProfiles maps catalog-free profiles to their release/target words.
+var bootProfiles = map[string]uint32{"boot750": 0x47054705, "boot540": 0x41004105}
+
+// BootProfile returns the catalog-free profile for a descriptor's release
+// and target words, or "" when none applies.
+func BootProfile(release, target uint16) string {
+	for name, pair := range bootProfiles {
+		if pair == uint32(release)<<16|uint32(target) {
+			return name
+		}
+	}
+	return ""
+}
+
 func OpenProfile(file starfile.File, maximum int, profile string) (*Archive, error) {
 	if maximum < 1 || file.Size() < pageSize || file.Size()%pageSize != 0 {
 		return nil, fmt.Errorf("ibmi_save: invalid optical stream size or limit")
 	}
-	if profile != "catalog" && profile != "boot750" {
+	bootRelease, boot := bootProfiles[profile]
+	if profile != "catalog" && !boot {
 		return nil, fmt.Errorf("ibmi_save: unknown profile %q", profile)
 	}
 	a := &Archive{Profile: profile}
@@ -120,7 +136,7 @@ func OpenProfile(file starfile.File, maximum int, profile string) (*Archive, err
 		}
 		isCatalog := bytes.HasPrefix(h[4:34], catalogName) && be.Uint16(h[34:]) == 0x19db
 		if needCatalog && !isCatalog {
-			if profile != "boot750" || len(a.Objects) != 0 || off != 0 || be.Uint16(h[0x52:]) != 0x4705 || be.Uint16(h[0x54:]) != 0x4705 || !((identifier(h[4:34]) == "QGENESIST" && be.Uint16(h[34:]) == 0x19c1) || (identifier(h[4:34]) == "QINTAPE" && be.Uint16(h[34:]) == 0x0201)) {
+			if !boot || len(a.Objects) != 0 || off != 0 || be.Uint32(h[0x52:]) != bootRelease || !((identifier(h[4:34]) == "QGENESIST" && be.Uint16(h[34:]) == 0x19c1) || (identifier(h[4:34]) == "QINTAPE" && be.Uint16(h[34:]) == 0x0201)) {
 				return nil, fmt.Errorf("ibmi_save: expected qualified save-group start at %d", off)
 			}
 			a.Groups++
@@ -143,6 +159,8 @@ func OpenProfile(file starfile.File, maximum int, profile string) (*Archive, err
 		switch {
 		case release == 0x4705 && (target == 0x4705 || target == 0x3905):
 		case release == 0x4600 && target == 0x4600:
+		// V5R4M0 distribution media (B2924, 5722-SS1) record 4100/4105.
+		case release == 0x4100 && (target == 0x4105 || target == 0x3800):
 		case release == 0x3400 && target == 0x3400:
 			minimumTable = 0x1e0
 		default:
@@ -153,15 +171,38 @@ func OpenProfile(file starfile.File, maximum int, profile string) (*Archive, err
 		if length < pageSize || length%pageSize != 0 || length > file.Size()-off {
 			return nil, fmt.Errorf("ibmi_save: object extent outside stream at %d", off)
 		}
+		typ := be.Uint16(h[34:])
+		headerBytes := int64(pageSize)
+		if release == 0x4100 && (typ == 0x0b90 || typ == 0x0c90) {
+			// RS540 database descriptors can extend their reference tables
+			// into a second page. The stored segments start on the next page.
+			size := int64(be.Uint32(h[0x44:]))
+			if size > headerBytes {
+				headerBytes = (size + pageSize - 1) &^ (pageSize - 1)
+				if headerBytes > length {
+					return nil, fmt.Errorf("ibmi_save: database descriptor extends outside object at %d", off)
+				}
+			}
+		}
 		count := int64(be.Uint32(h[0x64:]))
 		table := int64(be.Uint64(h[0x108:])&0xffffff) - pageSize
-		if count < 1 || count > int64(maximum-sections) || table < minimumTable || table > pageSize || count*16 > pageSize-table {
+		if count < 1 || count > int64(maximum-sections) || table < minimumTable || table > headerBytes || count*16 > headerBytes-table {
 			return nil, fmt.Errorf("ibmi_save: invalid section table at %d", off)
 		}
-		obj := Object{Name: identifier(h[4:34]), RawName: bytes.Clone(h[4:34]), Group: a.Groups, Offset: off, Type: be.Uint16(h[34:]), Release: be.Uint16(h[0x52:]), TargetRelease: be.Uint16(h[0x54:]), DeclaredDataBlocks: be.Uint32(h[0xd4:]), Header: view(off, pageSize), Data: view(off+pageSize, length-pageSize)}
-		pos := int64(pageSize)
+		obj := Object{Name: identifier(h[4:34]), RawName: bytes.Clone(h[4:34]), Group: a.Groups, Offset: off, Type: typ, Release: be.Uint16(h[0x52:]), TargetRelease: be.Uint16(h[0x54:]), DeclaredDataBlocks: be.Uint32(h[0xd4:]), Header: view(off, headerBytes), Data: view(off+headerBytes, length-headerBytes)}
+		pos := headerBytes
 		for j := int64(0); j < count; j++ {
-			row := h[table+j*16 : table+(j+1)*16]
+			at := table + j*16
+			var extended [16]byte
+			var row []byte
+			if at+16 <= pageSize {
+				row = h[at : at+16]
+			} else {
+				if _, err := starfile.ReadFullAt(file, extended[:], off+at); err != nil {
+					return nil, err
+				}
+				row = extended[:]
+			}
 			n := int64(be.Uint32(row[4:]))
 			logical := be.Uint32(row)
 			if n%pageSize != 0 || n > length-pos || uint64(n) > uint64(logical) {

@@ -68,12 +68,52 @@ func binaryScalarCodecNamed(name string) (binaryScalarCodec, bool) {
 	return binaryScalarCodec{}, false
 }
 
+var diskMethods = starlark.StringDict{
+	"ibmi_profile_uid_nodes":          starlark.NewBuiltin("ibmi_profile_uid_nodes", profileUIDNodesBuiltin),
+	"ibmi_tagged_headers":             starlark.NewBuiltin("ibmi_tagged_headers", ibmiTaggedHeadersBuiltin),
+	"ibmi_journal_stream_headers":     starlark.NewBuiltin("ibmi_journal_stream_headers", ibmiJournalStreamHeadersBuiltin),
+	"ibmi_journal_recovery_table":     starlark.NewBuiltin("ibmi_journal_recovery_table", ibmiJournalRecoveryTableBuiltin),
+	"ibmi_component_entry":            starlark.NewBuiltin("ibmi_component_entry", ibmiComponentEntryBuiltin),
+	"ibmi_new_free_space_map":         starlark.NewBuiltin("ibmi_new_free_space_map", ibmiNewFreeSpaceMapBuiltin),
+	"ibmi_library_entry":              starlark.NewBuiltin("ibmi_library_entry", ibmiLibraryEntryBuiltin),
+	"ibmi_machine_context_nodes":      starlark.NewBuiltin("ibmi_machine_context_nodes", ibmiMachineContextNodesBuiltin),
+	"ibmi_reserve_permanent_ordinals": starlark.NewBuiltin("ibmi_reserve_permanent_ordinals", ibmiReservePermanentOrdinalsBuiltin),
+	"ibmi_profile_insert_buffer":      starlark.NewBuiltin("ibmi_profile_insert_buffer", ibmiProfileInsertBufferBuiltin),
+	"ibmi_profile_index_nodes":        starlark.NewBuiltin("ibmi_profile_index_nodes", ibmiProfileIndexNodesBuiltin),
+	"ibmi_populate_profile_index":     starlark.NewBuiltin("ibmi_populate_profile_index", ibmiPopulateProfileIndexBuiltin),
+	"ibmi_bootstrap_machine_context":  starlark.NewBuiltin("ibmi_bootstrap_machine_context", ibmiBootstrapMachineContextBuiltin),
+	"ibmi_job_queue":                  starlark.NewBuiltin("ibmi_job_queue", ibmiJobQueueBuiltin),
+	"ibmi_output_queue":               starlark.NewBuiltin("ibmi_output_queue", ibmiOutputQueueBuiltin),
+	"ibmi_sql_table_field_columns":    starlark.NewBuiltin("ibmi_sql_table_field_columns", ibmiSQLTableFieldColumnsBuiltin),
+	"ibmi_sql_field_index":            starlark.NewBuiltin("ibmi_sql_field_index", ibmiSQLFieldIndexBuiltin),
+	"ibmi_sql_trigger_columns":        starlark.NewBuiltin("ibmi_sql_trigger_columns", ibmiSQLTriggerColumnsBuiltin),
+	"ibmi_sql_rowid_columns":          starlark.NewBuiltin("ibmi_sql_rowid_columns", ibmiSQLRowIDColumnsBuiltin),
+	"ibmi_sql_routine_dependencies":   starlark.NewBuiltin("ibmi_sql_routine_dependencies", ibmiSQLRoutineDependenciesBuiltin),
+	"ibmi_sql_routine_columns":        starlark.NewBuiltin("ibmi_sql_routine_columns", ibmiSQLRoutineColumnsBuiltin),
+	"ibmi_sql_parameter_rows":         starlark.NewBuiltin("ibmi_sql_parameter_rows", ibmiSQLParameterRowsBuiltin),
+	"ibmi_sql_record_format":          starlark.NewBuiltin("ibmi_sql_record_format", ibmiSQLRecordFormatBuiltin),
+	"ibmi_document_identity":          starlark.NewBuiltin("ibmi_document_identity", ibmiDocumentIdentityBuiltin),
+	"ibmi_bind_journal_subject":       starlark.NewBuiltin("ibmi_bind_journal_subject", ibmiBindJournalSubject),
+	"ibmi_document_index":             starlark.NewBuiltin("ibmi_document_index", ibmiDocumentIndexBuiltin),
+	"ibmi_profile_table":              starlark.NewBuiltin("ibmi_profile_table", ibmiProfileTableBuiltin),
+	"ibmi_ifs_directory":              starlark.NewBuiltin("ibmi_ifs_directory", ibmiIFSDirectoryBuiltin),
+	"ibmi_ifs_directory_link":         starlark.NewBuiltin("ibmi_ifs_directory_link", ibmiIFSDirectoryLinkBuiltin),
+	"ibmi_ifs_system_root":            starlark.NewBuiltin("ibmi_ifs_system_root", ibmiIFSSystemRootBuiltin),
+	"ibmi_ifs_root_index":             starlark.NewBuiltin("ibmi_ifs_root_index", ibmiIFSRootIndexBuiltin),
+	"ibmi_ifs_directory_link_table":   starlark.NewBuiltin("ibmi_ifs_directory_link_table", ibmiIFSDirectoryLinkTableBuiltin),
+	"ibmi_new_library_index":          starlark.NewBuiltin("ibmi_new_library_index", ibmiNewLibraryIndexBuiltin),
+	"ibmi_new_component_directory":    starlark.NewBuiltin("ibmi_new_component_directory", ibmiNewComponentDirectoryBuiltin),
+	"ibmi_new_component_leaf":         starlark.NewBuiltin("ibmi_new_component_leaf", ibmiNewComponentLeafBuiltin),
+	"ibmi_component_leaf":             starlark.NewBuiltin("ibmi_component_leaf", ibmiComponentLeafBuiltin),
+	"ibmi_place_normal_extents":       starlark.NewBuiltin("ibmi_place_normal_extents", ibmiPlaceNormalExtentsBuiltin),
+	"ibmi_procedures":                 starlark.NewBuiltin("ibmi_procedures", ibmiProceduresBuiltin),
+	"ibmi_lid_directory":              starlark.NewBuiltin("ibmi_lid_directory", ibmiLIDDirectoryBuiltin),
+	"ibmi_dasd_index":                 starlark.NewBuiltin("ibmi_dasd_index", ibmiDASDIndexBuiltin),
+}
+
 func Builtins() starlark.StringDict {
 	attrs := starlark.StringDict{
-		"ibmi_procedures":              starlark.NewBuiltin("ibmi_procedures", ibmiProceduresBuiltin),
-		"ibmi_lid_directory":           starlark.NewBuiltin("ibmi_lid_directory", ibmiLIDDirectoryBuiltin),
 		"upx_dos_image":                starlark.NewBuiltin("upx_dos_image", upxDOSImageBuiltin),
-		"ibmi_dasd_index":              starlark.NewBuiltin("ibmi_dasd_index", ibmiDASDIndexBuiltin),
 		"rpm_metadata":                 starlark.NewBuiltin("rpm_metadata", rpm.Builtin),
 		"irix_executable":              starlark.NewBuiltin("irix_executable", irixbinary.Builtin),
 		"mips_coff":                    starlark.NewBuiltin("mips_coff", mipscoff.Builtin),
@@ -128,6 +168,9 @@ func Builtins() starlark.StringDict {
 		codec := codec
 		attrs[codec.name] = starlark.NewBuiltin("binary."+codec.name, codec.encodeBuiltin)
 		attrs["read_"+codec.name] = starlark.NewBuiltin("binary.read_"+codec.name, codec.readBuiltin)
+	}
+	for name, method := range diskMethods {
+		attrs[name] = method
 	}
 	return attrs
 }

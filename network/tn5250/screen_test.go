@@ -129,7 +129,7 @@ func TestOverlappingFieldReplacesEarlierFields(t *testing.T) {
 
 func TestLenientFeedSkipsUnsupportedRecords(t *testing.T) {
 	x := New()
-	bad := append(gds([]byte{4, 0x11, 0, 0, 0x05}), 255, 239) // unsupported WTD order 05
+	bad := append(gds([]byte{4, 0x11, 0, 0, 0x12, 0x80, 0x22}), 255, 239) // unsupported WTD order 12 (WEA)
 	good := append(gds([]byte{4, 0x11, 0, 0, 0x11, 1, 1, 0xc1}), 255, 239)
 	if _, err := x.Feed(bad); err == nil {
 		t.Fatal("strict terminal accepted an unsupported order")
@@ -199,5 +199,19 @@ func TestForwardedRecordsBlankNullsOutsideFields(t *testing.T) {
 	}
 	if x.data[0*80+5] != 0 {
 		t.Fatal("the terminal's own display lost its nulls")
+	}
+}
+
+func TestControlRangeDataBytesDisplayBlank(t *testing.T) {
+	x := New()
+	// A, X'09' (not an order), B: three display cells.
+	if err := x.Apply(gds([]byte{4, 0x11, 0, 0, 0x11, 1, 1, 0xc1, 0x09, 0xc2})); err != nil {
+		t.Fatal(err)
+	}
+	if x.Rows()[0] != "A B" || x.data[1] != 0x09 {
+		t.Fatalf("row %q cell %02x", x.Rows()[0], x.data[1])
+	}
+	if s := x.Screen(); s.Rows[0][:3] != "A B" {
+		t.Fatalf("screen row %q", s.Rows[0])
 	}
 }

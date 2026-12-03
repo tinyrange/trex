@@ -9,11 +9,12 @@ import (
 
 func (v *machineValue) rpaBlockListBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var address uint64
+	var partition uint16
 	maximum := uint64(16 << 20)
-	if err := starlark.UnpackArgs("rpa_block_list", args, kwargs, "address", &address, "maximum_capacity?", &maximum); err != nil {
+	if err := starlark.UnpackArgs("rpa_block_list", args, kwargs, "address", &address, "maximum_capacity?", &maximum, "partition?", &partition); err != nil {
 		return nil, err
 	}
-	list, err := rpa.ReadBlockList(bytes.NewReader(v.m.Mem), address, maximum)
+	list, err := rpa.ReadPartitionBlockList(bytes.NewReader(v.m.Mem), address, maximum, partition)
 	if err != nil {
 		return nil, err
 	}

@@ -296,6 +296,56 @@ func TestDecrementerAndCheckpoint(t *testing.T) {
 	}
 }
 
+func TestSetMIPSContinuesTime(t *testing.T) {
+	m := machineWith(t, branch(0, false)) // b . (spin)
+	c := m.CPUs[0]
+	r := runUntilStop(t, m, 1000)
+	if r.Kind != "budget" {
+		t.Fatalf("spin stopped: %v", r)
+	}
+	purr, _ := c.mfspr(309)
+	tb := m.TB()
+	if err := m.SetMIPS(m.MIPS() * 8); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := c.mfspr(309); m.TB() != tb || after != purr {
+		t.Fatalf("rate change moved time: tb %d -> %d, purr %d -> %d", tb, m.TB(), purr, after)
+	}
+	// A decrementer armed after the change expires at the new rate.
+	c.MSR |= MSREE
+	c.SetDEC(512)
+	start := m.Instructions()
+	r = runUntilStop(t, m, 100000)
+	if r.Kind != "interrupt" || c.PC != VecDecrementer {
+		t.Fatalf("stop %v pc=%x", r, c.PC)
+	}
+	if ran, want := m.Instructions()-start, uint64(m.MIPS()); ran < want || ran > want+2 {
+		t.Fatalf("decrementer of 512 ticks expired after %d instructions at %d MIPS", ran, m.MIPS())
+	}
+	if m.SetMIPS(0) == nil {
+		t.Fatal("zero rate accepted")
+	}
+	// Compiled blocks read the time base at the new rate.
+	for _, jit := range []bool{false, true} {
+		m := NewMachine(Config{Memory: 1 << 20, MIPS: 4})
+		if !m.SetJIT(jit) && jit {
+			t.Skip("no native JIT on this host")
+		}
+		binary.BigEndian.PutUint32(m.Mem[0x1000:], 0x7c6c42a6) // mftb r3
+		binary.BigEndian.PutUint32(m.Mem[0x1004:], 0x4bfffffc)    // b 0x1000
+		m.CPUs[0].PC = 0x1000
+		runUntilStop(t, m, 4000)
+		if err := m.SetMIPS(64); err != nil {
+			t.Fatal(err)
+		}
+		runUntilStop(t, m, 6400)
+		// 2000 reads at 4 MIPS then 3200 at 64 MIPS: 256000 + 25600 ticks.
+		if got, want := m.CPUs[0].GPR[3], uint64(4000*512/4+6400*512/64); got+16 < want || got > want {
+			t.Fatalf("jit %t: time base %d after the rate change, want about %d", jit, got, want)
+		}
+	}
+}
+
 func TestCheckpointRequiresCompatibleProcessor(t *testing.T) {
 	cfg := Config{Memory: 4096, MIPS: 10, PVR: 0x004e1202, Extensions: []string{"as"}}
 	src := NewMachine(cfg)
@@ -311,7 +361,12 @@ func TestCheckpointRequiresCompatibleProcessor(t *testing.T) {
 	plain.Extensions = nil
 	clock.MIPS++
 	revision.PVR++
-	for _, other := range []Config{plain, clock, revision} {
+	// The time base belongs to the checkpoint, so its rate comes with it.
+	faster := NewMachine(clock)
+	if err := faster.Restore(cp); err != nil || faster.MIPS() != cfg.MIPS || faster.TB() != src.TB() {
+		t.Fatalf("checkpoint rate: mips %d time %d, err %v", faster.MIPS(), faster.TB(), err)
+	}
+	for _, other := range []Config{plain, revision} {
 		dst := NewMachine(other)
 		if err := dst.Restore(cp); err == nil || dst.Mem[0] != 0 {
 			t.Fatalf("incompatible checkpoint changed partition: config %+v, byte %x, err %v", other, dst.Mem[0], err)
@@ -1462,4 +1517,16 @@ func TestHPTEOverlappingSlotLifetimes(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(primary, 0x9000)
+}
+
+func TestSTFIWXStoresRawLowWord(t *testing.T) {
+	m := machineWith(t, 0x7c001fae) // stfiwx f0,0,r3
+	c := m.CPUs[0]
+	c.MSR |= MSRFP
+	c.GPR[0], c.GPR[3], c.FPR[0] = 0x100, 0x2000, 0x7ff80000fedcba98
+	c.Store(0x2000, 8, 0x1122334455667788)
+	r := runUntilStop(t, m, 1)
+	if got, ok := c.Load(0x2000, 8); r.Kind != "budget" || !ok || got != 0xfedcba9855667788 || c.GPR[0] != 0x100 {
+		t.Fatalf("stfiwx result %#x, stop %v", got, r)
+	}
 }

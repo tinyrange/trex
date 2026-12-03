@@ -148,9 +148,12 @@ type CPU struct {
 	wakePending bool
 	external    bool // level presented by the backend interrupt controller
 	yielded     bool
-	nextPC      uint64
-	fault       bool // an interrupt was raised by the current instruction
-	stop        *StopReason
+	// idle records that the CPU's last run in Machine.Run ended with a
+	// yield: it has no work until an interrupt gives it some.
+	idle   bool
+	nextPC uint64
+	fault  bool // an interrupt was raised by the current instruction
+	stop   *StopReason
 
 	tlb    [tlbSize]tlbEntry
 	itlb   [tlbSize]tlbEntry

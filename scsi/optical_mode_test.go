@@ -25,9 +25,13 @@ func TestOpticalModeSenseParametersAndMasks(t *testing.T) {
 	}
 	for at := 8; at < len(r.Data); {
 		p := r.Data[at : at+2+int(r.Data[at+1])]
-		for _, v := range p[2:] {
-			if v != 0 {
-				t.Fatal("immutable page has changeable bits")
+		for i, v := range p[2:] {
+			want := byte(0)
+			if p[0] == 1 && i == 0 {
+				want = 0x80
+			}
+			if v != want {
+				t.Fatal("unexpected changeable mode bits")
 			}
 		}
 		at += len(p)
@@ -56,5 +60,51 @@ func TestOpticalModeSenseParametersAndMasks(t *testing.T) {
 		if r = run(c); r.Status != 2 || r.Sense[2] != 5 {
 			t.Fatal("unsupported saved values/page accepted")
 		}
+	}
+}
+
+func TestOpticalModeSelectRecovery(t *testing.T) {
+	d, err := NewOptical(make(disc, 2048))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cdb := []byte{0x55, 0x10, 0, 0, 0, 0, 0, 0, 20, 0}
+	page := make([]byte, 20)
+	page[8], page[9], page[10] = 1, 10, 0x80
+	selectPage := func(cdb, data []byte) Result {
+		t.Helper()
+		r, e := d.ExecuteWithData(0, cdb, data)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return r
+	}
+	recovery := func(pc byte) byte {
+		t.Helper()
+		r, e := d.Execute([]byte{0x1a, 8, pc | 1, 0, 255, 0})
+		if e != nil || r.Status != 0 {
+			t.Fatal(r, e)
+		}
+		return r.Data[6]
+	}
+	if r := selectPage(cdb, page); r.Status != 0 || recovery(0) != 0x80 || recovery(0x80) != 0 || recovery(0x40) != 0x80 {
+		t.Fatal("recovery setting/default/mask", r)
+	}
+	page[10] = 0
+	bad := append(append([]byte{}, page...), 0x25, 0)
+	cdb[8] = byte(len(bad))
+	if r := selectPage(cdb, bad); r.Status != 2 || r.Sense[12] != 0x26 || recovery(0) != 0x80 {
+		t.Fatal("invalid second page changed state", r)
+	}
+	if r := selectPage(cdb, page); r.Status != 2 || r.Sense[12] != 0x1a {
+		t.Fatal("parameter list length", r)
+	}
+	six := []byte{0x15, 0x10, 0, 0, 16, 0}
+	if r := selectPage(six, page[4:]); r.Status != 0 || recovery(0) != 0 {
+		t.Fatal("six-byte mode select", r)
+	}
+	six[1] |= 1
+	if r := selectPage(six, page[4:]); r.Status != 2 || r.Sense[12] != 0x39 {
+		t.Fatal("saving unsupported parameters", r)
 	}
 }

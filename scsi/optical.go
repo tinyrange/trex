@@ -24,6 +24,7 @@ type Optical struct {
 	sense                     [18]byte
 	stopped, ejected, prevent bool
 	persistentPrevent         bool
+	recoveryParameter         byte
 	reserved                  bool
 	reservationOwner          uint64
 	mediaGeneration           uint64
@@ -65,6 +66,17 @@ func (d *Optical) ChangeMedia(media block.Device) error {
 	return nil
 }
 
+// OpenTray models the operator's eject button. The disc is removed and the
+// drive reports that no medium is present until ChangeMedia loads another.
+// A drive whose removal is prevented ignores the button.
+func (d *Optical) OpenTray() error {
+	if d.prevent || d.persistentPrevent {
+		return fmt.Errorf("scsi: optical medium removal is prevented")
+	}
+	d.media, d.ejected = nil, true
+	return nil
+}
+
 func (d *Optical) acknowledgeGeneration(initiator uint64) {
 	d.initiators = maps.Clone(d.initiators)
 	if d.initiators == nil {
@@ -99,6 +111,11 @@ func (d *Optical) Execute(cdb []byte) (Result, error) {
 // ExecuteFrom executes a command from a stable transport initiator identity.
 // Execute uses identity0 for targets with a single initiator connection.
 func (d *Optical) ExecuteFrom(initiator uint64, cdb []byte) (Result, error) {
+	return d.ExecuteWithData(initiator, cdb, nil)
+}
+
+// ExecuteWithData executes one optical command with its initiator's parameter data.
+func (d *Optical) ExecuteWithData(initiator uint64, cdb, out []byte) (Result, error) {
 	if len(cdb) < 6 {
 		return Result{}, fmt.Errorf("scsi: truncated CDB")
 	}
@@ -209,6 +226,8 @@ func (d *Optical) ExecuteFrom(initiator uint64, cdb []byte) (Result, error) {
 		binary.BigEndian.PutUint32(b, uint32(min(last, uint64(0xffffffff))))
 		binary.BigEndian.PutUint32(b[4:], 2048)
 		return Result{Data: b}, nil
+	case 0x15, 0x55:
+		return d.modeSelect(cdb, out), nil
 	case 0x1a, 0x5a:
 		return d.modeSense(cdb), nil
 	case 0x46:

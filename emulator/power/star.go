@@ -55,8 +55,8 @@ func (v *machineValue) Freeze()               {}
 func (v *machineValue) Truth() starlark.Bool  { return starlark.True }
 func (v *machineValue) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: power machine") }
 
-var machineMethods = []string{"crq_attach_disk", "crq_attach_optical", "crq_change_optical_media", "crq_request", "crq_register", "crq_post", "crq_unregister", "create_tce_table", "tce_read", "tce_write", "tce_write_many", "dma_read", "dma_write", "break_at", "checkpoint", "clear_breaks", "cpu", "disassemble", "events", "history", "hpte_find", "hpte_probe", "hpte_read", "hpte_write", "identity_segments", "instructions", "interrupts",
-	"map_page", "map_window", "set_hashed_page_table", "on_hcall", "on_illegal", "pages", "pointer_tags", "read", "read_effective", "restore", "run", "step", "state_digest", "stop_on_interrupts", "time_base", "hcall_native", "hcall_counts", "jit_stats", "set_jit", "unmap_page",
+var machineMethods = []string{"citrine_load_firmware_directory", "citrine_interrupt", "citrine_completions", "citrine_attach_storage", "citrine_change_optical_media", "citrine_open_optical_tray", "configure_citrine", "crq_attach_disk", "crq_attach_optical", "crq_change_optical_media", "crq_request", "crq_register", "crq_post", "crq_unregister", "create_tce_table", "tce_read", "tce_write", "tce_write_many", "dma_read", "dma_write", "break_at", "checkpoint", "clear_breaks", "cpu", "disassemble", "events", "history", "hpte_find", "hpte_probe", "hpte_read", "hpte_write", "identity_segments", "instructions", "interrupts",
+	"map_page", "map_window", "set_hashed_page_table", "set_idle_skip", "idle_skips", "set_mips", "mips", "on_hcall", "on_illegal", "pages", "pointer_tags", "read", "read_effective", "restore", "run", "step", "state_digest", "stop_on_interrupts", "time_base", "hcall_native", "hcall_counts", "jit_stats", "set_jit", "unmap_page",
 	"watch", "write", "write_effective", "register_hash_process_table", "hash_process_table", "rpa_block_list"}
 
 func (v *machineValue) AttrNames() []string { return machineMethods }
@@ -264,6 +264,90 @@ func (v *machineValue) Attr(name string) (starlark.Value, error) {
 			return starlark.Bool(m.PostCRQ(unit, []byte(entry)) == nil), nil
 		}), nil
 
+	case "citrine_load_firmware_directory":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var directory starlark.Bytes
+			if err := starlark.UnpackArgs(name, args, kwargs, "directory", &directory); err != nil {
+				return nil, err
+			}
+			return starlark.None, m.LoadCitrineFirmwareDirectory([]byte(directory))
+		}), nil
+	case "citrine_interrupt":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+				return nil, err
+			}
+			return starlark.Bool(m.citrine.enabled && m.citrine.status&^m.citrine.mask != 0), nil
+		}), nil
+	case "citrine_completions":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+				return nil, err
+			}
+			recent, total := m.CitrineCompletions()
+			list := make([]starlark.Value, len(recent))
+			for i, r := range recent {
+				d := starlark.NewDict(5)
+				_ = d.SetKey(starlark.String("resource"), starlark.MakeUint64(uint64(r.resource)))
+				_ = d.SetKey(starlark.String("type"), starlark.MakeInt(int(r.kind)))
+				_ = d.SetKey(starlark.String("cdb"), starlark.Bytes(r.cdb[:]))
+				_ = d.SetKey(starlark.String("ioasc"), starlark.MakeUint64(uint64(r.ioasc)))
+				_ = d.SetKey(starlark.String("sense"), starlark.MakeUint64(uint64(r.sense)))
+				d.Freeze()
+				list[i] = d
+			}
+			return starlark.Tuple{starlark.NewList(list), starlark.MakeUint64(total)}, nil
+		}), nil
+	case "citrine_open_optical_tray":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+				return nil, err
+			}
+			return starlark.None, m.OpenCitrineOpticalTray()
+		}), nil
+	case "citrine_change_optical_media":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var value starlark.Value
+			if err := starlark.UnpackArgs(name, args, kwargs, "device", &value); err != nil {
+				return nil, err
+			}
+			media, err := blockstar.AsDevice(value)
+			if err != nil {
+				return nil, err
+			}
+			return starlark.None, m.ChangeCitrineOpticalMedia(media)
+		}), nil
+	case "citrine_attach_storage":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			cd, disk := starlark.Value(starlark.None), starlark.Value(starlark.None)
+			if err := starlark.UnpackArgs(name, args, kwargs, "optical?", &cd, "disk?", &disk); err != nil {
+				return nil, err
+			}
+			var opticalMedia, diskMedia block.Device
+			var err error
+			if cd != starlark.None {
+				opticalMedia, err = blockstar.AsDevice(cd)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if disk != starlark.None {
+				diskMedia, err = blockstar.AsDevice(disk)
+				if err != nil {
+					return nil, err
+				}
+			}
+			return starlark.None, m.AttachCitrineStorage(opticalMedia, diskMedia)
+		}), nil
+	case "configure_citrine":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var base, table uint64
+			var enabled, reset bool
+			if err := starlark.UnpackArgs(name, args, kwargs, "base", &base, "table", &table, "enabled", &enabled, "reset?", &reset); err != nil {
+				return nil, err
+			}
+			return starlark.None, m.ConfigureCitrine(base, table, enabled, reset)
+		}), nil
 	case "create_tce_table", "tce_read", "tce_write":
 		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var index, slot, word uint64
@@ -1007,6 +1091,46 @@ func (v *machineValue) Attr(name string) (starlark.Value, error) {
 	case "instructions":
 		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			return starlark.MakeUint64(m.Instructions()), starlark.UnpackArgs(name, args, kwargs)
+		}), nil
+	case "mips":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			return starlark.MakeInt(m.MIPS()), starlark.UnpackArgs(name, args, kwargs)
+		}), nil
+	case "set_idle_skip":
+		// set_idle_skip(enabled, limit=0, after=0) skips idle rounds to the
+		// next timer deadline, at most limit time-base ticks at a time,
+		// after `after` idle rounds and a servicing yield
+		// (Machine.SetIdleSkip).
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var enabled bool
+			var limit, after int64
+			if err := starlark.UnpackArgs(name, args, kwargs, "enabled", &enabled, "limit?", &limit, "after?", &after); err != nil {
+				return nil, err
+			}
+			if limit < 0 || after < 0 {
+				return nil, fmt.Errorf("%s: limit and after must be nonnegative", name)
+			}
+			m.SetIdleSkip(enabled, uint64(limit), uint64(after))
+			return starlark.None, nil
+		}), nil
+	case "idle_skips":
+		// idle_skips() -> (skipped rounds, skipped time-base ticks).
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+				return nil, err
+			}
+			rounds, ticks := m.IdleSkips()
+			return starlark.Tuple{starlark.MakeUint64(rounds), starlark.MakeUint64(ticks)}, nil
+		}), nil
+	case "set_mips":
+		// set_mips(mips) changes the nominal rate; guest time continues from
+		// its current value. A checkpoint restores the rate it was taken at.
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var mips int
+			if err := starlark.UnpackArgs(name, args, kwargs, "mips", &mips); err != nil {
+				return nil, err
+			}
+			return starlark.None, m.SetMIPS(mips)
 		}), nil
 	}
 	return nil, nil

@@ -75,6 +75,12 @@ func (n *NativeHypercall) validate() error {
 
 // apply performs the call and reports whether it was within the contract.
 func (n *NativeHypercall) apply(c *CPU) bool {
+	if n.ScriptEvery != 0 && c.m.idleService {
+		// An idle period is about to be skipped: let the scripted handler
+		// service devices first.
+		c.m.idleService, c.m.idleServiced = false, true
+		return false
+	}
 	if n.ScriptEvery != 0 {
 		n.calls++
 		if n.calls%n.ScriptEvery == 0 {

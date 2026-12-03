@@ -15,6 +15,7 @@ import (
 
 const PageBytes = 4096
 const FrameBytes = 4608
+const AFFrameBytes = 8 * 520
 
 // VirtualAddress decodes a page's virtual address. The address is
 // distributed across eight headers so pointer tags may occupy other bits.
@@ -41,19 +42,59 @@ func VirtualAddress(h []byte) (uint64, bool) {
 type Range struct{ Offset, Size int64 }
 
 type Index struct {
+	physicalAF        bool
 	Source            storage.Reader
 	Pages             map[uint64][]int64
 	Scanned, Unmapped int64
+	// UnmappedOffsets lists scanned frames whose headers name no SLS page.
+	UnmappedOffsets []int64
+}
+
+// Addresses lists indexed virtual page addresses in [start, end], ascending.
+func (idx *Index) Addresses(start, end uint64) []uint64 {
+	var out []uint64
+	for address := range idx.Pages {
+		if address >= start && address <= end {
+			out = append(out, address)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+func (idx *Index) frameSize() int64 {
+	if idx.physicalAF {
+		return AFFrameBytes
+	}
+	return FrameBytes
+}
+
+// Headers reads the eight sector headers in sector order for either disk format.
+func (idx *Index) Headers(offset int64) ([64]byte, error) {
+	var headers [64]byte
+	size := idx.frameSize()
+	if offset < 0 || offset%size != 0 || offset > idx.Source.Size()-size {
+		return headers, fmt.Errorf("ibmi dasd: invalid physical frame offset %d", offset)
+	}
+	if !idx.physicalAF {
+		_, err := readFullAt(idx.Source, headers[:], offset+PageBytes+8)
+		return headers, err
+	}
+	var frame [AFFrameBytes]byte
+	if _, err := readFullAt(idx.Source, frame[:], offset); err != nil {
+		return headers, err
+	}
+	for i := 0; i < 8; i++ {
+		copy(headers[i*8:i*8+8], frame[i*520+512:(i+1)*520])
+	}
+	return headers, nil
 }
 
 // PageAddress reads the header of a physical frame directly. It also works
 // outside the ranges originally indexed and does not change the index.
 func (idx *Index) PageAddress(offset int64) (uint64, bool, error) {
-	if offset < 0 || offset%FrameBytes != 0 || offset > idx.Source.Size()-FrameBytes {
-		return 0, false, fmt.Errorf("ibmi dasd: invalid physical frame offset %d", offset)
-	}
-	var headers [64]byte
-	if _, err := readFullAt(idx.Source, headers[:], offset+PageBytes+8); err != nil {
+	headers, err := idx.Headers(offset)
+	if err != nil {
 		return 0, false, err
 	}
 	address, ok := VirtualAddress(headers[:])
@@ -64,9 +105,20 @@ func (idx *Index) PageAddress(offset int64) (uint64, bool, error) {
 // Ranges may describe allocated extents of a sparse device. Omitted ranges
 // are not examined or assumed empty. Bounds/budgets are checked before I/O.
 func Open(source storage.Reader, ranges []Range, maximum int64) (*Index, error) {
+	return openIndex(source, ranges, maximum, false)
+}
+
+// OpenAF indexes physical advanced-function DASD with eight 520-byte sectors per page.
+func OpenAF(source storage.Reader, ranges []Range, maximum int64) (*Index, error) {
+	return openIndex(source, ranges, maximum, true)
+}
+
+func openIndex(source storage.Reader, ranges []Range, maximum int64, physicalAF bool) (*Index, error) {
 	if source == nil || source.Size() < 0 || maximum < 1 || maximum > 1<<24 || len(ranges) > 65536 {
 		return nil, fmt.Errorf("ibmi dasd: invalid source or budget")
 	}
+	idx := &Index{Source: source, Pages: make(map[uint64][]int64), physicalAF: physicalAF}
+	size := idx.frameSize()
 	ranges = append([]Range(nil), ranges...)
 	sort.Slice(ranges, func(i, j int) bool { return ranges[i].Offset < ranges[j].Offset })
 	var count, last int64
@@ -78,7 +130,7 @@ func Open(source storage.Reader, ranges []Range, maximum int64) (*Index, error) 
 		if r.Size == 0 {
 			continue
 		}
-		first, end := r.Offset/FrameBytes, min((r.Offset+r.Size-1)/FrameBytes+1, source.Size()/FrameBytes)
+		first, end := r.Offset/size, min((r.Offset+r.Size-1)/size+1, source.Size()/size)
 		first = max(first, last+1)
 		if end > first {
 			count += end - first
@@ -88,24 +140,24 @@ func Open(source storage.Reader, ranges []Range, maximum int64) (*Index, error) 
 			return nil, fmt.Errorf("ibmi dasd: page budget")
 		}
 	}
-	idx := &Index{Source: source, Pages: make(map[uint64][]int64)}
 	last = -1
-	var sidecar [512]byte
 	for _, r := range ranges {
 		if r.Size == 0 {
 			continue
 		}
-		first, end := max(r.Offset/FrameBytes, last+1), min((r.Offset+r.Size-1)/FrameBytes+1, source.Size()/FrameBytes)
+		first, end := max(r.Offset/size, last+1), min((r.Offset+r.Size-1)/size+1, source.Size()/size)
 		for page := first; page < end; page++ {
-			offset := page * FrameBytes
-			if _, err := readFullAt(source, sidecar[:], offset+PageBytes); err != nil {
+			offset := page * size
+			address, ok, err := idx.PageAddress(offset)
+			if err != nil {
 				return nil, err
 			}
 			idx.Scanned++
-			if address, ok := VirtualAddress(sidecar[8:72]); ok {
+			if ok {
 				idx.Pages[address] = append(idx.Pages[address], offset)
 			} else {
 				idx.Unmapped++
+				idx.UnmappedOffsets = append(idx.UnmappedOffsets, offset)
 			}
 			last = page
 		}
@@ -153,7 +205,10 @@ func (v *virtualReader) ReadAt(p []byte, off int64) (int, error) {
 	for len(p) > 0 {
 		address := v.address + uint64(off)
 		offset := v.index.Pages[address&^4095][0]
-		page, _ := Page(v.index.Source, offset)
+		page, err := v.index.Page(offset)
+		if err != nil {
+			return total, err
+		}
 		count := min(len(p), 4096-int(address%4096))
 		n, err := page.ReadAt(p[:count], int64(address%4096))
 		total += n
@@ -178,6 +233,50 @@ func readFullAt(r io.ReaderAt, p []byte, off int64) (int, error) {
 		err = nil
 	}
 	return n, err
+}
+
+// Page returns the payload of an indexed disk's physical frame.
+func (idx *Index) Page(offset int64) (storage.Reader, error) {
+	if !idx.physicalAF {
+		return Page(idx.Source, offset)
+	}
+	if offset < 0 || offset%AFFrameBytes != 0 || offset > idx.Source.Size()-AFFrameBytes {
+		return nil, fmt.Errorf("ibmi dasd: invalid AF page offset")
+	}
+	return &afPage{source: idx.Source, offset: offset}, nil
+}
+
+type afPage struct {
+	source storage.Reader
+	offset int64
+}
+
+func (*afPage) Size() int64 { return PageBytes }
+func (p *afPage) ReadAt(dst []byte, off int64) (int, error) {
+	if off < 0 {
+		return 0, fmt.Errorf("ibmi dasd: negative page offset")
+	}
+	if len(dst) == 0 {
+		return 0, nil
+	}
+	if off >= PageBytes {
+		return 0, io.EOF
+	}
+	var frame [AFFrameBytes]byte
+	if _, err := readFullAt(p.source, frame[:], p.offset); err != nil {
+		return 0, err
+	}
+	total := 0
+	for total < len(dst) && off < PageBytes {
+		pos := (off/512)*520 + off%512
+		n := copy(dst[total:], frame[pos:pos+512-off%512])
+		total += n
+		off += int64(n)
+	}
+	if total != len(dst) {
+		return total, io.EOF
+	}
+	return total, nil
 }
 
 // Page returns an independent lazy reader for a complete envelope. A nonzero
