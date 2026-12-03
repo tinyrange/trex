@@ -31,6 +31,7 @@ type cpu struct {
 	lines          atomic.Uint32
 	edges          atomic.Uint32
 	pics           [2]pic
+	apic           pcAPIC
 	pitControls    [256]uint64
 	pit            timer
 	closed         bool
@@ -47,6 +48,8 @@ func newCPU(ctx context.Context) (hypervisor.X86, error) {
 	c.pics[0].base = 8
 	c.pics[1].base = 0x70
 	c.system = x86.NewPCSystem(&c.core, c, c)
+	c.apic.reset()
+	c.system.MSR[0x1b] = 0xfee00000 | 1<<11 | 1<<8 // enabled bootstrap processor
 	return c, nil
 }
 
@@ -55,10 +58,26 @@ var _ hypervisor.X86 = (*cpu)(nil)
 func (c *cpu) SupportedCPUID() ([]x86state.CPUIDEntry, error) {
 	// Do not advertise vector/x87 features merely because a decoder accepts a
 	// subset. The CPU remains incomplete and reports unknown opcodes.
-	return []x86state.CPUIDEntry{{Function: 0, Eax: 1, Ebx: 0x756e6547, Edx: 0x49656e69, Ecx: 0x6c65746e}, {Function: 1, Eax: 0x663, Edx: 1 << 4}, {Function: 0x80000000, Eax: 0x80000001}, {Function: 0x80000001, Edx: 1 << 29}}, nil
+	return []x86state.CPUIDEntry{
+		{Function: 0, Eax: 1, Ebx: 0x756e6547, Edx: 0x49656e69, Ecx: 0x6c65746e},
+		{Function: 1, Eax: 0x663, Edx: 1<<3 | 1<<4 | 1<<5 | 1<<6 | 1<<8 | 1<<9},
+		{Function: 0x80000000, Eax: 0x80000008},
+		{Function: 0x80000001, Edx: 1<<29 | 1<<11},
+		// Four-level paging uses 48-bit canonical virtual addresses.
+		// Match the RFE processor's 40-bit physical address profile.
+		{Function: 0x80000008, Eax: 48<<8 | 40},
+	}, nil
 }
 func (c *cpu) SetCPUID(entries []x86state.CPUIDEntry) error {
 	policy := append([]x86state.CPUIDEntry(nil), entries...)
+	for _, e := range policy {
+		if e.Function == 0x80000001 && e.Edx&(1<<29) != 0 && !c.system.ExternalClock {
+			// The PC's PIT and local APIC timers use this same monotonic clock.
+			start := time.Now()
+			c.system.SetTSCClock(func() uint64 { return uint64(time.Since(start)) })
+			break
+		}
+	}
 	c.system.CPUID = func(leaf, sub uint32) (uint32, uint32, uint32, uint32) {
 		for _, e := range policy {
 			if e.Function == leaf && (e.Flags&1 == 0 || e.Index == sub) {
@@ -229,12 +248,19 @@ func (c *cpu) accessMMIO(a uint64, n int, write bool, v uint64) (uint64, error) 
 		}
 		return value, nil
 	}
+	result, internal := c.apicMMIO(a, n, write, uint32(v))
+	if internal && !write {
+		v = uint64(result)
+	}
 	data := make([]byte, n)
 	for j := range data {
 		data[j] = byte(v >> uint(j*8))
 	}
 	ex := hypervisor.X86Exit{Reason: hypervisor.X86ExitMMIO, Address: a, Size: uint8(n), Count: 1, Write: write, Data: data}
-	c.operations = append(c.operations, mmioOperation{ex: ex})
+	c.operations = append(c.operations, mmioOperation{ex: ex, ready: internal})
+	if internal {
+		return v, nil
+	}
 	return 0, &memoryExit{ex}
 }
 
@@ -412,7 +438,7 @@ func (c *cpu) RunUntil(ctx context.Context, handle func(hypervisor.X86Exit) (boo
 	}
 }
 func (c *cpu) SetIRQ(line uint32, level bool) error {
-	if line > 15 {
+	if line >= uint32(len(c.apic.routes)) {
 		return fmt.Errorf("invalid IRQ %d", line)
 	}
 	if level {

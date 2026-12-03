@@ -8,6 +8,14 @@ import (
 	"j5.nz/cc/hypervisor"
 )
 
+const isaBridgeSlot = 7
+
+// This PCI-to-ISA bridge permanently decodes the fixed PC peripherals.
+// Class 060100 lets the guest bind its generic ISA nexus.
+var isaBridgeConfig = [256]byte{
+	0: 0x34, 1: 0x12, 2: 0x07, 3: 0xcc, 4: 3, 8: 1, 10: 1, 11: 6,
+}
+
 // pciIDE exposes the ATA controller at 00:01.0. Both channels are
 // fixed in compatibility mode (class 01/01, programming interface 80).
 // BAR4 exposes the standard bus-master IDE registers. Native-mode channel
@@ -69,6 +77,9 @@ func (p *pc) pciIO(ex hypervisor.X86Exit) error {
 		for j := range data {
 			port := int(ex.Port) + j
 			value := byte(0xff)
+			if port >= 0xcfc && port <= 0xcff && p.isaBridge && p.pciAddress&0xffffff00 == 0x80000000|isaBridgeSlot<<11 {
+				value = isaBridgeConfig[int(p.pciAddress&0xfc)+port-0xcfc]
+			}
 			if port >= 0xcfc && port <= 0xcff && p.pciIDE != nil && p.pciAddress&0xffffff00 == 0x80000800 {
 				offset := int(p.pciAddress&0xfc) + port - 0xcfc
 				if ex.Write {

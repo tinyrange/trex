@@ -98,13 +98,23 @@ type timer struct {
 	latch                          uint16
 	latchPhase                     byte
 	latched                        bool
+	control, status                byte
+	statusLatched                  bool
+}
+
+func (p *timer) ticks(now time.Time) uint64 {
+	d := now.Sub(p.start)
+	return uint64(d/time.Second)*1193182 + uint64(d%time.Second)*1193182/uint64(time.Second)
 }
 
 func (p *timer) count(now time.Time) uint16 {
 	if p.start.IsZero() || p.reload == 0 {
 		return 0
 	}
-	ticks := uint64(now.Sub(p.start)) * 1193182 / uint64(time.Second)
+	ticks := p.ticks(now)
+	if p.mode == 0 || p.mode == 4 {
+		return uint16(uint64(p.reload) - ticks)
+	}
 	phase := ticks % uint64(p.reload)
 	if p.mode == 3 {
 		half := uint64((p.reload + 1) / 2)
@@ -114,6 +124,46 @@ func (p *timer) count(now time.Time) uint16 {
 		return uint16((p.reload - uint32(phase)*2) & 0xffff)
 	}
 	return uint16(p.reload - uint32(phase))
+}
+
+// The 8254 has independent status and count latches. Reading status first
+// leaves a partially consumed two-byte count in place.
+func (p *timer) latchCount(now time.Time) {
+	if !p.latched {
+		p.latch = p.count(now)
+		p.latched = true
+		p.latchPhase = 0
+	}
+}
+
+func (p *timer) readBack(command byte, now time.Time) {
+	if command&0x20 == 0 {
+		p.latchCount(now)
+	}
+	if command&0x10 != 0 || p.statusLatched {
+		return
+	}
+	p.status = p.control
+	out := p.mode != 0
+	if p.start.IsZero() || p.reload == 0 {
+		p.status |= 0x40
+	} else {
+		ticks, reload := p.ticks(now), uint64(p.reload)
+		switch p.mode {
+		case 0:
+			out = ticks >= reload
+		case 2:
+			out = ticks%reload != reload-1
+		case 3:
+			out = ticks%reload < (reload+1)/2
+		case 4:
+			out = ticks != reload
+		}
+	}
+	if out {
+		p.status |= 0x80
+	}
+	p.statusLatched = true
 }
 func (c *cpu) deviceOut(port uint16, v byte) bool {
 	ok := c.writeDevice(port, v)
@@ -144,19 +194,22 @@ func (c *cpu) writeDevice(port uint16, v byte) bool {
 		return true
 	case 0x43:
 		c.pitControls[v]++
+		p := &c.pit
+		if v>>6 == 3 && v&2 != 0 {
+			p.readBack(v, time.Now())
+			return true
+		}
 		if v>>6 != 0 {
 			return true
 		} // Channels 1/2 do not raise CPU interrupts.
-		p := &c.pit
 		if v>>4&3 == 0 {
-			if !p.latched {
-				p.latch = p.count(time.Now())
-				p.latched = true
-				p.latchPhase = 0
-			}
+			p.latchCount(time.Now())
 			return true
 		}
+		p.control = v & 0x3f
 		p.latched = false
+		p.statusLatched = false
+		p.start = time.Time{}
 		p.access = v >> 4 & 3
 		p.mode = v >> 1 & 7
 		if p.mode >= 6 {
@@ -210,6 +263,10 @@ func (c *cpu) readDevice(port uint16) (byte, bool) {
 		return p.irr, true
 	case 0x40:
 		p := &c.pit
+		if p.statusLatched {
+			p.statusLatched = false
+			return p.status, true
+		}
 		v := p.count(time.Now())
 		if p.latched {
 			v = p.latch
@@ -248,19 +305,39 @@ func (c *cpu) interrupts() error {
 	c.pics[0].irr |= byte(edges)
 	c.pics[1].irr |= byte(edges >> 8)
 	p := &c.pit
+	activeAPIC := c.apic.spurious&0x100 != 0 && c.system.MSR[0x1b]&(1<<11) != 0
 	if !p.start.IsZero() && p.reload != 0 {
-		ticks := uint64(time.Now().Sub(p.start)) * 1193182 / uint64(time.Second)
+		ticks := p.ticks(time.Now())
 		periods := ticks / uint64(p.reload)
 		if periods > p.elapsed && (p.mode == 2 || p.mode == 3 || p.elapsed == 0) {
 			c.pics[0].irr |= 1
+			edges |= 1
 		}
 		p.elapsed = periods
 	}
 	if c.pics[1].pending() < 8 {
 		c.pics[0].irr |= 4
 	}
+	if activeAPIC {
+		// The MADT routes legacy IRQ0 to input 2. Other IRQs use their GSI.
+		pins := edges&^1 | (edges&1)<<2
+		lines := c.lines.Load()
+		pins |= (lines&^1 | (lines&1)<<2) & c.apic.levelPins
+		c.apic.routePins(pins)
+		if !c.apic.timerEnd.IsZero() {
+			c.apic.serviceTimer(time.Now())
+		}
+	}
 	if c.core.Flags&x86.FlagIF == 0 || c.system.IRQShadow != 0 {
 		return nil
+	}
+	if activeAPIC {
+		if vector, ok := c.apic.take(uint32(c.system.CR[8]&15)<<4 | c.apic.taskLow); ok {
+			return c.system.Interrupt(vector, 0, false)
+		}
+		if c.apic.lvt[3]&(1<<16|7<<8) != 7<<8 {
+			return nil
+		}
 	}
 	n := c.pics[0].pending()
 	if n == 8 {

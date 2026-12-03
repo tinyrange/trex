@@ -23,7 +23,7 @@ func (p *pc) guestMemory(address, size uint64, s x86state.SystemRegisters, write
 	}
 	var chunks, accessed, dirty [][]byte
 	for at := uint64(0); at < size; {
-		physical, dir, leaf, err := p.physicalPage(address+at, s)
+		physical, dir, leaf, err := p.physicalPage(address+at, s, p.memory)
 		if err != nil {
 			return nil, nil, err
 		}

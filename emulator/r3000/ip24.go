@@ -35,7 +35,7 @@ type IP24 struct {
 	console     *channel.Memory
 	scc         ip12SCC
 	int3        ip12INT
-	scsi        wd33c93
+	scsi        wdController
 	targets     [8]*scsi.Disk
 	dma         hpc3SCSI
 	mc          [64]uint32
@@ -99,7 +99,7 @@ func newIP24(prom storage.Reader, graphics bool) (*IP24, error) {
 }
 
 func (m *IP24) reset() {
-	m.cpu, m.scsi, m.dma, m.int3 = newR4400(), wd33c93{modelB: true}, hpc3SCSI{}, ip12INT{}
+	m.cpu, m.scsi, m.dma, m.int3 = newR4400(), wdController{ModelB: true}, hpc3SCSI{}, ip12INT{}
 	port := m.scc.ports[ip24SerialPort].stream
 	m.scc = ip12SCC{}
 	m.scc.ports[ip24SerialPort].stream = port

@@ -15,6 +15,25 @@ type acpiTestCPU struct{ hypervisor.X86 }
 
 func (*acpiTestCPU) SetIRQ(uint32, bool) error { return nil }
 
+func TestPCIISABridgeHostsSerialPort(t *testing.T) {
+	p := &pc{isaBridge: true, ram: make([]byte, 1<<20), cpu: &acpiTestCPU{}, now: time.Now}
+	p.serial.Attached = true
+	if err := p.installACPI(); err != nil {
+		t.Fatal(err)
+	}
+	// ACPI _ADR is device:16/function:16. COM1's Scope is the same
+	// named bridge that the PCI scan identifies by class 060100.
+	if !bytes.Contains(p.ram, []byte("ISA0\x08_ADR\x0c\x00\x00\x07\x00")) ||
+		!bytes.Contains(p.ram, []byte("_SB_PCI0ISA0")) || !bytes.Contains(p.ram, []byte("COM1")) {
+		t.Fatal("missing bridge address or serial device scope in firmware")
+	}
+	p.pciAddress = 0x80000008 | isaBridgeSlot<<11
+	data := make([]byte, 4)
+	if err := p.pciIO(hypervisor.X86Exit{Port: 0xcfc, Size: 4, Count: 1, Data: data}); err != nil || binary.LittleEndian.Uint32(data)>>8 != 0x060100 {
+		t.Fatalf("ISA bridge PCI class: %x, %v", data, err)
+	}
+}
+
 func TestACPIFirmwareTables(t *testing.T) {
 	for _, count := range []int{1, 4} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {

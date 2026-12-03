@@ -42,11 +42,13 @@ func TestPortableCPUIdentity(t *testing.T) {
 					t.Fatal("unstable vendor or leaf limit")
 				}
 			case 1:
+				signature := uint32(0x663)
 				var ecx uint32
 				if longMode {
+					signature = 0x6f3
 					ecx = 1<<0 | 1<<9 | 1<<13 | 1<<19 | 1<<20 | 1<<23
 				}
-				if e.Eax != 0x663 || e.Ecx != ecx || e.Ebx>>16 != 1 || e.Edx>>27 != 0 {
+				if e.Eax != signature || e.Ecx != ecx || e.Ebx>>16 != 1 || e.Edx>>27 != 0 {
 					t.Fatal("unstable signature or unsupported topology/features")
 				}
 			case 7:

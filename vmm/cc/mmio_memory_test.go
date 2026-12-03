@@ -50,3 +50,23 @@ func TestUnassignedLowMemoryProbeHasNoBacking(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestHighFirmwareWindowReadsBIOS(t *testing.T) {
+	c := &memoryProbeCPU{}
+	p := &pc{cpu: c, ram: make([]byte, 1<<20)}
+	copy(p.ram[0xffffc:], []byte{0x55, 0xaa, 0x12, 0x34})
+	ex := hypervisor.X86Exit{Address: 0xfffffffc, Size: 4}
+	if err := p.handleMMIO(ex); err != nil {
+		t.Fatal(err)
+	}
+	if c.value != 0x3412aa55 {
+		t.Fatalf("firmware window read %#x", c.value)
+	}
+	ex.Write = true
+	if err := p.handleMMIO(ex); err != nil {
+		t.Fatal(err)
+	}
+	if p.ram[0xffffc] != 0x55 {
+		t.Fatal("write changed ROM alias")
+	}
+}

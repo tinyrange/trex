@@ -62,3 +62,24 @@ func TestCPUIDIgnoresECXExceptSignificantSubleafEntries(t *testing.T) {
 		t.Fatal("significant subleaf missing")
 	}
 }
+
+func TestLongModeCPUIDReportsAddressWidthsAndSystemCallMSRs(t *testing.T) {
+	c := &cpu{system: &x86.System{}}
+	entries, err := c.SupportedCPUID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetCPUID(entries); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, basic := c.system.CPUID(1, 0)
+	_, _, _, extended := c.system.CPUID(0x80000001, 0)
+	if basic&(1<<5) == 0 || extended&(1<<11) == 0 {
+		t.Fatalf("long-mode system call requires both MSR and SYSCALL support, leaf 1 EDX=%#x extended EDX=%#x", basic, extended)
+	}
+	maxLeaf, _, _, _ := c.system.CPUID(0x80000000, 0)
+	widths, _, _, _ := c.system.CPUID(0x80000008, 0)
+	if maxLeaf < 0x80000008 || widths != 48<<8|40 {
+		t.Fatalf("extended CPUID max=%#x address widths=%#x", maxLeaf, widths)
+	}
+}

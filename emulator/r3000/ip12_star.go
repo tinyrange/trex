@@ -115,8 +115,8 @@ func (v *ip12Value) call(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 				"pc": u32(c.pc), "next_pc": u32(c.next), "hi": u32(c.hi), "lo": u32(c.lo),
 				"gpr": registerTuple(c.gpr), "cp0": registerTuple(c.cp0), "fpr": registerTuple(c.fpr),
 				"fcsr": u32(c.fcsr), "cycles": starlark.MakeUint64(m.cycles),
-				"scsi":     starlark.Bytes(string(m.scsi.reg[:])),
-				"scsi_irq": starlark.Bool(m.scsi.irq),
+				"scsi":     starlark.Bytes(string(m.scsi.Registers[:])),
+				"scsi_irq": starlark.Bool(m.scsi.IRQ),
 			}), nil
 		}
 	case "read", "read_effective":

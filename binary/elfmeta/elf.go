@@ -1,4 +1,4 @@
-// Package elfmeta reads bounded ELF64 symbols and load segments from portable
+// Package elfmeta reads bounded ELF32 and ELF64 symbols and load segments from portable
 // random-access files. It never loads code or resolves symbols on the host.
 package elfmeta
 
@@ -44,8 +44,8 @@ func Open(r storage.Reader, options Options) (*Image, error) {
 		options.MaximumRelocations < 0 || options.MaximumRelocations > 1000000 {
 		return nil, fmt.Errorf("elf_symbols: invalid resource limits")
 	}
-	if r == nil || r.Size() < 64 {
-		return nil, fmt.Errorf("elf_symbols: short ELF64 header")
+	if r == nil || r.Size() < 52 {
+		return nil, fmt.Errorf("elf_symbols: short ELF header")
 	}
 	size := uint64(r.Size())
 	within := func(off, n uint64) bool { return off <= size && n <= size-off }
@@ -63,11 +63,11 @@ func Open(r storage.Reader, options Options) (*Image, error) {
 		return nil
 	}
 	var h [64]byte
-	if err := read(0, h[:]); err != nil {
+	if err := read(0, h[:52]); err != nil {
 		return nil, err
 	}
-	if string(h[:4]) != "\x7fELF" || h[4] != 2 || h[6] != 1 {
-		return nil, fmt.Errorf("elf_symbols: expected ELF64 version 1")
+	if string(h[:4]) != "\x7fELF" || (h[4] != 1 && h[4] != 2) || h[6] != 1 {
+		return nil, fmt.Errorf("elf_symbols: expected ELF version 1")
 	}
 	var order binary.ByteOrder
 	switch h[5] {
@@ -78,19 +78,36 @@ func Open(r storage.Reader, options Options) (*Image, error) {
 	default:
 		return nil, fmt.Errorf("elf_symbols: unsupported byte order")
 	}
-	if order.Uint32(h[20:]) != 1 || order.Uint16(h[52:]) != 64 {
+	// The class changes the widths of address/offset fields as well as
+	// their positions in section and symbol records.
+	var header, progSize, secSize, symSize uint64 = 64, 56, 64, 24
+	offFlags, offSOffset, offSSize, offLink, offEnt := 8, 24, 32, 40, 56
+	offInfo, offValue, offSize, offIndex := 4, 8, 16, 6
+	word := order.Uint64
+	offEntrySizes, offProg, offSec := 52, 32, 40
+	if h[4] == 1 {
+		header, progSize, secSize, symSize = 52, 32, 40, 16
+		offSOffset, offSSize, offLink, offEnt = 16, 20, 24, 36
+		offInfo, offValue, offSize, offIndex = 12, 4, 8, 14
+		offEntrySizes, offProg, offSec = 40, 28, 32
+		word = func(b []byte) uint64 { return uint64(order.Uint32(b)) }
+	} else if err := read(52, h[52:]); err != nil {
+		return nil, err
+	}
+	sizes := h[offEntrySizes:]
+	if order.Uint32(h[20:]) != 1 || uint64(order.Uint16(sizes)) != header {
 		return nil, fmt.Errorf("elf_symbols: invalid ELF header")
 	}
-	phoff, shoff := order.Uint64(h[32:]), order.Uint64(h[40:])
-	phentsize, phnum := uint64(order.Uint16(h[54:])), uint64(order.Uint16(h[56:]))
-	shentsize, shnum := uint64(order.Uint16(h[58:])), uint64(order.Uint16(h[60:]))
-	shstr := uint64(order.Uint16(h[62:]))
+	phoff, shoff := word(h[offProg:]), word(h[offSec:])
+	phentsize, phnum := uint64(order.Uint16(sizes[2:])), uint64(order.Uint16(sizes[4:]))
+	shentsize, shnum := uint64(order.Uint16(sizes[6:])), uint64(order.Uint16(sizes[8:]))
+	shstr := uint64(order.Uint16(sizes[10:]))
 	// Reject extended numbering explicitly; bound counts BEFORE debug/elf can
 	// allocate tables or read its section-name string table.
 	if phnum > 4096 || shnum > 4096 || shstr == 0xffff || (shnum == 0 && shoff != 0) || (shnum != 0 && shstr >= shnum) {
 		return nil, fmt.Errorf("elf_symbols: extended or over-limit header tables")
 	}
-	if (phnum != 0 && (phentsize != 56 || !within(phoff, phnum*56))) || (shnum != 0 && (shentsize != 64 || !within(shoff, shnum*64))) {
+	if (phnum != 0 && (phentsize != progSize || !within(phoff, phnum*progSize))) || (shnum != 0 && (shentsize != secSize || !within(shoff, shnum*secSize))) {
 		return nil, fmt.Errorf("elf_symbols: invalid header table extent")
 	}
 	strings, symbols := uint64(0), uint64(0)
@@ -99,10 +116,10 @@ func Open(r storage.Reader, options Options) (*Image, error) {
 	nameBudget := options.MaximumStringBytes
 	for i := uint64(0); i < shnum; i++ {
 		var b [64]byte
-		if err := read(shoff+i*64, b[:]); err != nil {
+		if err := read(shoff+i*secSize, b[:secSize]); err != nil {
 			return nil, err
 		}
-		kind, flags, off, n, entry := order.Uint32(b[4:]), order.Uint64(b[8:]), order.Uint64(b[24:]), order.Uint64(b[32:]), order.Uint64(b[56:])
+		kind, flags, off, n, entry := order.Uint32(b[4:]), word(b[offFlags:]), word(b[offSOffset:]), word(b[offSSize:]), word(b[offEnt:])
 		if flags&0x800 != 0 && (kind == uint32(elf.SHT_STRTAB) || kind == uint32(elf.SHT_SYMTAB) || kind == uint32(elf.SHT_DYNSYM)) {
 			return nil, fmt.Errorf("elf_symbols: compressed symbol/string metadata unsupported")
 		}
@@ -119,23 +136,23 @@ func Open(r storage.Reader, options Options) (*Image, error) {
 			strings += n
 		}
 		if kind == uint32(elf.SHT_SYMTAB) || kind == uint32(elf.SHT_DYNSYM) {
-			if tables[kind] || entry != 24 || n%24 != 0 || n/24 > uint64(options.MaximumSymbols)-symbols {
+			if tables[kind] || entry != symSize || n%symSize != 0 || n/symSize > uint64(options.MaximumSymbols)-symbols {
 				return nil, fmt.Errorf("elf_symbols: invalid or over-limit symbol table")
 			}
 			tables[kind] = true
-			symbols += n / 24
-			link := uint64(order.Uint32(b[40:]))
+			symbols += n / symSize
+			link := uint64(order.Uint32(b[offLink:]))
 			if link >= shnum {
 				return nil, fmt.Errorf("elf_symbols: symbol string-table link outside sections")
 			}
 			var linked [64]byte
-			if err := read(shoff+link*64, linked[:]); err != nil {
+			if err := read(shoff+link*secSize, linked[:secSize]); err != nil {
 				return nil, err
 			}
 			if order.Uint32(linked[4:]) != uint32(elf.SHT_STRTAB) {
 				return nil, fmt.Errorf("elf_symbols: symbol link is not a string table")
 			}
-			stringOff, stringSize := order.Uint64(linked[24:]), order.Uint64(linked[32:])
+			stringOff, stringSize := word(linked[offSOffset:]), word(linked[offSSize:])
 			if stringSize > uint64(options.MaximumStringBytes) || !within(stringOff, stringSize) {
 				return nil, fmt.Errorf("elf_symbols: invalid symbol string extent")
 			}
@@ -143,9 +160,9 @@ func Open(r storage.Reader, options Options) (*Image, error) {
 			if err := read(stringOff, names); err != nil {
 				return nil, err
 			}
-			for j := uint64(0); j < n/24; j++ {
+			for j := uint64(0); j < n/symSize; j++ {
 				var symbol [24]byte
-				if err := read(off+j*24, symbol[:]); err != nil {
+				if err := read(off+j*symSize, symbol[:symSize]); err != nil {
 					return nil, err
 				}
 				name := uint64(order.Uint32(symbol[:]))
@@ -161,12 +178,12 @@ func Open(r storage.Reader, options Options) (*Image, error) {
 					return nil, fmt.Errorf("elf_symbols: unterminated or over-limit symbol name")
 				}
 				nameBudget -= length
-				section := elf.SectionIndex(order.Uint16(symbol[6:]))
+				section := elf.SectionIndex(order.Uint16(symbol[offIndex:]))
 				if section == elf.SHN_XINDEX || (section < elf.SHN_LORESERVE && uint64(section) >= shnum) {
 					return nil, fmt.Errorf("elf_symbols: invalid or extended symbol section")
 				}
 				if j != 0 {
-					parsed = append(parsed, Symbol{Symbol: elf.Symbol{Name: string(names[name : name+uint64(length)]), Info: symbol[4], Other: symbol[5], Section: section, Value: order.Uint64(symbol[8:]), Size: order.Uint64(symbol[16:])}, Dynamic: kind == uint32(elf.SHT_DYNSYM)})
+					parsed = append(parsed, Symbol{Symbol: elf.Symbol{Name: string(names[name : name+uint64(length)]), Info: symbol[offInfo], Other: symbol[offInfo+1], Section: section, Value: word(symbol[offValue:]), Size: word(symbol[offSize:])}, Dynamic: kind == uint32(elf.SHT_DYNSYM)})
 				}
 			}
 		}

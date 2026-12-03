@@ -12,6 +12,8 @@ func TestGraphicsBlitStrideOverlapAndBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := &Machine{ramBase: ramBase, opts: Options{Memory: 16 << 20}, firmwareMemory: memory, services: map[uint64]string{}, protocols: map[uint64]map[string]uint64{}, nextService: ramBase + 0x1000, allocations: []allocation{{ramBase, 16, 6}}}
+	var writes [][2]uint64
+	m.opts.BeforeFramebufferWrite = func(addr, n uint64) { writes = append(writes, [2]uint64{addr, n}) }
 	f := &Firmware{machine: m}
 	pixels := make([]byte, 6*3*4)
 	if err := f.InstallGraphicsOutput(0xe0000000, pixels, 4, 3, 6); err != nil {
@@ -75,4 +77,8 @@ func TestGraphicsBlitStrideOverlapAndBounds(t *testing.T) {
 	if !bytes.Equal(got, pixels[28:36]) {
 		t.Fatal(got)
 	}
+	if len(writes) != 2 || writes[0] != [2]uint64{0xe000001c, 8} || writes[1] != [2]uint64{0xe0000030, 8} {
+		t.Fatalf("GOP wrote unexpected pixel ranges %v", writes)
+	}
+
 }
