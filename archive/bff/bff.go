@@ -120,10 +120,10 @@ func Open(file starfile.File, maximumEntries int, maximumDecodedBytes int64) (*A
 			}
 			end := off + length
 			trailing := file.Size() - end
-			// Standalone distribution archives round their last physical block to
-			// 1024 bytes. Those unused bytes can be nonzero; retain, never decode them.
-			if trailing >= distributionBlock || (trailing != 0 && file.Size()%distributionBlock != 0) {
-				return nil, fmt.Errorf("bff: unsupported data after end record")
+			// Install media carries both 1 KiB and 62-sector physical records.
+			// Unused bytes after FS_END can contain earlier payload data.
+			if trailing != 0 && !(trailing < distributionBlock && file.Size()%distributionBlock == 0) && !(trailing < 62*512 && file.Size()%(62*512) == 0) {
+				return nil, fmt.Errorf("bff: %d trailing bytes after end record at %d (file size %d)", trailing, off, file.Size())
 			}
 			a.Trailer = slice(end, trailing)
 			return a, nil
@@ -172,32 +172,43 @@ func Open(file starfile.File, maximumEntries int, maximumDecodedBytes int64) (*A
 		}
 		logical, stored := int64(le.Uint32(h[24:])), int64(le.Uint32(h[56:]))
 		sec := off + length
-		sizes, err := read(sec, 8)
-		if err != nil {
-			return nil, err
-		}
-		acl, pcl := int64(le.Uint32(sizes))*8, int64(le.Uint32(sizes[4:]))*8
-		pos := sec + 8
-		for i, size := range []int64{acl, pcl} {
-			if size > file.Size()-pos {
-				return nil, fmt.Errorf("bff: security record outside input")
+		pos := sec
+		if e.Kind == "symlink" {
+			// BOS stores the raw link target immediately after the name.
+			// Only the logical length describes this payload.
+			if e.Packed {
+				return nil, fmt.Errorf("bff: packed symlink at %d", off)
 			}
-			if size != 0 {
-				prefix, err := read(pos, 4)
-				if err != nil {
-					return nil, err
+			stored = logical
+			e.ACL, e.PCL = slice(pos, 0), slice(pos, 0)
+		} else {
+			sizes, err := read(sec, 8)
+			if err != nil {
+				return nil, err
+			}
+			acl, pcl := int64(le.Uint32(sizes))*8, int64(le.Uint32(sizes[4:]))*8
+			pos += 8
+			for i, size := range []int64{acl, pcl} {
+				if size > file.Size()-pos {
+					return nil, fmt.Errorf("bff: security record outside input")
 				}
-				actual := int64(le.Uint32(prefix))
-				if actual < 4 || actual > size || (actual+7)/8*8 != size {
-					return nil, fmt.Errorf("bff: inconsistent security record length")
+				if size != 0 {
+					prefix, err := read(pos, 4)
+					if err != nil {
+						return nil, err
+					}
+					actual := int64(le.Uint32(prefix))
+					if actual < 4 || actual > size || (actual+7)/8*8 != size {
+						return nil, fmt.Errorf("bff: inconsistent security record length")
+					}
 				}
+				if i == 0 {
+					e.ACL = slice(pos, size)
+				} else {
+					e.PCL = slice(pos, size)
+				}
+				pos += size
 			}
-			if i == 0 {
-				e.ACL = slice(pos, size)
-			} else {
-				e.PCL = slice(pos, size)
-			}
-			pos += size
 		}
 		if stored > file.Size()-pos {
 			return nil, fmt.Errorf("bff: stored payload outside input")

@@ -109,13 +109,13 @@ func TestIP12SCSIReadThroughHPC1DMA(t *testing.T) {
 	if !bytes.Equal(m.ram[0x2000:0x2080], contents[:128]) || !bytes.Equal(m.ram[0x3000:0x3180], contents[128:]) {
 		t.Fatal("HPC1 did not scatter SCSI data to both guest buffers")
 	}
-	if m.scsi.transferCount() != 0 || !m.scsi.irq || m.dma.control&ip12DMAActive != 0 {
+	if m.scsi.TransferCount() != 0 || !m.scsi.IRQ || m.dma.control&ip12DMAActive != 0 {
 		t.Fatal("transfer did not complete")
 	}
 	m.writeBus(0x1fb80122, 1, wdStatus)
 	status, _ := m.readBus(0x1fb80126, 1)
-	if status != 0x16 || m.scsi.irq {
-		t.Fatalf("status = %#x, irq = %v", status, m.scsi.irq)
+	if status != 0x16 || m.scsi.IRQ {
+		t.Fatalf("status = %#x, irq = %v", status, m.scsi.IRQ)
 	}
 }
 

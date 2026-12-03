@@ -32,6 +32,22 @@ func (d *Optical) modeSense(cdb []byte) Result {
 	} else {
 		b[2] = 0x80
 	} // immutable medium
+	if d.sectorSize != 0 && cdb[1]&8 == 0 && (!ten || cdb[1]&0x10 == 0) {
+		desc := make([]byte, 8)
+		size := d.sectorSize
+		if pc == 1 {
+			size = 0xffffff
+		} else if pc == 2 {
+			size = 2048
+		}
+		binary.BigEndian.PutUint32(desc[4:], size)
+		if ten {
+			b[7] = 8
+		} else {
+			b[3] = 8
+		}
+		b = append(b, desc...)
+	}
 	if page == 1 || page == 0x3f {
 		// RS540 sets the high recovery parameter bit during drive initialization.
 		// The medium is immutable and the drive advertises zero retry counts.
@@ -67,13 +83,13 @@ func (d *Optical) modeSense(cdb []byte) Result {
 }
 
 // Validate every page before committing the change to the recovery policy.
-func (d *Optical) modeSelect(cdb, data []byte) Result {
+func (d *Optical) selectMode(cdb, data []byte) Result {
 	ten := cdb[0] == 0x55
 	header, n := 4, int(cdb[4])
 	if ten {
 		header, n = 8, int(binary.BigEndian.Uint16(cdb[7:]))
 	}
-	if cdb[1]&^byte(0x11) != 0 || cdb[1]&0x10 == 0 {
+	if cdb[1]&^byte(0x11) != 0 || (d.sectorSize == 0 && cdb[1]&0x10 == 0) {
 		return d.check(5, 0x24, 0)
 	}
 	if cdb[1]&1 != 0 {
@@ -90,13 +106,23 @@ func (d *Optical) modeSelect(cdb, data []byte) Result {
 	}
 	desc := int(data[3])
 	if ten {
-		desc = int(binary.BigEndian.Uint16(data[6:]))
+		desc = int(binary.BigEndian.Uint16(data[6:8]))
 	}
-	if desc != 0 {
+	if desc != 0 && (desc != 8 || d.sectorSize == 0) || header+desc > len(data) {
 		return d.check(5, 0x26, 0)
 	}
+	size := d.sectorSize
+	if desc == 8 {
+		size = binary.BigEndian.Uint32(data[header+4:]) & 0xffffff
+		if size == 0 {
+			size = d.sectorSize
+		}
+		if size != 512 && size != 1024 && size != 2048 {
+			return d.check(5, 0x26, 0)
+		}
+	}
 	recovery := d.recoveryParameter
-	for data = data[header:]; len(data) > 0; {
+	for data = data[header+desc:]; len(data) > 0; {
 		if len(data) < 2 || len(data) < 2+int(data[1]) {
 			return d.check(5, 0x1a, 0)
 		}
@@ -116,5 +142,6 @@ func (d *Optical) modeSelect(cdb, data []byte) Result {
 		}
 	}
 	d.recoveryParameter = recovery
+	d.sectorSize = size
 	return Result{}
 }

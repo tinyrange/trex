@@ -8,7 +8,8 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha256"
+	_ "crypto/sha1"
+	_ "crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -155,11 +156,20 @@ func (s *peSigningIdentity) validate() error {
 func testSigningIdentityBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var subject string
 	var before, after int64
-	if err := starlark.UnpackArgs("test_signing_identity", args, kwargs, "subject", &subject, "not_before", &before, "not_after", &after); err != nil {
+	digest := "sha256"
+	if err := starlark.UnpackArgs("test_signing_identity", args, kwargs, "subject", &subject, "not_before", &before, "not_after", &after, "digest?", &digest); err != nil {
 		return nil, err
 	}
 	if subject == "" || len(subject) > 256 || before < 0 || after <= before || after > 253402300799 {
 		return nil, fmt.Errorf("invalid subject or certificate validity interval (Unix seconds)")
+	}
+	algorithm := x509.SHA256WithRSA
+	switch digest {
+	case "sha1":
+		algorithm = x509.SHA1WithRSA
+	case "sha256":
+	default:
+		return nil, fmt.Errorf("test_signing_identity: unsupported digest %q", digest)
 	}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -170,7 +180,7 @@ func testSigningIdentityBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args st
 		return nil, err
 	}
 	serial.Add(serial, big.NewInt(1))
-	template := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: subject}, NotBefore: time.Unix(before, 0), NotAfter: time.Unix(after, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, BasicConstraintsValid: true, SignatureAlgorithm: x509.SHA256WithRSA}
+	template := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: subject}, NotBefore: time.Unix(before, 0), NotAfter: time.Unix(after, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, BasicConstraintsValid: true, SignatureAlgorithm: algorithm}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
 		return nil, err
@@ -214,37 +224,55 @@ func signingAttribute(oid asn1.ObjectIdentifier, value []byte) []byte {
 	return signingSequence(signingOID(oid), signingSet(value))
 }
 
-func signAuthenticodeDigest(digest []byte, identity *peSigningIdentity, pageHashes ...[]byte) ([]byte, error) {
+func signAuthenticodeDigest(digest []byte, identity *peSigningIdentity, algorithm peDigest, pageHashes []byte) ([]byte, error) {
 	// SpcPeImageData includes the ignored flags and an empty file SpcString.
 	// Authenticode's published ASN.1 differs from Microsoft's wire encoding:
 	// SpcAttributeTypeAndOptionalValue.value is a direct SEQUENCE, and the
 	// SpcPeImageData.file choice is wrapped in [0]. See the format note.
 	imageData := signingSequence([]byte{3, 1, 0}, signingTLV(0xa0, signingTLV(0xa2, []byte{0x80, 0})))
-	if len(pageHashes) != 0 && len(pageHashes[0]) != 0 {
-		imageData = pePageHashImageData(pageHashes[0])
+	if len(pageHashes) != 0 {
+		imageData = pePageHashImageData(pageHashes, algorithm)
 	}
-	indirect := signingSequence(signingSequence(signingOID(spcPEImageOID), imageData), signingSequence(signingAlgorithm(sha256OID), signingTLV(4, digest)))
-	return signPKCS7Content(indirect, spcIndirectOID, identity)
+	indirect := signingSequence(signingSequence(signingOID(spcPEImageOID), imageData), signingSequence(signingAlgorithm(algorithm.oid), signingTLV(4, digest)))
+	return signPKCS7ContentWithDigest(indirect, spcIndirectOID, identity, algorithm)
 }
 
 // Both Authenticode images and Microsoft catalogs use PKCS #7 content whose
 // value octets (rather than its outer SEQUENCE encoding) are authenticated.
+type peDigest struct {
+	hash crypto.Hash
+	oid  asn1.ObjectIdentifier
+}
+
+var peSHA256 = peDigest{crypto.SHA256, sha256OID}
+var peSHA1 = peDigest{crypto.SHA1, asn1.ObjectIdentifier{1, 3, 14, 3, 2, 26}}
+
+func (a peDigest) sum(data []byte) []byte {
+	h := a.hash.New()
+	h.Write(data)
+	return h.Sum(nil)
+}
+
 func signPKCS7Content(content []byte, contentType asn1.ObjectIdentifier, identity *peSigningIdentity) ([]byte, error) {
+	return signPKCS7ContentWithDigest(content, contentType, identity, peSHA256)
+}
+
+func signPKCS7ContentWithDigest(content []byte, contentType asn1.ObjectIdentifier, identity *peSigningIdentity, algorithm peDigest) ([]byte, error) {
 	var raw asn1.RawValue
 	if _, err := asn1.Unmarshal(content, &raw); err != nil {
 		return nil, err
 	}
 	// RFC 2315 section 9.3: hash the content's value octets, excluding its
 	// enclosing SEQUENCE tag and length. Authenticated attributes use SET OF.
-	contentHash := sha256.Sum256(raw.Bytes)
+	contentHash := algorithm.sum(raw.Bytes)
 	attrs := signingSet(
 		signingAttribute(pkcsContentTypeOID, signingOID(contentType)),
 		signingAttribute(pkcsMessageDigestOID, signingTLV(4, contentHash[:])),
 		signingAttribute(spcStatementOID, signingSequence(signingOID(spcIndividualOID))),
 		signingAttribute(spcOpusOID, signingSequence()),
 	)
-	attrsHash := sha256.Sum256(attrs)
-	sig, err := rsa.SignPKCS1v15(rand.Reader, identity.key, crypto.SHA256, attrsHash[:])
+	attrsHash := algorithm.sum(attrs)
+	sig, err := rsa.SignPKCS1v15(rand.Reader, identity.key, algorithm.hash, attrsHash)
 	if err != nil {
 		return nil, err
 	}
@@ -254,14 +282,14 @@ func signPKCS7Content(content []byte, contentType asn1.ObjectIdentifier, identit
 		return nil, err
 	}
 	version := []byte{2, 1, 1}
-	signer := signingSequence(version, signingSequence(identity.certificate.RawIssuer, serial), signingAlgorithm(sha256OID), attrs, signingAlgorithm(rsaEncryptionOID), signingTLV(4, sig))
+	signer := signingSequence(version, signingSequence(identity.certificate.RawIssuer, serial), signingAlgorithm(algorithm.oid), attrs, signingAlgorithm(rsaEncryptionOID), signingTLV(4, sig))
 	certs := [][]byte{identity.certificate.Raw}
 	for _, cert := range identity.chain {
 		certs = append(certs, cert.Raw)
 	}
 	certSet := signingSet(certs...)
 	certSet[0] = 0xa0
-	signedData := signingSequence(version, signingSet(signingAlgorithm(sha256OID)), signingSequence(signingOID(contentType), signingTLV(0xa0, content)), certSet, signingSet(signer))
+	signedData := signingSequence(version, signingSet(signingAlgorithm(algorithm.oid)), signingSequence(signingOID(contentType), signingTLV(0xa0, content)), certSet, signingSet(signer))
 	return signingSequence(signingOID(pkcs7SignedDataOID), signingTLV(0xa0, signedData)), nil
 }
 
@@ -322,6 +350,10 @@ func signingPELayout(data []byte) (peSigningLayout, error) {
 }
 
 func peSigningDigest(data []byte, layout peSigningLayout) ([]byte, error) {
+	return peSigningDigestWithHash(data, layout, peSHA256)
+}
+
+func peSigningDigestWithHash(data []byte, layout peSigningLayout, algorithm peDigest) ([]byte, error) {
 	regions, err := authenticodePERanges(data)
 	if err != nil {
 		return nil, err
@@ -330,7 +362,7 @@ func peSigningDigest(data []byte, layout peSigningLayout) ([]byte, error) {
 	if layout.hashedSize > end {
 		return nil, fmt.Errorf("PE hashed data exceeds certificate offset")
 	}
-	h := sha256.New()
+	h := algorithm.hash.New()
 	for _, region := range regions {
 		h.Write(data[region.offset : region.offset+region.size])
 	}
@@ -343,6 +375,10 @@ func signPE(data []byte, identity *peSigningIdentity, replace bool) ([]byte, err
 }
 
 func signPEWithPageHashes(data []byte, identity *peSigningIdentity, replace, includePageHashes bool) ([]byte, error) {
+	return signPEWithDigest(data, identity, replace, includePageHashes, peSHA256)
+}
+
+func signPEWithDigest(data []byte, identity *peSigningIdentity, replace, includePageHashes bool, algorithm peDigest) ([]byte, error) {
 	if err := identity.validate(); err != nil {
 		return nil, err
 	}
@@ -358,18 +394,18 @@ func signPEWithPageHashes(data []byte, identity *peSigningIdentity, replace, inc
 	copy(out, data[:end])
 	clear(out[layout.security : layout.security+8])
 	layout.certificate, layout.certificateSize = 0, 0
-	digest, err := peSigningDigest(out, layout)
+	digest, err := peSigningDigestWithHash(out, layout, algorithm)
 	if err != nil {
 		return nil, err
 	}
 	var pageHashes []byte
 	if includePageHashes {
-		pageHashes, err = pePageHashes(out)
+		pageHashes, err = pePageHashesWithDigest(out, algorithm)
 		if err != nil {
 			return nil, err
 		}
 	}
-	pkcs7, err := signAuthenticodeDigest(digest, identity, pageHashes)
+	pkcs7, err := signAuthenticodeDigest(digest, identity, algorithm, pageHashes)
 	if err != nil {
 		return nil, err
 	}
@@ -394,14 +430,23 @@ func peSignBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple,
 	var value starlark.Value
 	var identity *peSigningIdentity
 	var replace, pageHashes bool
-	if err := starlark.UnpackArgs("pe_sign", args, kwargs, "file", &value, "identity", &identity, "replace?", &replace, "page_hashes?", &pageHashes); err != nil {
+	digest := "sha256"
+	if err := starlark.UnpackArgs("pe_sign", args, kwargs, "file", &value, "identity", &identity, "replace?", &replace, "page_hashes?", &pageHashes, "digest?", &digest); err != nil {
 		return nil, err
 	}
 	data, err := bytesForBinaryValue(value)
 	if err != nil {
 		return nil, err
 	}
-	out, err := signPEWithPageHashes(data, identity, replace, pageHashes)
+	algorithm := peSHA256
+	switch digest {
+	case "sha256":
+	case "sha1":
+		algorithm = peSHA1
+	default:
+		return nil, fmt.Errorf("pe_sign: unsupported digest %q", digest)
+	}
+	out, err := signPEWithDigest(data, identity, replace, pageHashes, algorithm)
 	if err != nil {
 		return nil, fmt.Errorf("pe_sign: %w", err)
 	}

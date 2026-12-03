@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 
+	"github.com/tinyrange/trex/vmm/ramfb"
 	"j5.nz/cc/hypervisor"
 	"j5.nz/cc/hypervisor/x86state"
 )
@@ -17,10 +18,54 @@ type videoPacket struct {
 	written, read int
 }
 
+// BIOS data area 40:A8 points to the video save-pointer table. Its first
+// far pointer addresses 64-byte register records (V7 VGA Technical
+// Reference Manual, tables 4-8 and 4-9). Derive the records from the same
+// VGA state as a BIOS mode set, including the graphics-controller bit mask.
+func (p *pc) installVideoParameters() {
+	const directory = 0xf5300
+	const table = 0xf5400
+	le := binary.LittleEndian
+	le.PutUint32(p.ram[0x4a8:], 0xf0005300)
+	le.PutUint32(p.ram[directory:], 0xf0005400)
+	v := newVGA(make([]byte, 32768))
+	for _, m := range []struct {
+		slot         int
+		mode, height byte
+	}{{2, 3, 8}, {3, 3, 8}, {21, 3, 14}, {22, 3, 14}, {24, 3, 16}, {16, 0x10, 14}, {18, 0x10, 14}, {27, 0x12, 16}} {
+		v.setMode(m.mode | 0x80)
+		row := p.ram[table+m.slot*64:][:64]
+		pixels := int(m.height) * 25
+		if m.mode == 0x12 {
+			pixels = 480
+		}
+		row[0], row[1], row[2] = 80, byte(pixels/int(m.height)-1), m.height
+		page := uint16(0x1000)
+		if m.mode != 3 {
+			page = 0x8000
+			if m.mode == 0x12 {
+				page = 0xa000
+			}
+		}
+		le.PutUint16(row[3:], page)
+		copy(row[5:9], v.seq[1:5])
+		row[9] = v.misc
+		copy(row[10:35], v.crtc[:25])
+		if m.mode == 3 {
+			row[10+9] = m.height - 1
+			row[10+0x12] = byte(pixels - 1)
+			row[10+7] = (row[10+7] &^ 0x42) | byte((pixels-1)>>7&2) | byte((pixels-1)>>3&0x40)
+		}
+		copy(row[35:55], v.attr[:20])
+		copy(row[55:], v.gc[:9])
+	}
+}
+
 // The ROM sends its register values through I/O instead of borrowing native
 // CPU registers. Windows x64 interprets this same ROM and forwards I/O, so
 // native and interpreted firmware calls have identical device semantics.
 func (p *pc) installVideoFirmware() {
+	p.installVideoParameters()
 	binary.LittleEndian.PutUint16(p.ram[0x10*4:], 0x5000)
 	for ch := 0; ch < 256; ch++ {
 		copy(p.ram[0xf6000+ch*16:], biosTextFont[ch*32:ch*32+16])
@@ -125,6 +170,13 @@ func (p *pc) videoBIOS(r *x86state.Registers, segments ...*uint16) (bool, error)
 	case 0:
 		if err := p.vga.setMode(al); err != nil {
 			return false, err
+		}
+		// A successful VGA modeset switches scanout away from the linear
+		// firmware framebuffer. Preserve its pixels and dimension fields
+		// so a later native display modeset can activate it again.
+		if len(p.framebuffer) >= 8 && binary.LittleEndian.Uint32(p.framebuffer) == ramfb.Magic {
+			p.beforeRAMWrite(ramfb.Address+4, 4)
+			binary.LittleEndian.PutUint32(p.framebuffer[4:], 0)
 		}
 		p.mode = al & 0x7f
 		p.ram[0x449] = p.mode

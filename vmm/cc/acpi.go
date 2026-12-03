@@ -148,6 +148,15 @@ func (p *pc) installACPI() error {
 		return err
 	}
 	aml = append(aml, pciAML...)
+	isaParent := `\_SB.PCI0`
+	if p.isaBridge {
+		bridge, err := acpi.PCIFunctionAML("ISA0", isaBridgeSlot, 0)
+		if err != nil {
+			return err
+		}
+		aml = append(aml, bridge...)
+		isaParent += ".ISA0"
+	}
 	for _, dev := range []acpi.ISADevice{
 		{Name: "PIC0", ID: "PNP0000", Ports: [][2]uint16{{0x20, 2}, {0xa0, 2}}, IRQs: []uint8{2}},
 		{Name: "TIM0", ID: "PNP0100", Ports: [][2]uint16{{0x40, 4}}, IRQs: []uint8{0}},
@@ -163,7 +172,7 @@ func (p *pc) installACPI() error {
 		// Fixed legacy devices belong below the root bus. Windows starts
 		// that bus and obtains its routing interface before assigning the
 		// children's interrupt resources.
-		dev.Parent = `\_SB.PCI0`
+		dev.Parent = isaParent
 		data, err := dev.AML()
 		if err != nil {
 			return err
@@ -177,8 +186,15 @@ func (p *pc) installACPI() error {
 		}
 		aml = append(aml, data...)
 	}
-	if p.serial.attached {
-		data, err := (acpi.ISADevice{Name: "COM1", ID: "PNP0501", Parent: `\_SB.PCI0`, Ports: [][2]uint16{{0x3f8, 8}}, IRQs: []uint8{4}}).AML()
+	if p.serial.Attached {
+		data, err := (acpi.ISADevice{Name: "COM1", ID: "PNP0501", Parent: isaParent, Ports: [][2]uint16{{0x3f8, 8}}, IRQs: []uint8{4}}).AML()
+		if err != nil {
+			return err
+		}
+		aml = append(aml, data...)
+	}
+	if p.virtioGPU != nil {
+		data, err := (acpi.ISADevice{Name: "VGPU", ID: "LNRO0005", StringID: true, LevelIRQs: []uint32{virtioGPUIRQ}, Memory: [][2]uint32{{virtioGPUAddress, virtioGPUSize}}}).AML()
 		if err != nil {
 			return err
 		}

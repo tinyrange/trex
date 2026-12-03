@@ -23,6 +23,7 @@ func TestPortableCPUIdentity(t *testing.T) {
 		c := &cpuidTestCPU{input: []x86state.CPUIDEntry{
 			{Function: 0, Eax: 32, Ebx: 1, Ecx: 2, Edx: 3},
 			{Function: 1, Eax: 0x00abcdef, Ebx: 0xffffffff, Ecx: 0xffffffff, Edx: 0xffffffff},
+			{Function: 2, Eax: 0x00ff0001},
 			{Function: 7, Eax: 1234},
 			{Function: 0x80000000, Eax: 0x80000020},
 			{Function: 0x80000001, Ecx: 0xffffffff, Edx: 0xffffffff},
@@ -41,15 +42,25 @@ func TestPortableCPUIdentity(t *testing.T) {
 					t.Fatal("unstable vendor or leaf limit")
 				}
 			case 1:
+				signature := uint32(0x663)
 				var ecx uint32
 				if longMode {
+					signature = 0x6f3
 					ecx = 1<<0 | 1<<9 | 1<<13 | 1<<19 | 1<<20 | 1<<23
 				}
-				if e.Eax != 0x663 || e.Ecx != ecx || e.Ebx>>16 != 1 || e.Edx>>27 != 0 {
+				if e.Eax != signature || e.Ecx != ecx || e.Ebx>>16 != 1 || e.Edx>>27 != 0 {
 					t.Fatal("unstable signature or unsupported topology/features")
 				}
 			case 7:
 				t.Fatal("unconfigured feature leaf exposed")
+			case 2:
+				expected := uint32(0x00ff0001)
+				if longMode {
+					expected = 0x3c302c01
+				}
+				if e.Eax != expected {
+					t.Fatalf("unexpected legacy cache descriptors: %#x", e.Eax)
+				}
 			case 0x80000002, 0x80000003, 0x80000004:
 				for _, v := range []uint32{e.Eax, e.Ebx, e.Ecx, e.Edx} {
 					brand = binary.LittleEndian.AppendUint32(brand, v)
@@ -171,5 +182,30 @@ func TestAMDPortableSMPFeatureControl(t *testing.T) {
 	}
 	if err := configureCPUTopology(unsupported, true, 1, 4); err != nil {
 		t.Fatal("AP must reuse machine-owner policy:", err)
+	}
+}
+
+func TestNestedVMXRequiresIntelAndAcceleratorSupport(t *testing.T) {
+	cpu := &cpuidTestCPU{input: []x86state.CPUIDEntry{{Function: 0, Eax: 7, Ebx: 0x756e6547, Edx: 0x49656e69, Ecx: 0x6c65746e}, {Function: 1, Ecx: 1 << 5}, {Function: 0x80000001, Edx: 1 << 29}}}
+	if err := configurePCFeatures(cpu, true, 0, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, leaf := range cpu.output {
+		if leaf.Function == 1 {
+			found = leaf.Ecx&(1<<5) != 0
+		}
+	}
+	if !found {
+		t.Fatal("missing VMX on explicit request")
+	}
+	cpu.input[1].Ecx = 0
+	if err := configurePCFeatures(cpu, true, 0, 1, true); err == nil {
+		t.Fatal("invented VMX support")
+	}
+	cpu.input[1].Ecx = 1 << 5
+	cpu.input[0].Ebx = 0x68747541
+	if err := configurePCFeatures(cpu, true, 0, 1, true); err == nil {
+		t.Fatal("accepted non-Intel VMX")
 	}
 }

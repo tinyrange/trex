@@ -4,6 +4,7 @@ load("//tests:testing.star", "case", "equal", "raises", "suite", "true")
 load("@stdlib//unix:alpine.star", "install_plan", "merge", "parse_index", "read_package", "select", "validate_dependencies")
 load("@stdlib//unix:initramfs.star", initramfs = "build")
 load("@stdlib//unix:kernel.star", "modules", "x86_header")
+load("//starlark/private/linux:desktop.star", "desktop_reported")
 
 def _file(text):
     return binary.concat([text])
@@ -55,7 +56,14 @@ def test_apk_framing_and_metadata():
     true(package["signatures"] != None)
     raises(read_package, [source, "0" * 64], message = "SHA-256 mismatch")
     raises(read_package, [source, binary.hex(digest(source)), dict(expected, version = "2-r0")], message = "identity")
+    raises(read_package, [source, binary.hex(digest(source)), dict(expected, arch = "aarch64")], message = "architecture differs")
+    raises(read_package, [source, binary.hex(digest(source)), dict(expected, arch = "noarch")], message = "architecture differs")
     raises(read_package, [source, binary.hex(digest(source)), dict(expected, checksum = "Q1wrong")], message = "control checksum")
+    noarch_control = _gzip(_tar(".PKGINFO", info.replace("arch = x86_64", "arch = noarch")) + "\x00" * 1024)
+    noarch = binary.concat([noarch_control, data])
+    rewritten_index = dict(expected, size = noarch.size, checksum = "Q1" + binary.base64(crypto.hash("sha1", noarch_control)))
+    equal(read_package(noarch, binary.hex(digest(noarch)), rewritten_index)["arch"], "noarch")
+    raises(read_package, [noarch, binary.hex(digest(noarch)), dict(rewritten_index, checksum = "Q1wrong")], message = "control checksum")
     wrong_info = info.replace(binary.hex(digest(data)), "0" * 64)
     corrupt = binary.concat([_gzip(_tar(".PKGINFO", wrong_info) + "\x00" * 1024), data])
     raises(read_package, [corrupt, binary.hex(digest(corrupt))], message = "datahash mismatch")
@@ -114,4 +122,17 @@ def test_kernel_header_and_module_closure():
     cycle = dict(kernel, entries = [_entry("modules.dep", "kernel/a.ko: kernel/b.ko\nkernel/b.ko: kernel/a.ko\n"), _entry("kernel/a.ko", "a"), _entry("kernel/b.ko", "b")])
     raises(modules, [cycle, ["a"]], message = "cycle")
 
-TEST_SUITE = suite("linux", [case("apk-framing-and-metadata", test_apk_framing_and_metadata), case("pinned-dependency-plans", test_pinned_dependency_plans), case("initramfs-and-ext4", test_initramfs_and_ext4), case("kernel-header-and-module-closure", test_kernel_header_and_module_closure)])
+def test_desktop_console_report():
+    marker = "OPENSUSE_DESKTOP_OK Xfce"
+    equal(desktop_reported([marker], marker), True)
+    equal(desktop_reported(["[   17.401643][ T599] " + marker], marker), True)
+    equal(desktop_reported(["opensuse login: [   17.401643][ T599] " + marker], marker), True)
+    equal(desktop_reported(["opensuse login: echo " + marker, "[ T599] " + marker + " extra"], marker), False)
+
+TEST_SUITE = suite("linux", [
+    case("apk-framing-and-metadata", test_apk_framing_and_metadata),
+    case("pinned-dependency-plans", test_pinned_dependency_plans),
+    case("initramfs-and-ext4", test_initramfs_and_ext4),
+    case("kernel-header-and-module-closure", test_kernel_header_and_module_closure),
+    case("desktop-console-report", test_desktop_console_report),
+])

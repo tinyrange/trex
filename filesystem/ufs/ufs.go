@@ -33,7 +33,7 @@ type reader struct {
 	limit                                                                uint64
 	remaining                                                            int
 	cache                                                                map[uint32]Entry
-	modern                                                               bool
+	modern, solaris                                                      bool
 	ufs2                                                                 bool
 	inodeSize, pointerSize, directOffset, indirectOffset                 uint64
 	inodeFormat                                                          int32
@@ -140,6 +140,9 @@ func (r *reader) inode(number uint32) (Entry, error) {
 		e.UID = r.order.Uint32(raw[112:])
 		e.GID = r.order.Uint32(raw[116:])
 	}
+	if r.solaris {
+		e.UID, e.GID = r.order.Uint32(raw[116:]), r.order.Uint32(raw[120:])
+	}
 	e.Accessed = r.order.Uint32(raw[16:])
 	e.Modified = r.order.Uint32(raw[24:])
 	e.Changed = r.order.Uint32(raw[32:])
@@ -182,7 +185,11 @@ func (r *reader) inode(number uint32) (Entry, error) {
 			return e, fmt.Errorf("ufs: inode %d: %w", number, err)
 		}
 	} else {
-		e.Device = r.order.Uint32(raw[r.directOffset:])
+		deviceOffset := r.directOffset
+		if r.solaris && r.order == binary.LittleEndian {
+			deviceOffset += 4
+		}
+		e.Device = r.order.Uint32(raw[deviceOffset:])
 		e.Data = &starfile.Bytes{}
 	}
 	r.cache[number] = e
@@ -255,6 +262,13 @@ func openReader(file starfile.File, maximumEntries, maximumBlocks int) (*reader,
 		}
 	default:
 		return nil, Entry{}, fmt.Errorf("ufs: unsupported inode format %d", r.inodeFormat)
+	}
+	if !r.modern {
+		stateOffset := 1336
+		if order == binary.LittleEndian {
+			stateOffset = 132
+		}
+		r.solaris = order.Uint32(sb[stateOffset:])+order.Uint32(sb[32:]) == 0x7c269d38
 	}
 	fragments := uint64(order.Uint32(sb[36:]))
 	if r.ufs2 {

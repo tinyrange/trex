@@ -199,6 +199,11 @@ func (p *pc) handleIO(ex hypervisor.X86Exit) error {
 				value = bcd(t.Year() % 100)
 			case 0xa:
 				value = p.cmos[0xa] & 0x7f
+				// UIP rises eight ticks of the 32,768 Hz oscillator
+				// before the next calendar update, unless SET inhibits it.
+				if p.cmos[0xb]&0x80 == 0 && time.Second-time.Duration(t.Nanosecond()) <= 8*time.Second/32768 {
+					value |= 0x80
+				}
 			case 0xb:
 				value = p.cmos[0xb]
 			case 0xc:
@@ -274,7 +279,7 @@ func (p *pc) pollDevices() (time.Time, func() error, func(), error) {
 			return time.Time{}, nil, nil, err
 		}
 	}
-	if err := p.serial.poll(now); err != nil {
+	if err := p.serial.Poll(now); err != nil {
 		return time.Time{}, nil, nil, err
 	}
 	if p.uhci != nil {
@@ -338,10 +343,10 @@ func (p *pc) pollDevices() (time.Time, func() error, func(), error) {
 		}
 	}
 
-	if next := p.serial.deadline(); !next.IsZero() && (deadline.IsZero() || next.Before(deadline)) {
+	if next := p.serial.Deadline(); !next.IsZero() && (deadline.IsZero() || next.Before(deadline)) {
 		deadline = next
 		deliver = func() error { return p.cpu.SetIRQ(4, true) }
-		commit = func() { p.serial.timeout, p.serial.irq = true, true }
+		commit = func() { p.serial.Timeout, p.serial.IRQ = true, true }
 	}
 	if p.sound != nil {
 		if next := p.sound.deadline(); !next.IsZero() && (deadline.IsZero() || next.Before(deadline)) {

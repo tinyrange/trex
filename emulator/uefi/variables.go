@@ -184,3 +184,22 @@ func (m *Machine) getNextVariableName(a [8]uint64) uint64 {
 	m.put(a[2], key.GUID[:])
 	return 0
 }
+
+// RuntimeVariables returns caller-owned copies of the variables an OS may
+// still read after ExitBootServices, in firmware enumeration order.
+func (f *Firmware) RuntimeVariables() []Variable {
+	var variables []Variable
+	for _, v := range f.machine.variables {
+		if v.Attributes&4 != 0 {
+			v.Data = slices.Clone(v.Data)
+			variables = append(variables, v)
+		}
+	}
+	sort.Slice(variables, func(i, j int) bool {
+		if variables[i].GUID == variables[j].GUID {
+			return variables[i].Name < variables[j].Name
+		}
+		return variables[i].GUID < variables[j].GUID
+	})
+	return variables
+}

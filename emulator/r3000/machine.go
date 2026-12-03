@@ -12,6 +12,7 @@ import (
 
 	"github.com/tinyrange/trex/block"
 	"github.com/tinyrange/trex/channel"
+	"github.com/tinyrange/trex/emulator/i82077"
 	"github.com/tinyrange/trex/storage"
 	"github.com/tinyrange/trex/vmm/ethernet"
 )
@@ -59,7 +60,7 @@ type Machine struct {
 	uart                                [2]serialPort
 	keyboard                            keyboard
 	sound                               soundController
-	floppy                              floppyController
+	floppy                              i82077.Controller
 	parallelData, parallelControl       byte
 	rtc                                 rtc
 	sonic                               sonic
@@ -325,8 +326,8 @@ func (m *Machine) updateInterrupts() {
 	if m.keyboard.deadline != 0 {
 		m.keyboard.tick(m.cycles)
 	}
-	if m.floppy.deadline != 0 {
-		m.floppy.tick(m.cycles)
+	if m.floppy.Deadline != 0 {
+		m.floppy.Tick(m.cycles)
 	}
 	if m.scsi.dmaWaiting {
 		m.scsi.transferDMA(m)
@@ -368,7 +369,7 @@ func (m *Machine) updateInterrupts() {
 }
 
 func (m *Machine) irqSource() uint32 {
-	pending := truth(m.floppy.irq)<<1 | truth(m.sound.irq())<<2 | truth(m.videoIRQ)<<3 | truth(m.sonic.irq())<<4 | truth(m.scsi.interrupt != 0)<<5 |
+	pending := truth(m.floppy.IRQ)<<1 | truth(m.sound.irq())<<2 | truth(m.videoIRQ)<<3 | truth(m.sonic.irq())<<4 | truth(m.scsi.interrupt != 0)<<5 |
 		truth(m.keyboard.irq(false))<<6 | truth(m.keyboard.irq(true))<<7 | truth(m.uart[0].interrupt() != 1)<<8 | truth(m.uart[1].interrupt() != 1)<<9
 	active := uint16(pending) & m.irqEnable
 	if active == 0 {
@@ -386,7 +387,7 @@ func (m *Machine) mmio(address, size, value uint32, write bool) (uint32, bool) {
 	case inRange(address, size, 0x80002000, 16):
 		return m.scsi.access(m, address-0x80002000, size, value, write)
 	case inRange(address, size, 0x80003000, 8) && size == 1:
-		return uint32(m.floppy.access(m.cycles, address&7, byte(value), write)), true
+		return uint32(m.floppy.Access(m.cycles, cyclesPerSecond/4, address&7, byte(value), write)), true
 	case address == 0x80004000 && size == 1:
 		return uint32(m.rtc.access(m.cycles, byte(value), write)), true
 	case address == 0x90000070 && size == 1:

@@ -82,6 +82,7 @@ type Machine struct {
 	// translations through that slot are discarded.
 	slotVer          []uint32
 	hashProcessTable hashProcessTable
+	prep             *prepBoard
 	windows          []TranslationWindow
 	instructions     uint64
 	tbOffset         uint64
@@ -164,8 +165,12 @@ func NewMachine(cfg Config) *Machine {
 			m.tags = make([]uint64, (cfg.Memory/16+63)/64)
 		}
 	}
+	msr := uint64(MSRSF | MSRME)
+	if cfg.PVR>>16 == 1 || cfg.PVR>>16 == 3 {
+		msr = MSRME
+	}
 	for i := 0; i < cfg.CPUs; i++ {
-		m.CPUs = append(m.CPUs, &CPU{m: m, Index: i, MSR: MSRSF | MSRME, SPR: map[int]uint64{}, decAt: math.MaxInt64})
+		m.CPUs = append(m.CPUs, &CPU{m: m, Index: i, MSR: msr, SPR: map[int]uint64{}, decAt: math.MaxInt64})
 	}
 	m.jitInit()
 	return m
@@ -320,6 +325,12 @@ func (m *Machine) Run(budget uint64) (StopReason, error) {
 	first := true
 	for done < budget {
 		before := done
+		if m.prep != nil && m.prep.serial.RXCount > 0 {
+			if err := m.prep.serial.Poll(prepTime(m.TB())); err != nil {
+				return StopReason{Kind: "error"}, err
+			}
+			m.prep.updateIRQ(m)
+		}
 		for _, c := range m.CPUs {
 			if c.Parked {
 				continue
@@ -663,6 +674,7 @@ type Checkpoint struct {
 	guestSegments    []SegmentRange
 	mem              checkpointMemory
 	tags             []uint64
+	prep             *prepBoard
 	windows          []TranslationWindow
 	cpus             []CPU
 	hpt              map[PageKey]PTE
@@ -685,6 +697,7 @@ func (m *Machine) Checkpoint() *Checkpoint {
 	cp.tces = cloneTCEs(m.tces)
 	cp.crqs = cloneCRQs(m.crqs)
 	cp.tags = slices.Clone(m.tags)
+	cp.prep = m.prep.clone()
 	cp.windows = slices.Clone(m.windows)
 	cp.hashProcessTable = m.hashProcessTable
 	for _, c := range m.CPUs {
@@ -707,6 +720,7 @@ func (m *Machine) Restore(cp *Checkpoint) error {
 		return err
 	}
 	copy(m.tags, cp.tags)
+	m.prep = cp.prep.clone()
 	m.windows = slices.Clone(cp.windows)
 	m.hashProcessTable = cp.hashProcessTable
 	m.HPT = maps.Clone(cp.hpt)

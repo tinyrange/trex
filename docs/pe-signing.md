@@ -34,6 +34,10 @@ signed = windows.pe_sign(unsigned_file, identity)
 public_certificate = identity.certificate
 ```
 
+For an original Windows 7 SP1 guest, the development identity also accepts
+`digest="sha1"` to sign the certificate with RSA/SHA-1. Both APIs default
+to RSA/SHA-256.
+
 The identity hides its private key from Starlark representations and attribute
 access. It remains usable for the lifetime of the session. Generated identities
 are intentionally ephemeral; use `signing_identity` with caller-managed inputs
@@ -47,11 +51,11 @@ the image and its overlay. Tables must be eight-byte aligned, structurally
 bounded, outside the image sections, and at the end of the file. Malformed or
 nonterminal tables are rejected rather than discarding unrelated bytes.
 
-The output contains one PKCS#7 SignedData signer, a SHA-256 image digest,
+The default output contains one PKCS#7 SignedData signer, a SHA-256 image digest,
 authenticated content-type/message-digest/statement/opus attributes, and the
 signer's certificate plus any supplied chain. `page_hashes=True` additionally
 embeds SHA-256 Authenticode page hashes; the RAMFB test driver loads without
-this optional feature. It is not timestamped and has no nested signatures.
+this optional feature. For legacy signing, `digest="sha1"` selects SHA-1 for the image, authenticated attributes and optional V1 page hashes. It is not timestamped and has no nested signatures.
 This API does not implement PFX decryption, ECDSA signing, certificate-chain trust verification, or Microsoft
 driver certification.
 

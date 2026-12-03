@@ -110,3 +110,68 @@ func TestSMPPauseResumeAndClose(t *testing.T) {
 		t.Fatalf("close result: %+v %v", result, err)
 	}
 }
+
+// Hold the next entry before KVM sees it, reproducing a pause racing a
+// dispatched vCPU after the emulated device supplied its IN result.
+type interruptedInputCPU struct {
+	hypervisor.X86
+	interrupted chan struct{}
+	hold        bool
+}
+
+func (c *interruptedInputCPU) Run(ctx context.Context) (hypervisor.X86Exit, error) {
+	if c.hold {
+		select {
+		case <-c.interrupted:
+		default:
+			close(c.interrupted)
+		}
+		<-ctx.Done()
+		return hypervisor.X86Exit{}, ctx.Err()
+	}
+	ex, err := c.X86.Run(ctx)
+	c.hold = ex.Reason == hypervisor.X86ExitIO && !ex.Write && ex.Port == 0x1234
+	return ex, err
+}
+
+func TestSMPPauseCommitsInterruptedInput(t *testing.T) {
+	requireKVM(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cpus, err := hypervisor.NewX86WithCPUs(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ram, err := cpus[0].MapRAM(0, 16<<20)
+	if err != nil {
+		cpus[0].Close()
+		t.Fatal(err)
+	}
+	sector := make([]byte, 512)
+	copy(sector, []byte{0xfa, 0xba, 0x34, 0x12, 0xec, 0x40, 0xf4}) // cli; mov dx,1234; in al,dx; inc ax; hlt
+	binary.LittleEndian.PutUint16(sector[510:], 0xaa55)
+	p, err := newPCBoot(cpus[0], ram, vmm.Disk{Device: testBlock(t, sector)}, time.Now, true)
+	if err != nil {
+		cpus[0].Close()
+		t.Fatal(err)
+	}
+	bsp := &interruptedInputCPU{X86: cpus[0], interrupted: make(chan struct{})}
+	cpus[0], p.cpu, p.cpus = bsp, bsp, cpus
+	d := newDriver(ctx, p, false)
+	defer d.Close(context.Background())
+	select {
+	case <-bsp.interrupted:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := d.Pause(ctx); err != nil {
+		t.Fatal(err)
+	}
+	regs, err := bsp.Registers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if regs.Rip != 0x7c05 || byte(regs.Rax) != 0xff {
+		t.Fatalf("incomplete IN or extra instruction at pause: RIP=%#x AL=%#x", regs.Rip, byte(regs.Rax))
+	}
+}

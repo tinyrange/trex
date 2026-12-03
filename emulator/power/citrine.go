@@ -309,7 +309,7 @@ func (m *Machine) citrineRequest(address uint32) error {
 				return err
 			}
 		}
-		result, err = optical.ExecuteWithData(0, cdb, out)
+		result, err = optical.ExecuteDataFrom(0, cdb, out)
 		if err != nil {
 			return err
 		}

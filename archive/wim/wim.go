@@ -87,6 +87,7 @@ func Builtin(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, 
 type Archive struct {
 	// directoryMu protects lazy directory and path indexes during concurrent reads.
 	directoryMu      sync.Mutex
+	linkMu           sync.Mutex
 	legacyIDs        map[uint32][20]byte
 	file             storage.Reader
 	flags            uint32
@@ -115,6 +116,7 @@ type Archive struct {
 }
 
 type image struct {
+	linkAliases     map[wimLink]uint64
 	index           int
 	resource        wimResource
 	metadata        []byte // Legacy metadata and explicitly constructed images.
@@ -1178,9 +1180,25 @@ func (w *Archive) applyBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args sta
 		return nil, err
 	}
 	destination = storage.CleanPath(destination)
+	var aliases map[wimLink]uint64
+	if preserveHardLinks {
+		aliases, err = w.projectedLinks(image)
+		if err != nil {
+			return nil, err
+		}
+	}
+	metadataFor := func(e entry) virtualfs.Metadata {
+		m := image.virtualMetadata(e, preserveHardLinks)
+		if e.isDir {
+			m.HardLink = 0
+		} else if id := aliases[wimLink{e.hardLink, e.hash}]; id != 0 {
+			m.HardLink = id
+		}
+		return m
+	}
 	files := contentFileStore{archive: w}
 	if !root.isDir {
-		metadata := image.virtualMetadata(root, preserveHardLinks)
+		metadata := metadataFor(root)
 		if root.reparseTag != 0 && preserveReparsePoints {
 			metadata.ReparseTag = root.reparseTag
 			metadata.ReparseData = files.newFile(root)
@@ -1197,7 +1215,7 @@ func (w *Archive) applyBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args sta
 		return starlark.None, nil
 	}
 	target.Mkdir(destination)
-	rootMetadata := image.virtualMetadata(root, preserveHardLinks)
+	rootMetadata := metadataFor(root)
 	if root.reparseTag != 0 && preserveReparsePoints {
 		rootMetadata.ReparseTag = root.reparseTag
 		rootMetadata.ReparseData = files.newFile(root)
@@ -1219,7 +1237,7 @@ func (w *Archive) applyBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args sta
 		}
 		for _, child := range children {
 			childDestination := path.Join(current.destination, child.name)
-			metadata := image.virtualMetadata(child, preserveHardLinks)
+			metadata := metadataFor(child)
 			if child.reparseTag != 0 && preserveReparsePoints {
 				metadata.ReparseTag = child.reparseTag
 				metadata.ReparseData = files.newFile(child)
@@ -1238,6 +1256,57 @@ func (w *Archive) applyBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args sta
 		}
 	}
 	return starlark.None, nil
+}
+
+// Some Microsoft install.wim images reuse a hard-link ID for unrelated
+// files. Preserve real aliases within each unnamed stream hash. Keep the raw
+// IDs available through entry metadata and keep projected IDs stable across
+// partial applications of the same image.
+type wimLink struct {
+	id   uint64
+	hash [20]byte
+}
+
+func (w *Archive) projectedLinks(img *image) (map[wimLink]uint64, error) {
+	w.linkMu.Lock()
+	defer w.linkMu.Unlock()
+	if img.linkAliases != nil {
+		return img.linkAliases, nil
+	}
+	first := map[uint64][20]byte{}
+	aliases := map[wimLink]uint64{}
+	var conflicts []wimLink
+	err := w.Walk(img.root.path, func(e EntryInfo) error {
+		if e.Directory || e.HardLinkID == 0 {
+			return nil
+		}
+		if original, known := first[e.HardLinkID]; !known {
+			first[e.HardLinkID] = e.SHA1
+		} else if original != e.SHA1 {
+			key := wimLink{e.HardLinkID, e.SHA1}
+			if _, seen := aliases[key]; !seen {
+				aliases[key] = 0
+				conflicts = append(conflicts, key)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	next := uint64(1)
+	for _, key := range conflicts {
+		for {
+			if _, reserved := first[next]; !reserved {
+				break
+			}
+			next++
+		}
+		aliases[key] = next
+		next++
+	}
+	img.linkAliases = aliases
+	return aliases, nil
 }
 
 func (image *image) virtualMetadata(entry entry, preserveHardLinks bool) virtualfs.Metadata {

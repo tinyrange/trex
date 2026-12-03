@@ -174,7 +174,7 @@ func (i inspection) readPhysical(_ *starlark.Thread, _ *starlark.Builtin, args s
 			memory = p.framebuffer[offset : offset+uint64(size)]
 		} else {
 			var err error
-			memory, err = p.memory(address, uint64(size))
+			memory, err = p.readRAM(address, uint64(size))
 			if err != nil {
 				return err
 			}
@@ -328,10 +328,10 @@ func (p *pc) inspectState() (starlark.Value, error) {
 		mapping["physical"] = int64(physical)
 	}
 	if s.Cr0&(1<<31) != 0 && s.Cr4&(1<<5) == 0 {
-		if b, err := p.memory((s.Cr3&0xfffff000)+(linear>>22&1023)*4, 4); err == nil {
+		if b, err := p.readRAM((s.Cr3&0xfffff000)+(linear>>22&1023)*4, 4); err == nil {
 			pde := binary.LittleEndian.Uint32(b)
 			mapping["pde"] = int64(pde)
-			if pte, err := p.memory(uint64(pde&0xfffff000)+(linear>>12&1023)*4, 4); err == nil {
+			if pte, err := p.readRAM(uint64(pde&0xfffff000)+(linear>>12&1023)*4, 4); err == nil {
 				mapping["pte"] = int64(binary.LittleEndian.Uint32(pte))
 			}
 		}
@@ -342,7 +342,7 @@ func (p *pc) inspectState() (starlark.Value, error) {
 		if err != nil {
 			break
 		}
-		value, err := p.memory(address, 1)
+		value, err := p.readRAM(address, 1)
 		if err != nil {
 			break
 		}
@@ -360,7 +360,7 @@ func (p *pc) inspectState() (starlark.Value, error) {
 		"text":        string(text), "instruction_bytes": fmt.Sprintf("%x", pcBytes), "bios_ticks": int64(binary.LittleEndian.Uint32(p.ram[0x46c:])),
 		"code_mapping": mapping, "unsupported_bios": biosGaps,
 		"virtio_input": map[string]any{"status": int(p.input.status), "reports": int64(p.input.reports), "queue_ready": p.input.queues[0].ready, "used": int(p.input.queues[0].written), "descriptor": int64(p.input.queues[0].desc), "available": int64(p.input.queues[0].avail), "pending": len(p.input.pending)},
-		"serial":       map[string]any{"attached": p.serial.attached, "divisor": int(p.serial.dll) | int(p.serial.dlm)<<8, "ier": int(p.serial.ier), "iir": int(p.serial.cause()), "lcr": int(p.serial.lcr), "mcr": int(p.serial.mcr), "modem": int(p.serial.modem), "rx_bytes": p.serial.rxCount, "tx_bytes": len(p.serial.tx), "irq": p.serial.irq},
+		"serial":       map[string]any{"attached": p.serial.Attached, "divisor": int(p.serial.DLL) | int(p.serial.DLM)<<8, "ier": int(p.serial.IER), "iir": int(p.serial.Cause()), "lcr": int(p.serial.LCR), "mcr": int(p.serial.MCR), "modem": int(p.serial.Modem), "rx_bytes": p.serial.RXCount, "tx_bytes": len(p.serial.TX), "irq": p.serial.IRQ},
 		"ata_failures": failures, "ata_sleeping": p.ide.sleeping, "ata_last_command": int(p.ide.lastCommand), "ata_dma_pending": p.ide.dmaPending, "ata_irq_pending": p.ide.pending,
 		"pci_address": int64(p.pciAddress), "pci_ide": pciIDE, "nvme": nvmeState,
 		"network": network, "hpet": timer, "smc": smcState, "usb": usbState,

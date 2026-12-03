@@ -54,15 +54,15 @@ func (m *IP24) hpcPBUS(offset, value uint32, write bool) uint32 {
 	return 0
 }
 
-func (m *IP24) scsiTarget(target byte) *scsi.Disk {
+func (m *IP24) SCSITarget(target byte) *scsi.Disk {
 	return m.targets[target]
 }
 
-func (m *IP24) scsiDMAEnabled(toRAM bool) bool {
+func (m *IP24) SCSIDMAEnabled(toRAM bool) bool {
 	return m.dma.control&hpc3Active != 0 && (m.dma.control&hpc3ToDevice == 0) == toRAM
 }
 
-func (m *IP24) scsiTransfer(data []byte, toRAM bool) bool {
+func (m *IP24) SCSITransfer(data []byte, toRAM bool) bool {
 	d := m.dma
 	type span struct {
 		address uint32
@@ -149,7 +149,7 @@ func (m *IP24) hpcSCSI(offset, value uint32, write bool) uint32 {
 				d.control = d.control&^hpc3Active | old&hpc3Active
 			}
 			if value&hpc3Reset != 0 {
-				m.scsi = wd33c93{modelB: true}
+				m.scsi = wdController{ModelB: true}
 			}
 			if old&hpc3Active == 0 && d.control&hpc3Active != 0 {
 				d.flags, d.count = 0, 0
@@ -157,7 +157,7 @@ func (m *IP24) hpcSCSI(offset, value uint32, write bool) uint32 {
 					d.control &^= hpc3Active
 				}
 			}
-			m.scsi.dma(m)
+			m.scsi.DMA(m)
 			if value&hpc3Flush != 0 {
 				d.control &^= hpc3Active | hpc3Flush
 			}
@@ -185,7 +185,7 @@ func (m *IP24) updateInterrupts() {
 	m.int3.updatePIT(m.cycles / (ip24Clock / 1_000_000))
 	m.keyboard.tick(m.cycles)
 	m.int3.reg[4] = byte(truth(m.scc.irq())<<5 | truth(m.keyboard.irq(false) || m.keyboard.irq(true))<<4)
-	m.int3.reg[0] = byte(truth(m.scsi.irq)<<1 | truth(m.int3.reg[4]&m.int3.reg[5] != 0)<<7)
+	m.int3.reg[0] = byte(truth(m.scsi.IRQ)<<1 | truth(m.int3.reg[4]&m.int3.reg[5] != 0)<<7)
 	if m.mc[mcDMACause]&7 != 0 || m.mc[mcDMACause]&mcDMAComplete != 0 && m.mc[mcDMAControl]&mcDMAIRQ != 0 {
 		m.int3.reg[0] |= 0x10
 	}
@@ -199,11 +199,23 @@ func (m *IP24) updateInterrupts() {
 	m.cpu.cp0[cause] = m.cpu.cp0[cause]&^0x3c00 | uint64(unsigned)
 }
 
+func (m *IP24) pollInterrupts() {
+	port := &m.scc.ports[ip24SerialPort]
+	if m.cycles < m.irqDeadline &&
+		(m.scc.ports[0].wr[9]&8 == 0 || port.rxReady || port.wr[3]&1 == 0 || !port.stream.HasInput()) {
+		return
+	}
+	m.updateInterrupts()
+	m.irqDeadline = m.nextDeviceEvent()
+}
+
 func (m *IP24) io(address uint64, size, data uint32, write bool) (uint64, bool) {
 	if address > 0x1fffffff {
 		return 0, false
 	}
 	a := uint32(address)
+	m.irqDeadline = 0
+	m.int3.updatePIT(m.cycles / (ip24Clock / 1_000_000))
 	switch {
 	case a >= 0x1f000000 && a < 0x1fa00000:
 		// The empty GIO slots have no read responder. Writes are posted
@@ -246,7 +258,7 @@ func (m *IP24) io(address uint64, size, data uint32, write bool) (uint64, bool) 
 	case a >= 0x1fbc8000 && a < 0x1fbc8008 && lowByteLane(a, size):
 		return 0xff, true // Indy has no device on HPC3 SCSI channel 1.
 	case a >= 0x1fbc0000 && a < 0x1fbc0008 && lowByteLane(a, size):
-		return uint64(m.scsi.port(m, a&4 != 0, byte(data), write)), true
+		return uint64(m.scsi.Port(m, a&4 != 0, byte(data), write)), true
 	case a == ip24HPC+0x58020 && size == 4 && !write:
 		return 0x8000, true // HAL2 revision register: no audio attached.
 	case a >= ip24IOC && a < ip24IOC+0xc0 && lowByteLane(a, size):

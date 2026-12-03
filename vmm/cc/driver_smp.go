@@ -41,11 +41,23 @@ func (d *driver) loopSMP() {
 		workers.Add(1)
 		go func(id int, cpu hypervisor.X86) {
 			defer workers.Done()
+			// A device exit ends one KVM_RUN, not the CPU's scheduling slice.
+			// Share the deadline across short port accesses in the same epoch.
+			var epoch, slice context.Context
+			var cancel context.CancelFunc
 			for parent := range jobs[id] {
-				ctx, cancel := context.WithTimeout(parent, 50*time.Millisecond)
-				ex, err := cpu.Run(ctx)
-				cancel()
+				if parent != epoch || slice.Err() != nil {
+					if cancel != nil {
+						cancel()
+					}
+					epoch = parent
+					slice, cancel = context.WithTimeout(parent, 50*time.Millisecond)
+				}
+				ex, err := cpu.Run(slice)
 				exits <- cpuExit{id, ex, err}
+			}
+			if cancel != nil {
+				cancel()
 			}
 		}(id, cpu)
 	}
@@ -56,11 +68,31 @@ func (d *driver) loopSMP() {
 		workers.Wait()
 	}()
 	running := make([]bool, len(cpus))
+	pendingIO := make([]bool, len(cpus))
 	active := 0
 	epoch := newCPUEpoch(d.ctx)
 	defer func() { epoch.cancel() }()
 	var failure error
 	tripleFaultCPU := -1
+	// Ordinary re-entry completes the previous instruction. Force completion
+	// only at a stop, before observing registers or remapping machine memory.
+	complete := func(id int) {
+		if !pendingIO[id] {
+			return
+		}
+		pendingIO[id] = false
+		var began time.Time
+		stats := d.pc.performance
+		if stats != nil {
+			began = time.Now()
+		}
+		if err := cpus[id].CompleteIO(); err != nil && failure == nil {
+			failure = fmt.Errorf("CPU%d completing I/O: %w", id, err)
+		}
+		if stats != nil {
+			stats.Completion.add(time.Since(began), 0)
+		}
+	}
 	handle := func(result cpuExit) {
 		running[result.id] = false
 		active--
@@ -72,6 +104,9 @@ func (d *driver) loopSMP() {
 				failure = fmt.Errorf("CPU%d: %w", result.id, result.err)
 			}
 			return
+		}
+		if result.exit.Reason != 0 {
+			pendingIO[result.id] = false
 		}
 		// Only the coordinator reads or changes pc.cpu. Public cancellation
 		// uses the immutable cpus slice, not this temporary exit-owner view.
@@ -97,14 +132,8 @@ func (d *driver) loopSMP() {
 					address = uint64(result.exit.Port)
 				}
 				stats.io(performanceIOKey(result.exit.Write, address, result.exit.Reason == hypervisor.X86ExitMMIO), time.Since(began))
-				began = time.Now()
 			}
-			if err == nil {
-				err = cpus[result.id].CompleteIO()
-			}
-			if stats != nil {
-				stats.Completion.add(time.Since(began), 0)
-			}
+			pendingIO[result.id] = err == nil
 		case hypervisor.X86ExitDebug:
 			err = d.handleDebugExit()
 		case hypervisor.X86ExitShutdown:
@@ -128,8 +157,20 @@ func (d *driver) loopSMP() {
 		for len(pending) < active {
 			pending = append(pending, <-exits)
 		}
+		// Cancellation may have won the race to re-enter a vCPU. A new
+		// architectural exit proves its previous I/O completed. Flush only
+		// the already-handled instructions before applying newly joined exits.
+		for _, result := range pending {
+			if result.exit.Reason != 0 {
+				pendingIO[result.id] = false
+			}
+		}
+		for id := range cpus {
+			complete(id)
+		}
 		for _, result := range pending {
 			handle(result)
+			complete(result.id)
 		}
 	}
 	defer stop()

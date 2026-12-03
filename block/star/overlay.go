@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/klauspost/compress/zstd"
 	starvalue "github.com/tinyrange/trex/script/value"
 	starfile "github.com/tinyrange/trex/storage/star"
 	"go.starlark.net/starlark"
@@ -46,6 +47,8 @@ type overlayBlockDevice struct {
 	sealed     bool
 	published  starfile.File
 	leases     int
+	encoder    *zstd.Encoder
+	scratch    []byte
 	reads      atomic.Uint64
 	writes     atomic.Uint64
 	readBytes  atomic.Uint64
@@ -76,9 +79,48 @@ func (d *overlayBlockDevice) LeaseCount() int {
 	return d.leases
 }
 
+// Chunks are immutable once published to the overlay or a snapshot.
 type overlayChunk struct {
+	compressed bool
 	data       []byte
 	generation uint64
+}
+
+var overlayDecoder = sync.OnceValues(func() (*zstd.Decoder, error) {
+	return zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecodeAllCapLimit(true), zstd.WithDecoderMaxMemory(64<<20))
+})
+
+func (c *overlayChunk) read(dst []byte, within, size int64) error {
+	if !c.compressed {
+		copy(dst, c.data[within:within+int64(len(dst))])
+		return nil
+	}
+	decoder, err := overlayDecoder()
+	if err != nil {
+		return err
+	}
+	plain := dst[:0:len(dst)]
+	if int64(len(dst)) != size {
+		plain = make([]byte, 0, size)
+	}
+	plain, err = decoder.DecodeAll(c.data, plain)
+	if err != nil || int64(len(plain)) != size {
+		return fmt.Errorf("invalid compressed overlay chunk, decoded %d of %d: %v", len(plain), size, err)
+	}
+	copy(dst, plain[within:])
+	return nil
+}
+
+func (d *overlayBlockDevice) pack(plain []byte) *overlayChunk {
+	c := &overlayChunk{data: plain, generation: d.generation}
+	if d.encoder != nil {
+		d.scratch = d.encoder.EncodeAll(plain, d.scratch[:0])
+		if len(d.scratch) < len(plain) {
+			c.data = slices.Clone(d.scratch)
+			c.compressed = true
+		}
+	}
+	return c
 }
 
 type blockOverlayOperation struct {
@@ -113,12 +155,14 @@ func blockOverlayBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.
 	chunkSize := int64(defaultBlockOverlayChunk)
 	traceOperations := 0
 	coverageRanges := 0
+	compress := false
 	if err := starlark.UnpackArgs("overlay", args, kwargs,
 		"base", &value,
 		"max_dirty_bytes?", &maxDirty,
 		"chunk_size?", &chunkSize,
 		"trace_operations?", &traceOperations,
 		"coverage_ranges?", &coverageRanges,
+		"compress?", &compress,
 	); err != nil {
 		return nil, err
 	}
@@ -135,6 +179,15 @@ func blockOverlayBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.
 	}
 	if coverageRanges < 0 || coverageRanges > 1048576 {
 		return nil, fmt.Errorf("overlay: coverage_ranges must be between 0 and 1048576")
+	}
+	if compress {
+		if chunkSize > 64<<20 {
+			return nil, fmt.Errorf("overlay: compressed chunks must be at most 64 MiB")
+		}
+		overlay.encoder, err = zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithEncoderLevel(zstd.SpeedDefault), zstd.WithWindowSize(256<<10))
+		if err != nil {
+			return nil, err
+		}
 	}
 	overlay.coverageLimit = coverageRanges
 	overlay.readCoverage.limit = coverageRanges
@@ -201,7 +254,9 @@ func (d *overlayBlockDevice) ReadAt(p []byte, off int64) (int, error) {
 			return done, io.ErrUnexpectedEOF
 		}
 		if chunk, ok := d.chunks[index]; ok {
-			copy(p[done:done+int(count)], chunk.data[within:within+count])
+			if err := chunk.read(p[done:done+int(count)], within, length); err != nil {
+				return done, err
+			}
 		} else if _, err := readFullAt(d.base, p[done:done+int(count)], absolute); err != nil {
 			return done, err
 		}
@@ -254,7 +309,9 @@ func (d *overlayBlockDevice) updateLocked(off, length int64, data []byte, zero b
 		var base []byte
 		cloned := false
 		if existed {
-			copy(candidate, current.data)
+			if err := current.read(candidate, 0, chunkLength); err != nil {
+				return err
+			}
 			cloned = current.generation != d.generation
 		} else {
 			base = make([]byte, chunkLength)
@@ -288,7 +345,7 @@ func (d *overlayBlockDevice) updateLocked(off, length int64, data []byte, zero b
 				continue
 			}
 		}
-		updates[index] = update{chunk: &overlayChunk{data: candidate, generation: d.generation}, cloned: cloned}
+		updates[index] = update{chunk: d.pack(candidate), cloned: cloned}
 		if !existed {
 			dirtyBytes += chunkLength
 		}
@@ -303,7 +360,7 @@ func (d *overlayBlockDevice) updateLocked(off, length int64, data []byte, zero b
 		}
 		d.chunks[index] = update.chunk
 		if update.cloned {
-			d.cowBytes.Add(uint64(len(update.chunk.data)))
+			d.cowBytes.Add(uint64(d.chunkLength(index)))
 		}
 	}
 	d.dirtyBytes = dirtyBytes
@@ -492,10 +549,7 @@ func (d *overlayBlockDevice) snapshotLocked() (starfile.File, error) {
 			return nil, err
 		}
 	}
-	chunks := make(map[int64][]byte, len(d.chunks))
-	for index, chunk := range d.chunks {
-		chunks[index] = chunk.data
-	}
+	chunks := maps.Clone(d.chunks)
 	d.generation++
 	snapshot := &overlaySnapshotBlockDevice{base: base, chunkSize: d.chunkSize, chunks: chunks}
 	return &blockDeviceFile{name: "block overlay snapshot", device: snapshot}, nil
@@ -569,7 +623,7 @@ func (d *overlayBlockDevice) Stats() starlark.StringDict {
 type overlaySnapshotBlockDevice struct {
 	base      BlockDevice
 	chunkSize int64
-	chunks    map[int64][]byte
+	chunks    map[int64]*overlayChunk
 }
 
 func (d *overlaySnapshotBlockDevice) Geometry() BlockGeometry { return d.base.Geometry() }
@@ -594,7 +648,9 @@ func (d *overlaySnapshotBlockDevice) ReadAt(p []byte, off int64) (int, error) {
 			count = available
 		}
 		if chunk, ok := d.chunks[index]; ok {
-			copy(p[done:done+int(count)], chunk[within:within+count])
+			if err := chunk.read(p[done:done+int(count)], within, length); err != nil {
+				return done, err
+			}
 		} else if _, err := readFullAt(d.base, p[done:done+int(count)], absolute); err != nil {
 			return done, err
 		}

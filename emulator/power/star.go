@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/tinyrange/trex/block"
 	blockstar "github.com/tinyrange/trex/block/star"
+	"github.com/tinyrange/trex/boot/prep"
 	"github.com/tinyrange/trex/scsi"
 	"io"
 	"math/big"
@@ -55,7 +56,7 @@ func (v *machineValue) Freeze()               {}
 func (v *machineValue) Truth() starlark.Bool  { return starlark.True }
 func (v *machineValue) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: power machine") }
 
-var machineMethods = []string{"citrine_load_firmware_directory", "citrine_interrupt", "citrine_completions", "citrine_attach_storage", "citrine_change_optical_media", "citrine_open_optical_tray", "configure_citrine", "crq_attach_disk", "crq_attach_optical", "crq_change_optical_media", "crq_request", "crq_register", "crq_post", "crq_unregister", "create_tce_table", "tce_read", "tce_write", "tce_write_many", "dma_read", "dma_write", "break_at", "checkpoint", "clear_breaks", "cpu", "disassemble", "events", "history", "hpte_find", "hpte_probe", "hpte_read", "hpte_write", "identity_segments", "instructions", "interrupts",
+var machineMethods = []string{"attach_prep_40p", "prep_scsi_state", "prep_serial_write", "prep_serial_read", "citrine_load_firmware_directory", "citrine_interrupt", "citrine_completions", "citrine_attach_storage", "citrine_change_optical_media", "citrine_open_optical_tray", "configure_citrine", "crq_attach_disk", "crq_attach_optical", "crq_change_optical_media", "crq_request", "crq_register", "crq_post", "crq_unregister", "create_tce_table", "tce_read", "tce_write", "tce_write_many", "dma_read", "dma_write", "break_at", "checkpoint", "clear_breaks", "cpu", "disassemble", "events", "history", "hpte_find", "hpte_probe", "hpte_read", "hpte_write", "identity_segments", "instructions", "interrupts",
 	"map_page", "map_window", "set_hashed_page_table", "set_idle_skip", "idle_skips", "set_mips", "mips", "on_hcall", "on_illegal", "pages", "pointer_tags", "read", "read_effective", "restore", "run", "step", "state_digest", "stop_on_interrupts", "time_base", "hcall_native", "hcall_counts", "jit_stats", "set_jit", "unmap_page",
 	"watch", "write", "write_effective", "register_hash_process_table", "hash_process_table", "rpa_block_list"}
 
@@ -132,6 +133,108 @@ func (v *machineValue) Attr(name string) (starlark.Value, error) {
 	}
 	m := v.m
 	switch name {
+	case "prep_scsi_state":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+				return nil, err
+			}
+			if m.prep == nil {
+				return nil, fmt.Errorf("no PReP board attached")
+			}
+			s := &m.prep.scsi
+			return starfile.NewRecord(starlark.StringDict{
+				"target": starlark.MakeInt(int(s.target)), "lun": starlark.MakeInt(int(s.lun)),
+				"cdb": starlark.Bytes(s.cdb), "registers": starlark.Bytes(s.reg[:]),
+				"waiting": starlark.Bool(s.waiting),
+			}), nil
+		}), nil
+	case "prep_serial_write":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var data starlark.Bytes
+			if err := starlark.UnpackArgs(name, args, kwargs, "data", &data); err != nil {
+				return nil, err
+			}
+			if m.prep == nil {
+				return nil, fmt.Errorf("no PReP board attached")
+			}
+			u := &m.prep.serial
+			count := min(len(data), u.Capacity()-u.RXCount)
+			now := prepTime(m.TB())
+			for i := 0; i < count; i++ {
+				u.Receive(data[i], now)
+			}
+			if err := u.Poll(now); err != nil {
+				return nil, err
+			}
+			m.prep.updateIRQ(m)
+			return starlark.MakeInt(count), nil
+		}), nil
+	case "prep_serial_read":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+				return nil, err
+			}
+			if m.prep == nil {
+				return nil, fmt.Errorf("no PReP board attached")
+			}
+			data := starlark.Bytes(m.prep.serial.TX)
+			m.prep.serial.TX = nil
+			if err := m.prep.serial.SyncIRQ(); err != nil {
+				return nil, err
+			}
+			m.prep.updateIRQ(m)
+			return data, nil
+		}), nil
+	case "attach_prep_40p":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var address, load, size uint32
+			var diskValue, cdValue starlark.Value
+			bootDevice := "cdrom"
+			if err := starlark.UnpackArgs(name, args, kwargs, "residual_address", &address, "load_address", &load, "load_size", &size, "boot_device?", &bootDevice, "disk?", &diskValue, "cdrom?", &cdValue); err != nil {
+				return nil, err
+			}
+			if uint64(len(m.Mem)) > 0xffffffff {
+				return nil, fmt.Errorf("PReP requires 32-bit RAM extents")
+			}
+			handoff, err := prep.NewHandoff(uint32(len(m.Mem)), m.cfg.PVR, load, size, address, bootDevice)
+			if err != nil {
+				return nil, err
+			}
+			var controller prepSCSI
+			if diskValue != nil && diskValue != starlark.None {
+				dev, err := blockstar.AsDevice(diskValue)
+				if err != nil {
+					return nil, err
+				}
+				disk, err := scsi.NewDisk(dev, scsi.DiskIdentity{Vendor: "IBM", Product: "SCSI DISK", Revision: "0001"})
+				if err != nil {
+					return nil, err
+				}
+				controller.disk = &disk
+			}
+			if cdValue != nil && cdValue != starlark.None {
+				dev, err := blockstar.AsDevice(cdValue)
+				if err != nil {
+					return nil, err
+				}
+				optical, err := scsi.NewCDROM(dev)
+				if err != nil {
+					return nil, err
+				}
+				controller.cd = &optical
+			}
+			if err := m.WriteReal(uint64(address), handoff.Residual); err != nil {
+				return nil, err
+			}
+			m.prep = &prepBoard{data: handoff.NVRAM, epoch: time.Date(1996, 10, 18, 0, 0, 0, 0, time.UTC).Unix()}
+			m.prep.pic = [2]prepPIC{{lowest: 7, mask: 0xfb}, {lowest: 7, mask: 0xff, base: 8, levelMask: 0x20}}
+			m.prep.scsi = controller
+			m.prep.pciSCSI = newPRePPCI(true)
+			m.prep.pciISA = newPRePPCI(false)
+			m.prep.serial.Attached = true
+			m.prep.serial.Modem = 0xb0
+			return starlark.None, nil
+		}), nil
 	case "register_hash_process_table":
 		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var procTable, pageSize, tableSize uint64

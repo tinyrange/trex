@@ -73,7 +73,7 @@ func TestOpticalModeSelectRecovery(t *testing.T) {
 	page[8], page[9], page[10] = 1, 10, 0x80
 	selectPage := func(cdb, data []byte) Result {
 		t.Helper()
-		r, e := d.ExecuteWithData(0, cdb, data)
+		r, e := d.ExecuteDataFrom(0, cdb, data)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -106,5 +106,33 @@ func TestOpticalModeSelectRecovery(t *testing.T) {
 	six[1] |= 1
 	if r := selectPage(six, page[4:]); r.Status != 2 || r.Sense[12] != 0x39 {
 		t.Fatal("saving unsupported parameters", r)
+	}
+}
+
+func TestCDROMSelectableBlockLength(t *testing.T) {
+	image := make(disc, 4096)
+	image[512] = 0xb6
+	d, err := NewCDROM(image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode, err := d.Execute([]byte{0x1a, 0, 0x3f, 0, 255, 0})
+	if err != nil || mode.Data[3] != 8 || binary.BigEndian.Uint32(mode.Data[8:12]) != 2048 {
+		t.Fatal("initial descriptor", mode, err)
+	}
+	params := append([]byte(nil), mode.Data[:12]...)
+	params[0], params[2] = 0, 0
+	binary.BigEndian.PutUint32(params[8:], 512)
+	r, err := d.ExecuteDataFrom(0, []byte{0x15, 0x10, 0, 0, 12, 0}, params)
+	if err != nil || r.Status != 0 {
+		t.Fatal("mode select", r, err)
+	}
+	capacity, _ := d.Execute([]byte{0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+	if binary.BigEndian.Uint32(capacity.Data) != 7 || binary.BigEndian.Uint32(capacity.Data[4:]) != 512 {
+		t.Fatal("capacity", capacity)
+	}
+	read, err := d.Execute([]byte{0x08, 0, 0, 1, 1, 0})
+	if err != nil || len(read.Data) != 512 || read.Data[0] != 0xb6 {
+		t.Fatal("logical addressing", err)
 	}
 }

@@ -422,9 +422,9 @@ ARM64 UEFI machine with inbox NVMe storage and USB input policy.
 
 Basic Alpine APK v2 handling. Policy stays in Starlark, formats in Go.
 
-Inputs are caller-pinned: read_package requires an independently trusted full
-APK SHA-256. Embedded signatures are retained for inspection, not interpreted
-as authentication. This is image construction, not an apk-tools replacement:
+Callers can verify full-file SHA-256 digests or supply trusted repository
+media. Embedded signatures are retained for inspection. Repository-backed APKs
+are checked against their index and data hash. The image recipe owns policy:
 install scripts/triggers are returned and never silently executed or discarded.
 
 ### `install_plan`
@@ -447,11 +447,11 @@ Parse APKINDEX text, retaining dependency/provides/checksum fields.
 
 ### `read_index`
 
-Read a trusted pinned APKINDEX.tar.gz; package signatures are not trust.
+Read APKINDEX.tar.gz, verifying its digest unless the caller supplies None.
 
 ### `read_package`
 
-Validate pinned APK v2 and return metadata, entries and install effects.
+Read APK v2, checking a trusted SHA-256 or the expected index record.
 
 ### `select`
 
@@ -4482,9 +4482,9 @@ Applies one KD load/unload event to resolver state.
 
 ### `auto`
 
-`auto(source, name='', maximum=<default>, maximum_entries=100000, maximum_depth=32, tree=None, path='') -> auto`
+`auto(source, name='', maximum=<default>, maximum_entries=100000, maximum_depth=32, tree=None, path='', literal_backslash=False) -> auto`
 
-Wraps a byte view, file, bytes value or existing filesystem in a lazy standardized Go node view. Registered format detectors inspect a bounded prefix and confirm the format through native parsers. Native EROFS supports compact/extended inodes, flat/inline data and LZ4 full/compact indexes including 2-byte packs and big physical clusters. EROFS views verify superblock CRC32C and reject unsupported incompatible features; source bytes must remain unchanged while views are used. summary returns current entry metadata without detecting or reading its payload; metadata additionally detects the payload format. Use summary for directory inventories. By default eager decoding is limited to 512 MiB while bounded gzip, bzip2 and XZ streams have no total-length ceiling; an explicit positive maximum bounds both kinds. Container paths resolve recursively while file preserves the original bytes. Detectors receive containing-tree context for companion files across directories. For an isolated file, tree and its tree-relative path attach that context explicitly. Companion lookup reads raw entries within the supplied tree without following links or recursively detecting files; dot segments and host paths are not accepted.
+Wraps a byte view, file, bytes value or existing filesystem in a lazy standardized Go node view. Registered format detectors inspect a bounded prefix and confirm the format through native parsers. Native EROFS supports compact/extended inodes, flat/inline data and LZ4 or MicroLZMA full and compact indexes with big physical clusters and packed fragments. EROFS views verify superblock CRC32C and reject unsupported incompatible features; source bytes must remain unchanged while views are used. summary returns current entry metadata without detecting or reading its payload; metadata additionally detects the payload format. Use summary for directory inventories. By default eager decoding is limited to 512 MiB while bounded gzip, bzip2 and XZ streams have no total-length ceiling; an explicit positive maximum bounds both kinds. Container paths resolve recursively while file preserves the original bytes. Set literal_backslash=True to preserve Unix filenames containing backslashes. Detectors receive containing-tree context for companion files across directories. For an isolated file, tree and its tree-relative path attach that context explicitly. Companion lookup reads raw entries within the supplied tree without following links or recursively detecting files; dot segments and host paths are not accepted.
 
 ### `auto_plan`
 
@@ -4630,6 +4630,24 @@ Opens a symmetric profile-1 AEA1 archive natively. key is 32 raw bytes; None sel
 
 Reads bounded AEA1 header metadata without decrypting or authenticating it. Returns profile, scrypt_strength, borrowed auth_data and values (key to binary bytes). Rejects malformed or duplicate records. Metadata may contain encryption keys; inspect names before printing values. Never contacts a key service.
 
+### `archive.apk_installed`
+
+`archive.apk_installed(packages) -> file`
+
+Encodes Alpine v2 installed records from pairs of APKINDEX fields and Unix payload entries. Records include paths, permission differences, and content checksums. Callers provide verified package entries and handle installation effects.
+
+### `archive.apk_resolve`
+
+`archive.apk_resolve(available, base, selected) -> list[string]`
+
+Resolves exact name=version selections and their dependencies using Alpine v2 package and provider semantics. Available and base records use APKINDEX field dictionaries. Returns the exact package identities to add.
+
+### `archive.apk_script_database`
+
+`archive.apk_script_database(scripts, triggers, packages) -> record`
+
+Registers APK v2 package hooks in the installed scripts.tar and trigger databases. Each package supplies its name, version, APKINDEX checksum, script files and trigger patterns. Returns the updated files for the image.
+
 ### `archive.apple_archive`
 
 `archive.apple_archive(file, maximum_entries=100000) -> entries`
@@ -4664,7 +4682,7 @@ Reads an AWS tape image into logical records and tape marks, checking block fram
 
 `archive.bff(file, maximum_entries=1M, maximum_decoded_bytes=512MiB) -> record`
 
-Reads single-volume AIX by-name backup archives with extended name records (FS_NAME_X=11), checking every header checksum, record and security bounds, declared sizes and end framing. Stored payloads, raw headers and ACL/PCL bytes remain borrowed file views; packed Huffman bodies decode natively using the enclosing logical size and a cumulative decoded-byte limit. Entries preserve original names, paths, modes, inode/link identity, owners, device numbers and timestamps without applying them. The returned trailer retains final unused distribution-block bytes, which may be nonzero. This initial generation handles exact-end or 1KiB-rounded distribution archives; other record generations, continuation volumes and larger physical tails fail explicitly. It does not run scripts, plan installation, interpret XCOFF or validate uncompressed file contents with a nonexistent payload checksum.
+Reads single-volume AIX by-name backup archives with extended name records (FS_NAME_X=11), checking every header checksum, record and security bounds, declared sizes and end framing. Stored payloads, raw headers and ACL/PCL bytes remain borrowed file views; packed Huffman bodies decode natively using the enclosing logical size and a cumulative decoded-byte limit. Entries preserve original names, paths, modes, inode/link identity, owners, device numbers and timestamps without applying them. The returned trailer retains final unused distribution-block bytes, which may be nonzero. This initial generation handles exact-end distribution archives and tails rounded to 1 KiB or 62 sectors; other record generations, continuation volumes and larger physical tails fail explicitly. It does not run scripts, plan installation, interpret XCOFF or validate uncompressed file contents with a nonexistent payload checksum.
 
 ### `archive.bom`
 
@@ -4750,6 +4768,12 @@ Indexes ASCII CPIO directly into flat metadata dictionaries using bounded forwar
 
 Constructs a deterministic Linux-compatible newc archive from Unix entry dictionaries. Preserves modes, ownership, timestamps, symbolic links, hardlinks and device numbers. Synthesizes missing parent directories, rejects duplicate or unsafe paths, and borrows payload readers without extracting them.
 
+### `archive.cpio_trailing`
+
+`archive.cpio_trailing(file, maximum_entries=100000) -> file|None`
+
+Returns a borrowed view of the non-CPIO data after the trailer and padding of an ASCII CPIO archive, or None when no trailing payload exists. Useful for Linux initramfs files that prefix a compressed archive with an uncompressed microcode archive.
+
 ### `archive.crx`
 
 `archive.crx(file) -> record(id, version, files, entries)`
@@ -4761,6 +4785,12 @@ Verifies a CRX3 envelope and returns its developer ID, format version and ZIP en
 `archive.dcs(file, maximum_bytes=512MiB) -> file`
 
 Expands a DCS v1 CBS component-store container to an in-memory read-only file using native LZMS decoding. maximum_bytes (1..512MiB) bounds both stored and expanded sizes; framing, block counts, lengths and trailing data are checked before returning content. This is separate from WIM resource compression and does not verify manifest hashes or catalog trust.
+
+### `archive.debian_control`
+
+`archive.debian_control(file, maximum_bytes=64MiB) -> list[record]`
+
+Parses Debian control paragraphs and returns their case-normalized field dictionaries and original paragraph text. Validates continuation lines and duplicate fields within the byte limit.
 
 ### `archive.gzip`
 
@@ -4924,6 +4954,24 @@ Decodes an Omaha metainstaller LZMA/BCJ2 payload resource into a portable file, 
 
 Decodes a UNIX pack (1f1e) Huffman stream, checking its symbol tree, end marker, padding and declared output size. Enforces maximum_bytes and returns a file; useful for compressed IRIX manual pages nested inside inst images.
 
+### `archive.pacman_compare`
+
+`archive.pacman_compare(left, right) -> int`
+
+Compares Pacman package versions using epoch, version and release ordering.
+
+### `archive.pacman_installed`
+
+`archive.pacman_installed(metadata, paths, backups, explicit=False) -> record`
+
+Builds Pacman local desc and files records from verified repository metadata and an owned path list.
+
+### `archive.pacman_metadata`
+
+`archive.pacman_metadata(file, pkginfo=False) -> dict`
+
+Reads Pacman section records or package PKGINFO records as a dictionary of field names to lists of strings.
+
 ### `archive.pbze`
 
 `archive.pbze(file, maximum_bytes=<unlimited>) -> file`
@@ -4954,6 +5002,12 @@ Decodes sequential RMS variable-length (VAR) and variable-with-fixed-control (VF
 
 Parses a 7-Zip archive into member file views with bounded entry count, metadata and decoder dictionary size. Unsupported compression methods fail explicitly.
 
+### `archive.sevenzip_unpack`
+
+`archive.sevenzip_unpack(members, maximum_bytes, workers=4) -> list[file]`
+
+Reads complete 7-Zip members with 1..8 workers into read-only memory files. Limits the combined uncompressed size to maximum_bytes and returns files in member order. Useful before random access to large disk images from independent archives.
+
 ### `archive.sfp`
 
 `archive.sfp(file, maximum_entries=1M, maximum_metadata=64MiB) -> sfp`
@@ -4971,6 +5025,18 @@ Reads SIMH tape records and metadata in place, validating padded lengths and tra
 `archive.stuffit(file, maximum_entries=1M, maximum_decoded_bytes=256MiB) -> record`
 
 Reads the classic 22-byte/112-byte StuffIt archive generation, including self-extractors with an archive data fork. Validates declared archive size, header CRC-16/ARC, nested directory markers and each decoded fork CRC. Classic top-level counts are checked; STi2/ST46/ST50/ST60/ST65 installer counts are preserved separately as declared_count/top_level_count with root_count_verified=False because their selection semantics are not interpreted. STi2 repeated directory records remain in order. ST46 preserves repeated STcp/STde/STal/DIFF records with creator STin, exposing installer_record, one-based occurrence and raw declared fork sizes; copy/delete/alias metadata bytes are retained even when their logical data size is zero. ST60/ST65 additionally preserve STda/STmv metadata, including metadata naming existing directories without replacing them. No installation operations or patches are applied. ST60 alternative ordinary files are also retained as separate occurrences; other variants reject ordinary duplicate files, and ordinary file/directory conflicts still fail. Supports stored forks, method13 LZSS/Huffman with embedded or predefined tables, and method14 installer blocks with recursive Huffman tables and retained 256KiB history. Method14 validates block framing, decoded sizes and final fork CRCs; unavailable history is never invented. Returns version and entries preserving raw name bytes, reversible percent-escaped paths, file type/creator, Finder flags, Mac-epoch dates, resource/data methods and CRCs, separate data/resource files and original stored views. maximum_decoded_bytes bounds total decoded fork bytes and each stored fork. Also reads the StuffIt5 banner container with method15 (Arsenic) forks, validating the global, record and metadata CRC16 fields, parent/previous/file-next links, directory child counts and in-stream fork CRC32. StuffIt5 fork CRC16 attributes are None because integrity comes from the method15 stream. Other StuffIt5 fork methods, other compression methods, encryption and StuffItX remain explicit gaps; executable self-extractor code never runs. Nested containers and resource payloads require their own decoders.
+
+### `archive.sun_bar`
+
+`archive.sun_bar(volumes, maximum_decoded_bytes=268435456) -> list`
+
+Reads an ordered Sun BAR volume set and returns Unix entry metadata with bounded, decoded member readers. Checks header checksums and split-volume continuations.
+
+### `archive.svr4_pkgmap`
+
+`archive.svr4_pkgmap(file) -> list`
+
+Reads SVR4 package-map entries in media order, including install classes, link targets, device numbers and file attributes.
 
 ### `archive.szdd`
 
@@ -5030,7 +5096,7 @@ Indexes XAR v1 without extraction. Returns entries, files, original decoded toc,
 
 `archive.xz(file, max_dictionary=64MiB) -> file`
 
-Decodes an XZ stream into a file, rejecting decoder dictionaries above max_dictionary. This unwraps compression; it does not interpret an archive contained in the decoded bytes.
+Decodes a bounded-dictionary XZ stream into a file. Uses the stream indexes for block-level reads and supports the ARM64 branch filter on bounded blocks.
 
 ### `archive.zip`
 
@@ -5043,6 +5109,72 @@ Parses a ZIP archive (Stored, Deflate, Shrink and Implode) and exposes member fi
 `archive.zstd(file) -> file`
 
 Opens a Zstandard stream as a portable file with a 64 MiB decoder window limit. Frame headers provide decoded sizes when available; streams without content sizes require a counting pass. Reads and seeks replay decompression without extracting host files.
+
+### `binary.aix_boot`
+
+`binary.aix_boot(source) -> file or binary.aix_boot(source, filesystem, start_lba[, savebase]) -> record`
+
+Opens an AIX PReP boot extent and returns its encoded RAM disk. Supplying a replacement filesystem and starting LBA builds a disk boot image and IPL record, optionally including savebase data.
+
+### `binary.aix_jfs_image`
+
+`binary.aix_jfs_image(size, label, log_device, timestamp, entries) -> file`
+
+Builds a JFS v3p volume from mount-relative file entries, ownership, modes, device numbers and hard links. Size is in bytes.
+
+### `binary.aix_jfs_log`
+
+`binary.aix_jfs_log(size) -> file`
+
+Creates a clean AIX JFS journal of the requested byte size.
+
+### `binary.aix_jfs_tree`
+
+`binary.aix_jfs_tree(file, ram_disk=False) -> dict`
+
+Reads an AIX JFS volume into path-keyed records with contents, mode, ownership, device number and hard-link target. Enable ram_disk to decode boot RAM pages first.
+
+### `binary.aix_lpp_ids`
+
+`binary.aix_lpp_ids(class, count) -> tuple`
+
+Reserves consecutive fileset IDs in an AIX software VPD lpp class and returns the updated class and first reserved ID.
+
+### `binary.aix_lvcb`
+
+`binary.aix_lvcb(group_id, minor, partitions, name, kind, label, timestamp) -> file`
+
+Encodes the first-sector control block for an AIX logical volume using its group ID, minor number, partition count, name, type, label and timestamp.
+
+### `binary.aix_odm_append`
+
+`binary.aix_odm_append(class, collection, objects) -> tuple`
+
+Appends objects described by field dictionaries to an AIX ODM class using its stored schema. Returns the updated class and variable-length string collection.
+
+### `binary.aix_savebase`
+
+`binary.aix_savebase(devices, attributes, dependencies, vpd, drivers) -> file`
+
+Encodes the customized AIX device, attribute, dependency, VPD and driver records for the disk boot volume.
+
+### `binary.aix_stanzas`
+
+`binary.aix_stanzas(file) -> dict`
+
+Parses an AIX stanza file into a dictionary from stanza name to ordered lists of attribute dictionaries.
+
+### `binary.aix_terminfo`
+
+`binary.aix_terminfo(tic, sources) -> dict`
+
+Compiles terminal descriptions using capability tables read from the target AIX tic executable. Returns binary entries keyed by tuples of terminal names.
+
+### `binary.aix_volume_metadata`
+
+`binary.aix_volume_metadata(disk_sectors, partition_shift, group_id, physical_id, seconds, nanoseconds, volumes) -> file`
+
+Builds single-physical-volume AIX LVM metadata from disk geometry, volume identifiers and logical-to-physical partition assignments. The returned bytes begin at sector one.
 
 ### `binary.amd64_translate`
 
@@ -5122,6 +5254,12 @@ Creates a bounded mutable byte builder. Append encoded values, reserve or patch 
 
 Returns the embedded kernel payload of a Linux/x86-64 bzImage as a bounded file view. The caller can pass the view to the decompressor matching its magic. Uses Linux boot protocol 2.12 or later.
 
+### `binary.bzimage_release`
+
+`binary.bzimage_release(file) -> string`
+
+Returns the kernel release from an x86-64 bzImage setup header, used to match the boot image with its installed modules.
+
 ### `binary.concat`
 
 `binary.concat(parts) -> file`
@@ -5150,7 +5288,7 @@ Reads named structure tags from DWARF or Linux BTF v1 in a portable ELF64 file. 
 
 `binary.elf_symbols(file, maximum_symbols=1000000, maximum_string_bytes=16MiB, maximum_relocations=0)`
 
-Reads bounded ELF64 static and dynamic symbols and program headers from a portable file in either byte order. Returns type, machine, entry, little_endian, symbols (name, address, size, section, binding, type, visibility, dynamic), load segments and an optional tls segment. Segment records contain address, physical_address, offset, file_size, memory_size, flags and alignment. A positive maximum_relocations decodes allocated x86-64 dynamic RELA and RELR entries into records with address, type, symbol, signed addend and implicit_addend. For RELR, read the addend at the relocation address. Zero leaves relocations empty. The caller supplies the load bias and resolves and applies relocations.
+Reads bounded ELF32 and ELF64 static and dynamic symbols and program headers from a portable file in either byte order. Returns type, machine, entry, little_endian, symbols (name, address, size, section, binding, type, visibility, dynamic), load segments and an optional tls segment. Segment records contain address, physical_address, offset, file_size, memory_size, flags and alignment. A positive maximum_relocations decodes allocated x86-64 dynamic RELA and RELR entries into records with address, type, symbol, signed addend and implicit_addend. For RELR, read the addend at the relocation address. Zero leaves relocations empty. The caller supplies the load bias and resolves and applies relocations.
 
 ### `binary.encode`
 
@@ -5548,6 +5686,12 @@ Histograms POWER instruction words over (offset, size) ranges without execution:
 
 Inspects a four-byte-aligned POWER instruction range without execution. Accepts source, offset=0, size=256, address=0, byte_order=big and maximum=4096. Reads at most 64KiB, returns offset/address/length/word/opcode/GNU text/typed operands, resolved 64-bit branch target and explicit decode errors. Absolute branch labels are sign-extended for target; upstream GNU display uses 32-bit label spelling. Prefixed instructions consume eight bytes; unknown words consume four and are not proof of executable code. Maximum is at most 16384; source bounds, alignment, address overflow and instruction budget fail explicitly.
 
+### `binary.prep_boot_image`
+
+`binary.prep_boot_image(file) -> record`
+
+Opens a PReP firmware boot partition and returns its load image, relative entry offset and starting LBA.
+
 ### `binary.read_f32be`
 
 `binary.read_f32be(source, offset=0) -> float`
@@ -5826,9 +5970,9 @@ Observes read/write/zero completed bytes and exact unique byte unions without ad
 
 ### `block.overlay`
 
-`block.overlay(base, max_dirty_bytes=128MiB, chunk_size=64KiB, trace_operations=0, coverage_ranges=0)`
+`block.overlay(base, max_dirty_bytes=128MiB, chunk_size=64KiB, trace_operations=0, coverage_ranges=0, compress=False)`
 
-Creates a bounded writable copy-on-write layer over a base block device. Writes affect the overlay, leaving the base unchanged; max_dirty_bytes bounds retained changes. Optional coverage_ranges (0 disables, maximum 1048576) bounds exact unions of successful read and write/zero byte ranges separately. stats.unique_read_bytes and unique_write_bytes include repeated accesses only once, including writes equal to the base. coverage_complete is false when disabled or either union exceeds its range bound; after overflow affected counts remain frozen lower bounds. No I/O behavior changes on observation overflow.
+Creates a bounded writable copy-on-write layer over a base block device. Writes affect the overlay, leaving the base unchanged; max_dirty_bytes bounds retained changes. With compress=True the overlay retains independently Zstandard-compressed chunks in memory. The dirty limit counts logical changed bytes. Optional coverage_ranges (0 disables, maximum 1048576) bounds exact unions of successful read and write/zero byte ranges separately. stats.unique_read_bytes and unique_write_bytes include repeated accesses only once, including writes equal to the base. coverage_complete is false when disabled or either union exceeds its range bound; after overflow affected counts remain frozen lower bounds. No I/O behavior changes on observation overflow.
 
 ### `block.temporary_overlay`
 
@@ -5844,15 +5988,21 @@ Returns a read-only file view of a live block device. Later device changes remai
 
 ### `cc.backend`
 
-`cc.backend(acpi=False, pci_ide=False, pci_display=False, hpet=False, uefi=False, usb=False, sb16=False, ide_model='synthetic', ide_dma=True, overlay_limit=268435456, run_timeout=30.0, private_apple_isa=False) -> vmm_backend`
+`cc.backend(acpi=False, pci_ide=False, pci_display=False, virtio_gpu=False, hpet=False, uefi=False, usb=False, sb16=False, ide_model='synthetic', ide_dma=True, overlay_limit=268435456, run_timeout=30.0, private_apple_isa=False, nested_vmx=False, cpu_model='default', pci_isa_bridge=False) -> vmm_backend`
 
-Creates an in-process CrumbleCracker backend for Linux/amd64 KVM or native macOS ARM64 HVF. ARM64 uses explicit CPU/load state and an optional caller-composed vmm.arm64_platform. The native loop dispatches MMIO, optional polling/lifecycle hooks and platform HVC before PSCI; it has no board map or OEM service policy. Native protocol devices receive placement, backing and wiring from the platform factory. run_timeout bounds ARM64 execution in seconds (default 30). private_apple_isa=True selects HVF private ISA level 3 before VM creation and requires com.apple.private.hypervisor on a configured host; this host option is independent of board selection and nested EL2. ARM64 is headless and supports one CPU, named byte channels and snapshot-backed block resources. RAM must align to host pages; memory protection applies to both guest CPU access and emulated DMA. PC devices and Intel symbol/disassembly helpers below apply to x86 guests. The i386 and x86_64 platforms provide Go BIOS services, one ATA disk, VGA capture and PS/2 input. ACPI is automatic for x86_64 and optional for i386. uefi=True selects native Go UEFI for x86_64 GPT disks, enables PCI IDE, and provides a 1280x720 GOP framebuffer. Native UEFI PCs accept cpus=1..4 as one package without SMT; other PC profiles remain single-CPU. All-core pause/stop/capture barriers precede inspection and teardown. cc.v1.cpus() returns per-core register summaries; state/read_virtual use CPU0, and breakpoint/step require one CPU. RAM supports 16 MiB through 8 GiB for x86_64 BIOS/direct Darwin, 3 GiB for i386, or 16 GiB with uefi=True. usb=True on x86_64 enables a UHCI keyboard and absolute pointer with wheel; PS/2 keyboard fallback remains until USB enumeration. RAM beyond 3 GiB is mapped above 4 GiB, leaving the PCI MMIO window unmapped as RAM. hpet=True adds a 100 MHz HPET with three comparators and enables ACPI. pci_display=True exposes the 1234:cc02 TRF1 PCI framebuffer at bus 0 device 2, with an 8 MiB BAR at 0xe0000000; it requires a compatible guest display driver. pci_ide enables ACPI and a generic PCI IDE controller with PIO and bus-master DMA; ide_dma=False selects a PIO-only disk. ide_model='synthetic' preserves the generic compatibility controller; 'ich7-pata' requires PCI IDE and selects the 8086:27df profile with one primary disk, compatibility IRQ14 and native INTA routed to GSI16. The secondary channel has no disk. Timing registers are recorded; electrical cable timing is not simulated. The cc.v1 extension provides bounded read_virtual, original kernel symbol lookup and read-only disassemble observations for direct Darwin boot. overlay_limit bounds dirty snapshot memory in bytes (default 256 MiB). vmm.start creates the guest from portable memory and disk intent.
+Creates an in-process CrumbleCracker backend for Linux/amd64 KVM or native macOS ARM64 HVF. The i486 CPU model selects a uniprocessor i386 BIOS machine. pci_isa_bridge exposes a PCI-to-ISA bridge for fixed legacy devices. For direct Linux x86-64 boot, nested_vmx=True exposes Intel VMX when the accelerator supports it. ARM64 uses explicit CPU/load state and an optional caller-composed vmm.arm64_platform. The native loop dispatches MMIO, optional polling/lifecycle hooks and platform HVC before PSCI; it has no board map or OEM service policy. Native protocol devices receive placement, backing and wiring from the platform factory. run_timeout bounds ARM64 execution in seconds (default 30). private_apple_isa=True selects HVF private ISA level 3 before VM creation and requires com.apple.private.hypervisor on a configured host; this host option is independent of board selection and nested EL2. ARM64 is headless and supports one CPU, named byte channels and snapshot-backed block resources. RAM must align to host pages; memory protection applies to both guest CPU access and emulated DMA. PC devices and Intel symbol/disassembly helpers below apply to x86 guests. The i386 and x86_64 platforms provide Go BIOS services, one ATA disk, VGA capture and PS/2 input. ACPI is automatic for x86_64 and optional for i386. uefi=True selects native Go UEFI for x86_64 GPT disks, enables PCI IDE, and provides a 1280x720 GOP framebuffer. Native UEFI PCs accept cpus=1..4 as one package without SMT; other PC profiles remain single-CPU. All-core pause/stop/capture barriers precede inspection and teardown. cc.v1.cpus() returns per-core register summaries; state/read_virtual use CPU0, and breakpoint/step require one CPU. RAM supports 16 MiB through 8 GiB for x86_64 BIOS/direct Darwin, 3 GiB for i386, or 16 GiB with uefi=True. usb=True on x86_64 enables a UHCI keyboard and absolute pointer with wheel; PS/2 keyboard fallback remains until USB enumeration. RAM beyond 3 GiB is mapped above 4 GiB, leaving the PCI MMIO window unmapped as RAM. hpet=True adds a 100 MHz HPET with three comparators and enables ACPI. pci_display=True exposes the 1234:cc02 TRF1 PCI framebuffer at bus 0 device 2, with an 8 MiB BAR at 0xe0000000; it requires a compatible guest display driver. virtio_gpu=True adds a native 2D virtio-MMIO display on x86_64 UEFI, with guest scanout available to capture. pci_ide enables ACPI and a generic PCI IDE controller with PIO and bus-master DMA; ide_dma=False selects a PIO-only disk. ide_model='synthetic' preserves the generic compatibility controller; 'ich7-pata' requires PCI IDE and selects the 8086:27df profile with one primary disk, compatibility IRQ14 and native INTA routed to GSI16. The secondary channel has no disk. Timing registers are recorded; electrical cable timing is not simulated. The cc.v1 extension provides bounded read_virtual, original kernel symbol lookup and read-only disassemble observations for direct Darwin boot. overlay_limit bounds dirty snapshot memory in bytes (default 256 MiB). vmm.start creates the guest from portable memory and disk intent.
 
 ### `cc.boot_bsd`
 
 `cc.boot_bsd(os, kernel, marker, root=None, memory_mb=1024, timeout=60, console=None, overlay_limit=64MiB) -> result`
 
 Directly boots an original amd64 OpenBSD, FreeBSD or NetBSD kernel in Linux/amd64 KVM with optional borrowed NVMe root backing. Stops at an explicit serial marker, timeout or failure and closes the VM. Returns success, serial, error and a read-only post-boot root snapshot (None without a root). The snapshot is available on failure too; FreeBSD timeout errors include bounded architectural observations. Output is capped at 1 MiB, kernel at 256 MiB, memory at 64..8192 MiB and timeout at 600 seconds. Console is at most 64 ordered (wait, send) string tuples; root writes use a bounded in-memory overlay, never alter the source. This is a bounded serial boot primitive, not a persistent desktop or managed-agent session.
+
+### `cc.boot_sun386i`
+
+`cc.boot_sun386i(disk, until, timeout=120) -> record`
+
+Boots a Sun386i SCSI disk with a CrumbleCracker KVM vCPU and Sun monitor and peripherals. Stops at the requested console text and returns console and read-only physical RAM.
 
 ### `cc.kernel_symbol`
 
@@ -5901,6 +6051,12 @@ Native-only web display station for a channel.tn5250 terminal: serves a browser 
 `channel.serve_tn5250_telnet(terminal, address='127.0.0.1:0', public=False) -> telnet_tn5250`
 
 Native-only TN5250 server that lets 5250 emulator programs share a channel.tn5250 terminal's session on a host TCP address (loopback unless public=True). Each client is negotiated (terminal type, binary, end of record), starts from the terminal's current screen, then receives the host's display records; its AID input and System Request/Attention keys go to the host. The terminal keeps answering the host's queries and save requests, so client replies to them are dropped. Call sync() from the machine loop after feeding host bytes and write the returned bytes to the host connection. No authentication: anyone who can connect can use the session.
+
+### `channel.stdout_pipe`
+
+`channel.stdout_pipe() -> byte_channel`
+
+Opens an independent writer to the native command's piped stdout. Pass it to vm.record(output=...) to feed an external rawvideo encoder. Diagnostics use stderr.
 
 ### `channel.tcp_ipv4`
 
@@ -6052,6 +6208,24 @@ Builds an ESE database in memory from declarative tables. Supports Windows 2000 
 
 Reads a Windows Installer database and its embedded streams. plan resolves static payloads and table effects for supplied target properties, retaining custom actions and runtime dependencies without execution.
 
+### `database.nix_store`
+
+`database.nix_store(registration) -> file`
+
+Builds the Nix schema-10 SQLite store database from an original Nix closure registration file. Resolves references across the complete manifest and preserves SHA-256 NAR hashes and sizes. Install the registered paths alongside the database.
+
+### `database.nix_store_closure`
+
+`database.nix_store_closure(registration, roots) -> record`
+
+Selects roots and their transitive references from an original Nix registration file. Returns the sorted store paths and matching schema-10 SQLite database for an installed closure.
+
+### `database.shared_mime_info`
+
+`database.shared_mime_info(xml) -> dict`
+
+Compiles a Shared MIME-info XML file into the lookup files used for content type detection and filename associations. Returns a dictionary of filenames and in-memory files.
+
 ### `database.sqlite`
 
 `database.sqlite(file, wal=None) -> SQLite database`
@@ -6142,11 +6316,23 @@ Creates an in-process little-endian R3000 Jazz workstation from portable firmwar
 
 Creates an in-process ESA/390 or System/370 (architecture='s370') machine with storage, CPUs, a channel subsystem, CKD DASD, 3270 and 3215 consoles, unit-record devices, AWS/SIMH tapes and the hardware system console. Attach devices, then ipl() or storage_load() and run(); time is virtual. See docs/s390.md.
 
+### `emulator.sun386i`
+
+`emulator.sun386i(disk) -> record`
+
+Starts the native Sun386i workstation at the primary bootstrap on the attached SCSI disk. run accepts an instruction budget and optional breakpoint or page fault stop. read_physical reads the RAM or firmware backing a physical address.
+
 ### `emulator.uefi`
 
 `emulator.uefi(image, memory=256MiB, memory_base=0x40000000, image_base=0, stack_size=1MiB, time_unix=0, image_path='\\EFI\\Boot\\BootAA64.efi', registers={}, observe=None, device_path=b'', event_kinds=None)`
 
 Loads an ARM64 EFI image into a configurable in-process interpreter. Runs stop at budgets, watches, explicit breakpoints, unsupported operations or validated ExitBootServices. CPU, RAM, firmware and disk overlays support checkpoints; digest-checked rewrites accelerate recognized routines. See the [UEFI inspection API](../../../emulator/uefi/README.md) for configuration and limitations. Native HVF can execute directly from the EFI entry point or continue suspended firmware state; see the [native UEFI API](../../../docs/uefi-native.md).
+
+### `emulator.vax`
+
+`emulator.vax(disc, memory=16MiB, writable=False, boot_flags=0, switch=None, mac="") -> record`
+
+Boots the VAX-11/780 from its VAX disk bootstrap descriptor. The disk uses an RP06 on MASSBUS. writable directs guest writes to a memory overlay available through the disk view. Supply a switch and a unicast MAC address to attach a DEUNA through a DW780 UNIBUS adapter. boot_flags initializes R5. run(instructions, until_pc=...) returns the stop reason, retired instruction count, PC, registers and disk-read count. console is a byte channel, read(address, size, virtual=False) inspects RAM, and screenshot() captures the console as PNG.
 
 ### `emulator.x86`
 
@@ -6308,7 +6494,7 @@ Reads a clean ext2/3/4 image without mounting. Returns flat entry records with U
 
 `filesystem.ext4_build(entries, size, label='', uuid='', inode_count=0, ext2=False) -> file`
 
-Builds a sparse ext4 image from Unix entry dictionaries using native 4096-byte blocks, extents and linear directories. Size is explicit and block-aligned; metadata is bounded at 256 MiB. inode_count optionally sets minimum total inode capacity, including reserved inodes, rounded up to block-group geometry; zero sizes from input entries. Larger values reserve free inodes for later guest writes, subject to the metadata and disk-size bounds. Preserves ownership, permissions, links and devices. Images have no journal; file payloads are borrowed immutable readers. UUID is 32 hexadecimal digits; label is at most 16 bytes. ext2=True builds a revision-1 ext2 image instead (block maps, filetype and large_file features only) for kernels without ext4.
+Builds a sparse ext4 image from Unix entry dictionaries using native 4096-byte blocks, extents and linear directories. Size is explicit and block-aligned; metadata is bounded at 256 MiB. inode_count optionally sets minimum total inode capacity, including reserved inodes, rounded up to block-group geometry; zero sizes from input entries. Larger values reserve free inodes for later guest writes, subject to the metadata and disk-size bounds. Preserves ownership, permissions, links, devices and extended attributes. Images have no journal; file payloads are borrowed immutable readers. UUID is 32 hexadecimal digits; label is at most 16 bytes. ext2=True builds a revision-1 ext2 image instead (block maps, filetype and large_file features only) for kernels without ext4.
 
 ### `filesystem.fat`
 
@@ -6338,7 +6524,7 @@ Builds a FAT32 volume from a directory and requested layout options. It produces
 
 `filesystem.ffs_build(entries, size=0, extra=0, layout='raw', timestamp=1700000000) -> file`
 
-Builds a sparse FFS1 root from Unix entry dictionaries, preserving ownership, special permissions, symlinks, hardlinks and BSD device numbers. Payload readers are borrowed. Raw layout is for FreeBSD/NetBSD; openbsd adds an MBR and disklabel. Size is filesystem capacity excluding the OpenBSD prefix; zero estimates capacity. Capacity and total file payload are bounded to 32 GiB. No host extraction, mounting or mkfs.
+Builds a sparse FFS1 root from Unix entry dictionaries, preserving ownership, special permissions, symlinks, hardlinks and BSD device numbers. Payload readers are borrowed. Raw layout is for FreeBSD/NetBSD. Openbsd adds an MBR and disklabel. The sun layout creates historical 4 KiB Sun FFS. The solaris-sparc and solaris-x86 layouts create 8 KiB UFS for a Solaris root slice. Sun layouts require an explicit capacity in 2 MiB increments, up to 128 MiB. Size is filesystem capacity excluding the OpenBSD prefix; zero estimates capacity. Capacity and total file payload are bounded to 32 GiB. No host extraction, mounting or mkfs.
 
 ### `filesystem.gpt`
 
@@ -6436,7 +6622,13 @@ Decodes F 80 object card content (TEXT files, TXTLIB members). Returns symbols (
 
 `filesystem.ods2(file, maximum_entries=1M, maximum_depth=64) -> record`
 
-Reads Files-11 ODS-2 version1 home blocks, index headers and versioned directory trees. Verifies home/header checksums, primary and backup index maps, file identities, allocation bounds, EOF fields, directory records and traversal limits. Returns entries, files, exact-path find(path), raw home bytes and padded volume_name. Entries retain raw names, version, file_number, sequence, header, record_attributes, characteristics, data and size. Names include ;version, with unsafe bytes percent-escaped; the root self-reference is a directory_link and is not followed. Data is a borrowed read-only extent view; RMS records are not translated and allocation slack is excluded. Supports retrieval formats1/2/3. Extension chains, placement-control pointers, alternate-volume resolution and other ODS generations remain explicit gaps. Opening an ODS-2 view does not validate any enclosing CD-image trailer or decode nested backup savesets.
+Reads Files-11 ODS-2 version1 home blocks, index headers and versioned directory trees. Verifies home/header checksums, primary and backup index maps, file identities, allocation bounds, EOF fields, directory records and traversal limits. Returns entries, files, exact-path find(path), raw home bytes and padded volume_name. with_label(label) returns a new disk view with a checksummed primary and alternate volume label. Entries retain raw names, version, file_number, sequence, header, record_attributes, characteristics, data, size and extents as (logical block number, block count) pairs. Names include ;version, with unsafe bytes percent-escaped; the root self-reference is a directory_link and is not followed. Data is a borrowed read-only extent view; RMS records are not translated and allocation slack is excluded. Supports retrieval formats1/2/3. Extension chains, placement-control pointers, alternate-volume resolution and other ODS generations remain explicit gaps. Opening an ODS-2 view does not validate any enclosing CD-image trailer or decode nested backup savesets.
+
+### `filesystem.ods2_restore_image`
+
+`filesystem.ods2_restore_image(saveset, sectors, tracks, cylinders, fixed_files=[]) -> file`
+
+Restores a bootable, single-volume Files-11 level 2 BACKUP image saveset into a fresh cluster-size-one disk. Preserves directory records and file IDs, rebuilds the index, free-space bitmap and boot-file pointer, and provisions working storage for omitted NOBACKUP page and swap files. Each optional fixed_files tuple (parent BACKUP directory name, filename, record size, data) adds a version-one protected RMS file. Record sizes must divide 512. Returns an in-memory disk file.
 
 ### `filesystem.openbsd_label`
 
@@ -6473,6 +6665,24 @@ Validates an SGI volume-header checksum and returns partition and boot-directory
 `filesystem.sgi_build(partitions, root=0, swap=1, bootfile='', header_blocks=64, volume_files={}) -> file`
 
 Builds a checksummed SGI disk from ordered (index, type, file) partition tuples. Partition sizes must be multiples of 512 bytes. The header and whole-volume partitions are inserted at indexes 8 and 10. Optional volume_files maps boot-directory names to files placed inside partition 8. The disk borrows all supplied payloads.
+
+### `filesystem.solaris_vtoc16`
+
+`filesystem.solaris_vtoc16(name, cylinders, heads, sectors, slices) -> bytes`
+
+Encodes the 512-byte little-endian x86 Solaris VTOC with up to sixteen tagged slices relative to its fdisk partition.
+
+### `filesystem.sun_bootblock`
+
+`filesystem.sun_bootblock(prototype, root) -> bytes`
+
+Installs a Sun standalone primary bootstrap from a Sun OMAGIC or Sun386i COFF prototype and the actual sector extents and checksum of /boot in the supplied UFS root.
+
+### `filesystem.sun_label`
+
+`filesystem.sun_label(name, cylinders, heads, sectors, partitions, little_endian=False) -> bytes`
+
+Encodes a 512-byte Sun disk label with cylinder-relative partition starts, sector counts and XOR checksum. Select little_endian for Sun386i.
 
 ### `filesystem.udf`
 
@@ -7977,9 +8187,9 @@ Links an in-memory ELF32/i386 cdecl object into a PE32 DLL, executable, or nativ
 
 ### `windows.pe_sign`
 
-`windows.pe_sign(file, identity, replace=False, page_hashes=False) -> bytes`
+`windows.pe_sign(file, identity, replace=False, page_hashes=False, digest='sha256') -> bytes`
 
-Signs a PE32 or PE32+ file with RSA/SHA-256 Authenticode entirely in memory and returns new bytes with an aligned WIN_CERTIFICATE and updated checksum. Preserves sections and overlay data. Existing certificate tables require replace=True. Optional page_hashes=True embeds SHA-256 page hashes. No timestamp, nested signatures, or trust-store changes are generated. See docs/pe-signing.md.
+Signs a PE32 or PE32+ file with RSA/SHA-256 Authenticode entirely in memory and returns new bytes with an aligned WIN_CERTIFICATE and updated checksum. Preserves sections and overlay data. Existing certificate tables require replace=True. Optional page_hashes=True embeds page hashes. The digest defaults to SHA-256. Legacy Windows images can request SHA-1 with digest='sha1'. No timestamp, nested signatures, or trust-store changes are generated. See docs/pe-signing.md.
 
 ### `windows.pe_signature`
 
@@ -8202,7 +8412,7 @@ Retrieves a bounded symbol file from a symbol-server layout using its name and i
 
 ### `windows.test_signing_identity`
 
-`windows.test_signing_identity(subject, not_before, not_after) -> signing identity`
+`windows.test_signing_identity(subject, not_before, not_after, digest='sha256') -> signing identity`
 
 Generates an ephemeral RSA-2048 key and self-signed code-signing certificate. not_before and not_after are explicit Unix seconds supplied by the caller. Returns an opaque identity with a public certificate attribute; does not install trust or change driver-signing policy.
 
@@ -8579,11 +8789,17 @@ A Personal IRIS machine with bounded execution, CPU and exception state, and phy
 
 Methods and attributes: `attach_disk(target, device)`, `break_at(address)`, `clear_breaks()`, `close()`, `graphics()`, `key_code(code, down=True)`, `load_executable(file, args=[], env=[])`, `mouse(dx, dy, buttons=0)`, `read(address, size)`, `read_effective(address, size)`, `registers()`, `run(budget, stop_on_exception=False)`, `screenshot()`, `serial()`.
 
+### `ip24_checkpoint` value
+
+An immutable in-memory Indy checkpoint. Each restore creates a machine with independent RAM, devices, serial queues, and writable disk overlays. Keep its read-only media available for the checkpoint and its restored machines.
+
+Methods and attributes: `restore() -> ip24_machine`.
+
 ### `ip24_machine` value
 
 An SGI Indy with bounded execution, CPU and last-fault state, RAM inspection, a duplex serial console, and 512-byte-sector SCSI block devices. The optional Newport model supplies PS/2 events, display state, raw RGB/auxiliary pixels, and PNG screenshots. Register a Newport machine in vmm.workspace to advance it continuously and expose its display and input to the browser console. load_executable accepts static big-endian MIPS I–III ELF32 and provides ARCS32 arguments and environment.
 
-Methods and attributes: `attach_disk(target, device)`, `break_at(address)`, `clear_breaks()`, `close()`, `graphics()`, `key(key, down=True)`, `load_executable(file, args=[], env=[])`, `mouse(dx, dy, buttons=0)`, `read(address, size)`, `read_effective(address, size)`, `read_pixel(x, y)`, `registers()`, `run(budget, stop_on_exception=False, exception_codes=[])`, `screenshot()`, `serial()`.
+Methods and attributes: `attach_disk(target, device)`, `break_at(address)`, `checkpoint()`, `clear_breaks()`, `close()`, `graphics()`, `key(key, down=True)`, `load_executable(file, args=[], env=[])`, `mouse(dx, dy, buttons=0)`, `read(address, size)`, `read_effective(address, size)`, `read_pixel(x, y)`, `registers()`, `run(budget, stop_on_exception=False, exception_codes=[])`, `screenshot()`, `serial()`.
 
 ### `nbd_server` value
 
@@ -8707,9 +8923,9 @@ Methods and attributes: `directory`, `mode`, `mtime`, `size`.
 
 ### `video_recording` value
 
-Continuous wall-clock video capture, independent of script input. stop() finalizes and returns the MP4 file; repeated stop returns the same video. close() aborts/discards. stats contains frames, duplicated (missed sampling slots filled with the previous frame), elapsed seconds and done. Stop before stopping/closing the VM; VM teardown aborts owned recorders. QEMU requires FFmpeg with libx264; no audio or host display server. Captures into a fixed letterboxed canvas at a fixed rate. Upscaling uses integer factors; sources larger than the canvas downscale with nearest-neighbor. Default is 1440x900/30fps, libx264 CRF10/YUV420. lossless=True uses libx264rgb CRF0/RGB without color subsampling; the encoded canvas is pixel-exact, but browser playback is not guaranteed. Guest resolution changes are supported. duration auto-finalizes; output/capture/encoder failures are reported by stop, not silently accepted as success. Bounds: even dimensions 2..4096, at most 4096x2160 pixels, 1..60 fps, maximum 1KiB..512MiB, duration (0,3600] seconds. For boot capture: start_paused=True, recorder=vm.record(), vm.resume(), then video=recorder.stop().
+Continuous wall-clock video capture, independent of script input. CC writes RGB24 frames to the supplied output channel and stop() returns None. For QEMU, stop() finalizes and returns the MP4 file. close() aborts/discards. stats contains frames, duplicated (missed sampling slots filled with the previous frame), elapsed seconds and done. Stop before stopping/closing the VM; VM teardown aborts owned recorders. QEMU requires FFmpeg with libx264; no audio or host display server. Captures into a fixed letterboxed canvas at a fixed rate. Upscaling uses integer factors; sources larger than the canvas downscale with nearest-neighbor. Default is 1440x900/30fps, libx264 CRF10/YUV420. lossless=True uses libx264rgb CRF0/RGB without color subsampling; the encoded canvas is pixel-exact, but browser playback is not guaranteed. Guest resolution changes are supported. duration auto-finalizes; output/capture/encoder failures are reported by stop, not silently accepted as success. Bounds: even dimensions 2..4096, at most 4096x2160 pixels, 1..60 fps, maximum 1KiB..512MiB, duration (0,3600] seconds. For boot capture: start_paused=True, recorder=vm.record(), vm.resume(), then video=recorder.stop().
 
-Methods and attributes: `close()`, `stats`, `stop() -> file`.
+Methods and attributes: `close()`, `stats`, `stop() -> file or None`.
 
 ### `vm` value
 

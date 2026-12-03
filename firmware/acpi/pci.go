@@ -18,6 +18,23 @@ type PCIRoot struct {
 	Interrupts             []PCIInterrupt
 }
 
+// PCIFunctionAML names an enumerable function below PCI0. Child scopes can
+// then describe fixed devices reached through that function's bridge.
+func PCIFunctionAML(name string, device, function uint8) ([]byte, error) {
+	if err := acpiNameString("PCI function name", name, 4, 4); err != nil {
+		return nil, err
+	}
+	if device > 31 || function > 7 {
+		return nil, fmt.Errorf("invalid PCI address %d.%d", device, function)
+	}
+	parent, err := acpiAbsoluteName(`\_SB.PCI0`)
+	if err != nil {
+		return nil, err
+	}
+	body := append([]byte(name), amlName("_ADR", amlInteger(uint64(device)<<16|uint64(function)))...)
+	return amlPackage([]byte{0x10}, append(parent, amlPackage([]byte{0x5b, 0x82}, body)...)), nil
+}
+
 func PCIConfiguration(base uint64, segment uint16, first, last uint8) ([]byte, error) {
 	if base&0xfffff != 0 || first > last || base+(uint64(last)+1)*0x100000 < base {
 		return nil, fmt.Errorf("invalid ECAM range")

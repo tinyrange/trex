@@ -10,12 +10,12 @@ import (
 // attributes are excluded from the physical address; inspection does not set
 // Accessed/Dirty. The returned PDE/PTE spans let BIOS accesses account for those
 // bits through the existing guestMemory path. PAE PDPTEs have no Accessed bit.
-func (p *pc) physicalPAEPage(address, cr3 uint64) (uint64, []byte, []byte, error) {
+func (p *pc) physicalPAEPage(address, cr3 uint64, span func(uint64, uint64) ([]byte, error)) (uint64, []byte, []byte, error) {
 	if address > 0xffffffff {
 		return 0, nil, nil, fmt.Errorf("PAE linear address exceeds 32 bits: %#x", address)
 	}
 	const frame = uint64(0x000ffffffffff000)
-	root, err := p.memory((cr3&0xffffffe0)+(address>>30)*8, 8)
+	root, err := p.readRAM((cr3&0xffffffe0)+(address>>30)*8, 8)
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -23,7 +23,7 @@ func (p *pc) physicalPAEPage(address, cr3 uint64) (uint64, []byte, []byte, error
 	if pdpte&1 == 0 {
 		return 0, nil, nil, fmt.Errorf("unmapped PAE PDPTE for %#x", address)
 	}
-	dir, err := p.memory((pdpte&frame)+(address>>21&511)*8, 8)
+	dir, err := span((pdpte&frame)+(address>>21&511)*8, 8)
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -35,7 +35,7 @@ func (p *pc) physicalPAEPage(address, cr3 uint64) (uint64, []byte, []byte, error
 		// PAE 2 MiB mappings do not depend on CR4.PSE. Bit 12 is PAT.
 		return pde&frame&^uint64(0x1fffff) | address&0x1fffff, dir, dir, nil
 	}
-	table, err := p.memory((pde&frame)+(address>>12&511)*8, 8)
+	table, err := span((pde&frame)+(address>>12&511)*8, 8)
 	if err != nil {
 		return 0, nil, nil, err
 	}

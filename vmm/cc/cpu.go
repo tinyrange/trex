@@ -21,12 +21,30 @@ func configureCPUArchitecture(cpu hypervisor.X86, longMode bool) error {
 }
 
 func configureCPUTopology(cpu hypervisor.X86, longMode bool, id, count int) error {
+	return configurePCFeatures(cpu, longMode, id, count, false)
+}
+
+func configurePCFeatures(cpu hypervisor.X86, longMode bool, id, count int, nestedVMX bool) error {
 	if count < 1 || count > 4 || id < 0 || id >= count {
 		return fmt.Errorf("invalid PC CPU topology")
 	}
 	entries, err := cpu.SupportedCPUID()
 	if err != nil {
 		return err
+	}
+	if nestedVMX {
+		vendor, vmx := false, false
+		for _, leaf := range entries {
+			switch leaf.Function {
+			case 0:
+				vendor = leaf.Ebx == 0x756e6547 && leaf.Edx == 0x49656e69 && leaf.Ecx == 0x6c65746e
+			case 1:
+				vmx = leaf.Ecx&(1<<5) != 0
+			}
+		}
+		if !longMode || !vendor || !vmx {
+			return fmt.Errorf("accelerator does not offer Intel VMX")
+		}
 	}
 	// With SMP topology, the portable Intel identity has a basic leaf range
 	// including leaf 7. Windows then reads FEATURE_CONTROL even without VMX.
@@ -56,6 +74,9 @@ func configureCPUTopology(cpu hypervisor.X86, longMode bool, id, count int) erro
 	filtered := entries[:0]
 	hasLongMode := false
 	for _, entry := range entries {
+		if longMode && count == 1 && entry.Function == 2 {
+			continue
+		}
 		if entry.Function > 3 && !(count > 1 && entry.Function == 4) && !(longMode && entry.Function >= 0x80000000 && entry.Function <= 0x80000008) {
 			continue
 		}
@@ -92,11 +113,20 @@ func configureCPUTopology(cpu hypervisor.X86, longMode bool, id, count int) erro
 		}
 		if entry.Function == 1 {
 			entry.Eax = 0x663 // Family 6, model 6, stepping 3.
+			if longMode {
+				// Model 6 predates Intel 64. Kernels skip extended CPUID on
+				// that processor, including the virtual address width leaf.
+				entry.Eax = 0x6f3 // Family 6, model 15, stepping 3.
+			}
 			// No XSAVE/AVX without their later enumeration leaves. Topology
 			// describes one package with no SMT. AMD64 guests may use the
 			// SSE4 instruction family and 16-byte atomic operations.
 			if longMode {
-				entry.Ecx &= 1<<0 | 1<<9 | 1<<13 | 1<<19 | 1<<20 | 1<<23 // SSE3, SSSE3, CX16, SSE4.1/4.2, POPCNT.
+				mask := uint32(1<<0 | 1<<9 | 1<<13 | 1<<19 | 1<<20 | 1<<23)
+				if nestedVMX {
+					mask |= 1 << 5
+				}
+				entry.Ecx &= mask // SSE3, SSSE3, CX16, SSE4.1/4.2, POPCNT.
 			} else {
 				entry.Ecx = 0
 			}
@@ -114,6 +144,13 @@ func configureCPUTopology(cpu hypervisor.X86, longMode bool, id, count int) erro
 	if longMode && !hasLongMode {
 		return fmt.Errorf("cc x86_64 requires accelerator long-mode support")
 	}
+	if longMode && count == 1 {
+		// The synthetic Intel identity stops at leaf 3. A host leaf 2 can
+		// refer to deterministic cache leaf 4, which this profile omits.
+		// Describe 32 KiB L1 data/instruction caches and a 256 KiB L2
+		// using legacy Intel descriptors so guests see a consistent CPU.
+		filtered = append(filtered, x86state.CPUIDEntry{Function: 2, Eax: 0x3c302c01})
+	}
 	if count > 1 {
 		filtered = append(filtered,
 			x86state.CPUIDEntry{Function: 0xb, Index: 0, Flags: 1, Eax: 0, Ebx: 1, Ecx: 1 << 8, Edx: uint32(id)},
@@ -129,4 +166,10 @@ func configureCPUTopology(cpu hypervisor.X86, longMode bool, id, count int) erro
 		filtered = append(filtered, hvEntries...)
 	}
 	return cpu.SetCPUID(filtered)
+}
+
+// The later Intel486 DX processors enumerate a single feature leaf with an
+// integrated x87. They have neither large/global pages nor a local APIC.
+func configure486DX(cpu hypervisor.X86) error {
+	return cpu.SetCPUID([]x86state.CPUIDEntry{{Function: 0, Eax: 1, Ebx: 0x756e6547, Edx: 0x49656e69, Ecx: 0x6c65746e}, {Function: 1, Eax: 0x480, Edx: 1}})
 }

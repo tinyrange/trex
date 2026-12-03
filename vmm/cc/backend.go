@@ -25,8 +25,13 @@ type Backend struct {
 	// RunTimeout bounds a caller-constructed ARM64 firmware run. Zero uses 30 seconds.
 	RunTimeout               time.Duration
 	ACPI, PCIIDE, HPET, UEFI bool
+	PCIISABridge             bool
 	// PCIDisplay exposes the TRF1 aperture as the 1234:cc02 PCI display device.
 	PCIDisplay bool
+	// NestedVMX exposes accelerator-supported Intel VMX to a directly booted Linux guest.
+	NestedVMX bool
+	I486      bool
+	VirtioGPU bool
 	// USB enables the UHCI keyboard and absolute pointer.
 	USB bool
 	// SB16 opts into ISA DSP 4.05 PCM with DMA1/5 and bounded capture.
@@ -54,7 +59,7 @@ func Capabilities() []string {
 	return pcCapabilities()
 }
 func pcCapabilities() []string {
-	return []string{"boot.darwin", "boot.linux", "boot.amd64", "disk", "disk.bus.ide", "disk.bus.nvme", "disk.snapshot", "disk.geometry.chs", "display.capturable", "screenshot", "input.key", "input.pointer", "lifecycle.pause", "lifecycle.stop", "extension.cc.v1", "network.ethernet", "channel.shared-memory", "channel.serial"}
+	return []string{"boot.darwin", "boot.linux", "boot.amd64", "disk", "disk.bus.ide", "disk.bus.nvme", "disk.snapshot", "disk.geometry.chs", "display.capturable", "screenshot", "video.record.raw", "input.key", "input.pointer", "lifecycle.pause", "lifecycle.stop", "extension.cc.v1", "network.ethernet", "channel.shared-memory", "channel.serial"}
 }
 func (b *Backend) ID() string {
 	if b.Name != "" {
@@ -78,6 +83,15 @@ func (b *Backend) Capabilities() []string {
 }
 func (b *Backend) Validate(m vmm.Machine) []vmm.ValidationIssue {
 	if m.Architecture == "arm64" {
+		if b.I486 || b.PCIISABridge {
+			return []vmm.ValidationIssue{{Code: "cc.unsupported", Field: "architecture", Message: "i486 and PCI ISA bridge options require x86", Backend: b.ID()}}
+		}
+		if b.NestedVMX {
+			return []vmm.ValidationIssue{{Code: "cc.unsupported", Field: "nested_vmx", Message: "nested VMX requires the native Linux x86 accelerator", Backend: b.ID()}}
+		}
+		if b.VirtioGPU {
+			return []vmm.ValidationIssue{{Code: "cc.unsupported", Field: "virtio_gpu", Message: "ACPI virtio graphics requires the x86_64 UEFI platform", Backend: b.ID()}}
+		}
 		if b.SB16 {
 			return []vmm.ValidationIssue{{Code: "cc.unsupported", Field: "sb16", Message: "ISA sound requires x86", Backend: b.ID()}}
 		}
@@ -92,6 +106,15 @@ func (b *Backend) Validate(m vmm.Machine) []vmm.ValidationIssue {
 	}
 	if b.PrivateAppleISA {
 		add("private_apple_isa", "private Apple ISA requires the native ARM64 backend")
+	}
+	if b.I486 && (m.Architecture != "i386" || m.CPUs > 1 || m.Boot != nil || m.DarwinBoot != nil || b.UEFI) {
+		add("cpu_model", "i486 requires a single-CPU i386 BIOS machine")
+	}
+	if b.NestedVMX && (m.Boot == nil || m.Architecture != "x86_64" || b.CPUFactory != nil || runtime.GOOS != "linux") {
+		add("nested_vmx", "nested VMX requires Linux direct boot with the Linux native x86 accelerator")
+	}
+	if b.VirtioGPU && (!b.UEFI || m.Architecture != "x86_64") {
+		add("virtio_gpu", "ACPI virtio graphics requires the x86_64 UEFI platform")
 	}
 	if b.CPUFactory == nil && ((runtime.GOOS != "linux" && runtime.GOOS != "windows") || runtime.GOARCH != "amd64") {
 		add("backend", "PC execution requires Linux/amd64 KVM or Windows/amd64 WHP")
@@ -109,8 +132,8 @@ func (b *Backend) Validate(m vmm.Machine) []vmm.ValidationIssue {
 		add("ide_model", "ich7-pata requires PCI IDE")
 	}
 	if m.Boot != nil {
-		if m.Architecture != "x86_64" || b.UEFI || m.CPUs != 1 || m.DarwinBoot != nil {
-			add("boot", "Linux direct boot requires a single x86_64 CPU without another boot profile")
+		if m.Architecture != "x86_64" || b.UEFI || m.DarwinBoot != nil {
+			add("boot", "Linux direct boot requires x86_64 without another boot profile")
 		}
 		if err := m.Boot.Validate(); err != nil {
 			add("boot", err.Error())
@@ -166,8 +189,8 @@ func (b *Backend) Validate(m vmm.Machine) []vmm.ValidationIssue {
 	if m.CPUs < 1 || m.CPUs > 4 {
 		add("cpus", "cc PC supports one to four CPUs")
 	}
-	if m.CPUs > 1 && (!b.UEFI || m.Architecture != "x86_64" || m.DarwinBoot != nil) {
-		add("cpus", "multiple CPUs require the x86_64 UEFI PC profile")
+	if m.CPUs > 1 && ((!b.UEFI && m.Boot == nil) || m.Architecture != "x86_64" || m.DarwinBoot != nil) {
+		add("cpus", "multiple CPUs require x86_64 UEFI or Linux direct boot")
 	}
 	maxMemory := int64(pciMemoryBase)
 	if m.Architecture == "x86_64" {
@@ -318,9 +341,11 @@ func (b *Backend) newPlatform(ctx context.Context, m vmm.Machine, disk vmm.Disk)
 	cpu := cpus[0]
 	if m.DarwinBoot != nil {
 		err = configureDarwinCPU(cpu)
+	} else if b.I486 {
+		err = configure486DX(cpu)
 	} else {
 		for id, core := range cpus {
-			if err = configureCPUTopology(core, m.Architecture == "x86_64", id, len(cpus)); err != nil {
+			if err = configurePCFeatures(core, m.Architecture == "x86_64", id, len(cpus), b.NestedVMX); err != nil {
 				break
 			}
 		}
@@ -351,10 +376,18 @@ func (b *Backend) newPlatform(ctx context.Context, m vmm.Machine, disk vmm.Disk)
 		return nil, err
 	}
 	platform.cpus = cpus
+	platform.isaBridge = b.PCIISABridge
 	if b.SB16 {
 		platform.sound = newSB16(platform.ram, cpu.SetIRQ)
 	}
 	platform.framebuffer = ram[m.Memory : uint64(m.Memory)+ramfb.Size]
+	if b.VirtioGPU {
+		platform.virtioGPU, err = hypervisor.NewVirtioGPU(virtioGPUAddress, virtioGPUSize, virtioGPUIRQ, 1280, 720, nvmeMemory{platform}, cpu)
+		if err != nil {
+			cpu.Close()
+			return nil, err
+		}
+	}
 	if disk.Bus == "nvme" {
 		platform.nvme = newPCINVMe(platform)
 		platform.nvme.controller.EnableAsyncIO(func() { _ = cpu.Cancel() })
@@ -413,7 +446,7 @@ func (b *Backend) newPlatform(ctx context.Context, m vmm.Machine, disk vmm.Disk)
 		platform.channelName = m.Channels[0].Name
 		platform.channelKind = m.Channels[0].Kind
 		if platform.channelKind == "serial" {
-			platform.serial.attached = true
+			platform.serial.Attached = true
 			binary.LittleEndian.PutUint16(platform.ram[0x400:], 0x3f8)
 			binary.LittleEndian.PutUint16(platform.ram[0x410:], binary.LittleEndian.Uint16(platform.ram[0x410:])|0x200)
 			platform.ram[0x47c] = 1
@@ -422,6 +455,7 @@ func (b *Backend) newPlatform(ctx context.Context, m vmm.Machine, disk vmm.Disk)
 			copy(platform.channelMemory, []byte("TRCH\x01\x00\x00\x00"))
 		}
 	}
+	platform.installPCIFirmware()
 	if b.ACPI || b.PCIIDE || b.HPET || b.UEFI || m.Architecture == "x86_64" {
 		if err = platform.installACPI(); err != nil {
 			cpu.Close()
@@ -442,7 +476,7 @@ func (b *Backend) newPlatform(ctx context.Context, m vmm.Machine, disk vmm.Disk)
 		}
 	}
 	if m.Boot != nil {
-		if err = platform.installLinux(m.Boot); err != nil {
+		if err = platform.installLinux(m.Boot, m.Display.Mode == "capturable"); err != nil {
 			cpu.Close()
 			return nil, err
 		}
@@ -461,10 +495,10 @@ func (b *Backend) newPlatform(ctx context.Context, m vmm.Machine, disk vmm.Disk)
 		}
 	}
 	// Legacy firmware/DMA paths notify before lending mutable RAM spans;
-	// direct BDA and mouse scratch updates have explicit barriers. UEFI retains
-	// conservative boundaries until its separate firmware path is audited.
+	// UEFI service writes and GOP blits also notify at physical destinations.
+	// The serial UART has no borrowed memory, unlike the shared-memory channel.
 	if tracked, ok := cpu.(interface{ SetRAMWriteTracking(bool) }); ok {
-		tracked.SetRAMWriteTracking(!b.UEFI && m.DarwinBoot == nil && len(m.Channels) == 0)
+		tracked.SetRAMWriteTracking(m.DarwinBoot == nil && platform.channelKind != "shared-memory")
 	}
 	return platform, nil
 }

@@ -192,3 +192,42 @@ check(e.segments[0].file_size==16 and e.segments[0].memory_size==32 and e.segmen
 		t.Fatal(err)
 	}
 }
+
+func TestSPARC32SymbolsAndSegments(t *testing.T) {
+	be := binary.BigEndian
+	b := make([]byte, 0x200)
+	copy(b, "\x7fELF\x01\x02\x01")
+	be.PutUint16(b[16:], 2)
+	be.PutUint16(b[18:], uint16(elf.EM_SPARC))
+	be.PutUint32(b[20:], 1)
+	be.PutUint32(b[24:], 0xf0004000)
+	be.PutUint32(b[28:], 52)
+	be.PutUint32(b[32:], 0x100)
+	for i, v := range []uint16{52, 32, 1, 40, 4, 2} {
+		be.PutUint16(b[40+2*i:], v)
+	}
+	for i, v := range []uint32{1, 0x80, 0xf0004000, 0x4000, 4, 8, 5, 4} {
+		be.PutUint32(b[52+4*i:], v)
+	}
+	copy(b[0x90:], "\x00.text\x00.strtab\x00.symtab\x00start\x00")
+	section := func(n int, fields ...uint32) {
+		for i, v := range fields {
+			be.PutUint32(b[0x100+40*n+4*i:], v)
+		}
+	}
+	section(1, 1, 1, 6, 0xf0004000, 0x80, 4, 0, 0, 4, 0)
+	section(2, 7, 3, 0, 0, 0x90, 29, 0, 0, 1, 0)
+	section(3, 15, 2, 0, 0, 0xc0, 32, 2, 1, 4, 16)
+	be.PutUint32(b[0xd0:], 23)
+	be.PutUint32(b[0xd4:], 0xf0004000)
+	be.PutUint32(b[0xd8:], 4)
+	b[0xdc] = 0x12
+	be.PutUint16(b[0xde:], 1)
+	img, err := Open(input(b), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(img.Symbols) != 1 || img.Symbols[0].Name != "start" || img.Symbols[0].Value != 0xf0004000 || img.Symbols[0].Size != 4 || img.Symbols[0].Section != 1 || len(img.Segments) != 1 || img.Segments[0].Paddr != 0x4000 {
+		t.Fatalf("wrong ELF32 projection: %+v", img)
+	}
+}

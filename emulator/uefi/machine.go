@@ -53,7 +53,9 @@ type MemoryReservation struct {
 	Type           uint32
 }
 type Options struct {
-	Reservations []MemoryReservation
+	// BeforeFramebufferWrite receives the physical range before GOP changes shared pixels.
+	BeforeFramebufferWrite func(address, size uint64)
+	Reservations           []MemoryReservation
 	// TimeUnix is the virtual wall-clock epoch. The ARM generic counter
 	// advances time; the core never reads the host wall clock.
 	TimeUnix   int64
@@ -66,6 +68,8 @@ type Options struct {
 	// DevicePath identifies the volume from which the EFI image was loaded.
 	// It is a serialized EFI_DEVICE_PATH_PROTOCOL, including its end node.
 	DevicePath []byte
+	// LoadOptions is the original application-specific byte buffer.
+	LoadOptions []byte
 	// Observe runs synchronously. It may inspect state and register verified
 	// rewrites, but must not re-enter Run or change guest CPU/RAM. Returning an
 	// error stops execution, for example when an observation budget fills.
@@ -113,6 +117,7 @@ type Machine struct {
 	nextService                                        uint64
 	firstService                                       uint64
 	systemTable, bootTable, imageHandle, returnAddress uint64
+	activeImage                                        uint64
 	err                                                error
 	exited                                             bool
 	steps                                              uint64
@@ -230,6 +235,7 @@ func (m *Machine) loadImage(pe *peimage.Image) (uint64, uint64, error) {
 	m.systemTable = m.ramBase + 0x100
 	m.bootTable = m.ramBase + 0x200
 	m.imageHandle = m.ramBase + 0x800
+	m.activeImage = m.imageHandle
 	m.returnAddress = m.ramBase + 0x900
 	m.tables()
 	kind := uint64(0)
@@ -253,19 +259,24 @@ func (m *Machine) loadImage(pe *peimage.Image) (uint64, uint64, error) {
 	m.u64(loaded+16, m.systemTable)
 	m.u64(loaded+24, m.ramBase+0xb00)
 	// LoadedImage.FilePath is relative to DeviceHandle's volume path.
-	path := utf16.Encode([]rune(m.opts.ImagePath))
-	if len(path) > 1024 {
-		return 0, 0, fmt.Errorf("uefi: image path exceeds 1024 UTF-16 units")
+	filePath, err := fileDevicePath(m.opts.ImagePath)
+	if err != nil {
+		return 0, 0, err
 	}
-	filePath := make([]byte, 4+2*(len(path)+1)+4)
-	filePath[0], filePath[1] = 4, 4
-	binary.LittleEndian.PutUint16(filePath[2:], uint16(len(filePath)-4))
-	for j, v := range path {
-		binary.LittleEndian.PutUint16(filePath[4+j*2:], v)
-	}
-	copy(filePath[len(filePath)-4:], []byte{0x7f, 0xff, 4, 0})
 	m.put(m.ramBase+0x2000, filePath)
 	m.u64(loaded+32, m.ramBase+0x2000)
+	if n := uint64(len(m.opts.LoadOptions)); n != 0 {
+		if n > 0xffffffff {
+			return 0, 0, fmt.Errorf("uefi: load options exceed 32-bit size")
+		}
+		address := m.allocate(0, 2, (n+page-1)/page, 0)
+		if address == 0 {
+			return 0, 0, fmt.Errorf("uefi: no space for load options")
+		}
+		m.put(address, m.opts.LoadOptions)
+		m.u32(loaded+48, uint32(n))
+		m.u64(loaded+56, address)
+	}
 	m.u64(loaded+64, base)
 	m.u64(loaded+72, uint64(len(pe.Data)))
 	m.u32(loaded+80, 1)
@@ -701,6 +712,8 @@ func (m *Machine) dispatch(name string, a [8]uint64) (uint64, bool) {
 		return m.locateHandles(a, false)
 	case "LocateHandleBuffer":
 		return m.locateHandles(a, true)
+	case "LocateDevicePath":
+		return m.locateDevicePath(a[0], a[1], a[2]), true
 	case "GetTime":
 		if a[0] == 0 {
 			return invalidParameter, true
@@ -791,7 +804,7 @@ func (m *Machine) dispatch(name string, a [8]uint64) (uint64, bool) {
 		m.u64(a[2], m.mapKey)
 		return 0, true
 	case "ExitBootServices":
-		if a[0] != m.imageHandle || a[1] != m.mapKey {
+		if a[0] != m.activeImage || a[1] != m.mapKey {
 			return invalidParameter, true
 		}
 		m.exited = true
@@ -855,4 +868,19 @@ func (m *Machine) dispatch(name string, a [8]uint64) (uint64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+func fileDevicePath(name string) ([]byte, error) {
+	path := utf16.Encode([]rune(name))
+	if len(path) > 1024 {
+		return nil, fmt.Errorf("uefi: image path exceeds 1024 UTF-16 units")
+	}
+	filePath := make([]byte, 4+2*(len(path)+1)+4)
+	filePath[0], filePath[1] = 4, 4
+	binary.LittleEndian.PutUint16(filePath[2:], uint16(len(filePath)-4))
+	for j, v := range path {
+		binary.LittleEndian.PutUint16(filePath[4+j*2:], v)
+	}
+	copy(filePath[len(filePath)-4:], []byte{0x7f, 0xff, 4, 0})
+	return filePath, nil
 }

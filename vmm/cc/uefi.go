@@ -4,16 +4,11 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"strings"
 	"time"
 
-	"github.com/tinyrange/trex/auto/adapter"
 	"github.com/tinyrange/trex/emulator/cpu"
 	"github.com/tinyrange/trex/emulator/uefi"
-	"github.com/tinyrange/trex/filesystem/fat"
-	"github.com/tinyrange/trex/filesystem/gpt"
 	"github.com/tinyrange/trex/memory"
-	"github.com/tinyrange/trex/storage"
 	"github.com/tinyrange/trex/vmm/ramfb"
 	"github.com/tinyrange/trex/windows/guid"
 	"j5.nz/cc/hypervisor/x86state"
@@ -26,6 +21,12 @@ const efiPort = 0xf6
 type efiMemory struct {
 	p      *pc
 	system *x86state.SystemRegisters
+	images []efiImageFrame
+}
+
+type efiImageFrame struct {
+	handle uint64
+	caller x86state.Registers
 }
 
 func (m efiMemory) physical(a uint64) (uint64, error) {
@@ -37,7 +38,7 @@ func (m efiMemory) physical(a uint64) (uint64, error) {
 		return m.p.physical(a, s)
 	}
 	translation, err := memory.WalkAMD64(s.Cr3, a, func(address uint64) (uint64, error) {
-		b, err := m.p.memory(address, 8)
+		b, err := m.p.readRAM(address, 8)
 		if err != nil {
 			return 0, err
 		}
@@ -45,18 +46,24 @@ func (m efiMemory) physical(a uint64) (uint64, error) {
 	})
 	return translation.Physical, err
 }
-func (m efiMemory) chunk(a uint64, n int) ([]byte, error) {
+func (m efiMemory) chunk(a uint64, n int, write bool) ([]byte, error) {
 	p, err := m.physical(a)
 	if err != nil {
 		return nil, err
 	}
 	if p >= ramfb.Address && p-ramfb.Address <= uint64(len(m.p.framebuffer)) && uint64(n) <= uint64(len(m.p.framebuffer))-(p-ramfb.Address) {
+		if write {
+			m.p.beforeRAMWrite(p, uint64(n))
+		}
 		return m.p.framebuffer[p-ramfb.Address : p-ramfb.Address+uint64(n)], nil
 	}
 	if p >= 0xa0000 && p < 0xc0000 {
 		return nil, fmt.Errorf("EFI access to VGA hole")
 	}
-	return m.p.memory(p, uint64(n))
+	if write {
+		return m.p.memory(p, uint64(n))
+	}
+	return m.p.readRAM(p, uint64(n))
 }
 func (m efiMemory) CheckMemory(a uint64, n int, _ cpu.Access) error {
 	if n < 0 || uint64(n) > ^uint64(0)-a {
@@ -64,7 +71,7 @@ func (m efiMemory) CheckMemory(a uint64, n int, _ cpu.Access) error {
 	}
 	for n > 0 {
 		size := min(n, 4096-int(a&4095))
-		if _, err := m.chunk(a, size); err != nil {
+		if _, err := m.chunk(a, size, false); err != nil {
 			return err
 		}
 		a += uint64(size)
@@ -78,7 +85,10 @@ func (m efiMemory) ReadMemory(a uint64, b []byte, access cpu.Access) error {
 	}
 	for len(b) > 0 {
 		n := min(len(b), 4096-int(a&4095))
-		src, _ := m.chunk(a, n)
+		src, err := m.chunk(a, n, false)
+		if err != nil {
+			return err
+		}
 		copy(b[:n], src)
 		b = b[n:]
 		a += uint64(n)
@@ -91,7 +101,10 @@ func (m efiMemory) WriteMemory(a uint64, b []byte) error {
 	}
 	for len(b) > 0 {
 		n := min(len(b), 4096-int(a&4095))
-		dst, _ := m.chunk(a, n)
+		dst, err := m.chunk(a, n, true)
+		if err != nil {
+			return err
+		}
 		copy(dst, b[:n])
 		b = b[n:]
 		a += uint64(n)
@@ -101,56 +114,14 @@ func (m efiMemory) WriteMemory(a uint64, b []byte) error {
 
 func (p *pc) installUEFI() error {
 	source := io.NewSectionReader(p.disk.Device, 0, p.disk.Device.Geometry().Size)
-	partitions, err := gpt.Read(source)
+	boot, err := uefi.OpenBootDisk(source, storageDevicePath(p.nvme != nil))
 	if err != nil {
 		return err
 	}
-	espGUID, _ := guid.Parse("{C12A7328-F81F-11D2-BA4B-00A0C93EC93B}")
-	var image storage.Reader
-	var espIndex int
-	for i, part := range partitions {
-		if part.TypeGUID != espGUID {
-			continue
-		}
-		files, err := fat.Entries(adapter.File(part.File))
-		if err != nil {
-			return err
-		}
-		for _, file := range files {
-			if strings.EqualFold(file.Name, "/EFI/Boot/bootx64.efi") {
-				image = file.File
-				espIndex = i
-				break
-			}
-		}
-		if image != nil {
-			break
-		}
-	}
-	if image == nil {
-		return fmt.Errorf("cc: GPT ESP has no EFI/Boot/bootx64.efi")
-	}
-	diskPath := storageDevicePath(p.nvme != nil)
-	end := []byte{0x7f, 0xff, 4, 0}
-	partPath := func(part gpt.Partition) []byte {
-		b := append([]byte(nil), diskPath...)
-		hd := make([]byte, 42)
-		hd[0] = 4
-		hd[1] = 1
-		hd[2] = 42
-		binary.LittleEndian.PutUint32(hd[4:], part.Index)
-		binary.LittleEndian.PutUint64(hd[8:], uint64(part.StartLBA))
-		binary.LittleEndian.PutUint64(hd[16:], uint64(part.EndLBA-part.StartLBA+1))
-		copy(hd[24:], part.UniqueGUID[:])
-		hd[40] = 2
-		hd[41] = 2
-		b = append(b, hd...)
-		return append(b, end...)
-	}
 	p.efiMemory = &efiMemory{p: p}
-	p.efi, err = uefi.NewFirmware(image, uefi.FirmwareOptions{
+	p.efi, err = uefi.NewFirmware(boot.Image, uefi.FirmwareOptions{
 		PhysicalMemory: efiMemory{p: p},
-		Options: uefi.Options{MemoryBase: 0x10000, Memory: efiPhysicalEnd(uint64(len(p.ram))) - 0x10000, Reservations: efiReservations(uint64(len(p.ram))), TimeUnix: p.started.Unix(), DevicePath: partPath(partitions[espIndex]), Observe: func(e uefi.Event) error {
+		Options: uefi.Options{MemoryBase: 0x10000, Memory: efiPhysicalEnd(uint64(len(p.ram))) - 0x10000, Reservations: efiReservations(uint64(len(p.ram))), TimeUnix: p.started.Unix(), DevicePath: boot.ImageDevicePath(), BeforeFramebufferWrite: p.beforeRAMWrite, Observe: func(e uefi.Event) error {
 			if e.Kind == "console" {
 				p.console = append(p.console, []byte(e.Text)...)
 			}
@@ -168,18 +139,8 @@ func (p *pc) installUEFI() error {
 		binary.LittleEndian.PutUint32(p.framebuffer[i*4:], v)
 	}
 	entry := p.efi.Entry()
-	disk, err := p.efi.AttachBlockDevice(p.disk.Device, uefi.BlockOptions{DevicePath: append(append([]byte(nil), diskPath...), end...), ReadOnly: p.disk.ReadOnly})
-	if err != nil {
+	if err = boot.Attach(p.efi, p.disk.Device, p.disk.ReadOnly); err != nil {
 		return err
-	}
-	for i, part := range partitions {
-		handle := uint64(0)
-		if i == espIndex {
-			handle = entry.DeviceHandle
-		}
-		if _, err = p.efi.AttachBlockPartition(disk, part.StartLBA*512, (part.EndLBA-part.StartLBA+1)*512, partPath(part), handle); err != nil {
-			return err
-		}
 	}
 	if _, err = p.efi.InstallConfigurationTable("{8868E871-E4F1-11D3-BC22-0080C73C8881}", p.ram[0xe0000:0xe0000+36], 9); err != nil {
 		return err
@@ -244,6 +205,9 @@ func (p *pc) efiCall() error {
 		return fmt.Errorf("EFI trap outside firmware: %#x", r.Rip)
 	}
 	p.lastService = "EFI " + name
+	if name == "Image.Return" {
+		return p.returnEFIImage(r.Rax)
+	}
 	args := [10]uint64{r.Rcx, r.Rdx, r.R8, r.R9}
 	var extra [48]byte
 	if err = p.efiMemory.ReadMemory(r.Rsp+40, extra[:], cpu.Read); err != nil {
@@ -263,6 +227,12 @@ func (p *pc) efiCall() error {
 	} else {
 		record["caller_error"] = e.Error()
 	}
+	if name == "AllocatePages" && args[0] != 0 {
+		var target [8]byte
+		if err := p.efiMemory.ReadMemory(args[3], target[:], cpu.Read); err == nil {
+			record["requested_address"] = fmt.Sprintf("%#x", binary.LittleEndian.Uint64(target[:]))
+		}
+	}
 	status, err := p.efi.Call(address, args)
 	record["status"] = fmt.Sprintf("%#x", status)
 	if name == "OpenProtocol" || name == "HandleProtocol" {
@@ -278,8 +248,48 @@ func (p *pc) efiCall() error {
 	if err != nil {
 		return err
 	}
+	if name == "StartImage" && status == 0 {
+		return p.startEFIImage(args[0], r)
+	}
 	r.Rax = status
 	return p.cpu.SetRegisters(r)
+}
+
+func (p *pc) startEFIImage(handle uint64, caller x86state.Registers) error {
+	entry, status := p.efi.StartImage(handle)
+	if status != 0 {
+		caller.Rax = status
+		return p.cpu.SetRegisters(caller)
+	}
+	// Preserve the caller's return slot and provide the Microsoft x64
+	// argument home area and alignment for the child application.
+	regs := caller
+	regs.Rsp -= 48
+	var target [8]byte
+	binary.LittleEndian.PutUint64(target[:], entry.ReturnAddress)
+	if err := p.efiMemory.WriteMemory(regs.Rsp, target[:]); err != nil {
+		return err
+	}
+	p.efiMemory.images = append(p.efiMemory.images, efiImageFrame{handle: handle, caller: caller})
+	regs.Rip, regs.Rcx, regs.Rdx = entry.PC, entry.ImageHandle, entry.SystemTable
+	return p.cpu.SetRegisters(regs)
+}
+
+func (p *pc) returnEFIImage(status uint64) error {
+	frames := p.efiMemory.images
+	if len(frames) == 0 {
+		return fmt.Errorf("EFI child image returned without a caller")
+	}
+	frame := frames[len(frames)-1]
+	frames = frames[:len(frames)-1]
+	parent := p.efi.Entry().ImageHandle
+	if len(frames) != 0 {
+		parent = frames[len(frames)-1].handle
+	}
+	p.efiMemory.images = frames
+	p.efi.FinishImage(frame.handle, parent)
+	frame.caller.Rax = status
+	return p.cpu.SetRegisters(frame.caller)
 }
 
 // The firmware arena uses guest physical addresses, not compact backing offsets.

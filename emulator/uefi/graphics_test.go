@@ -12,12 +12,25 @@ func TestGraphicsBlitStrideOverlapAndBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := &Machine{ramBase: ramBase, opts: Options{Memory: 16 << 20}, firmwareMemory: memory, services: map[uint64]string{}, protocols: map[uint64]map[string]uint64{}, nextService: ramBase + 0x1000, allocations: []allocation{{ramBase, 16, 6}}}
+	var writes [][2]uint64
+	m.opts.BeforeFramebufferWrite = func(addr, n uint64) { writes = append(writes, [2]uint64{addr, n}) }
 	f := &Firmware{machine: m}
 	pixels := make([]byte, 6*3*4)
 	if err := f.InstallGraphicsOutput(0xe0000000, pixels, 4, 3, 6); err != nil {
 		t.Fatal(err)
 	}
 	p := f.graphics.protocol
+	// A loader may already have selected the next conventional page using
+	// an earlier memory map. QueryMode hands back an independent pool buffer.
+	low := p + page
+	status, err := f.graphicsCall("GOP.QueryMode", [10]uint64{p, 0, p + 240, p + 248})
+	modeInfo := m.read64(p + 248)
+	if err != nil || status != 0 || m.read64(p+240) != 36 || modeInfo <= low || !m.free(modeInfo, 1) {
+		t.Fatalf("QueryMode buffer %#x, status %#x, error %v", modeInfo, status, err)
+	}
+	if got := m.allocate(2, 2, 1, low); got != low {
+		t.Fatalf("next low loader page %#x is unavailable", low)
+	}
 	devicePath := m.protocols[p][devicePathGUID]
 	path := m.get(devicePath, 24)
 	if devicePath == 0 || path[0] != 1 || path[2] != 20 || !bytes.Equal(path[20:], []byte{0x7f, 0xff, 4, 0}) {
@@ -64,4 +77,8 @@ func TestGraphicsBlitStrideOverlapAndBounds(t *testing.T) {
 	if !bytes.Equal(got, pixels[28:36]) {
 		t.Fatal(got)
 	}
+	if len(writes) != 2 || writes[0] != [2]uint64{0xe000001c, 8} || writes[1] != [2]uint64{0xe0000030, 8} {
+		t.Fatalf("GOP wrote unexpected pixel ranges %v", writes)
+	}
+
 }

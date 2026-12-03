@@ -21,6 +21,7 @@ type Result struct {
 // the immutable media backing remains shared.
 type Optical struct {
 	media                     block.Device
+	sectorSize                uint32 // nonzero for a SCSI CD-ROM with selectable logical blocks
 	sense                     [18]byte
 	stopped, ejected, prevent bool
 	persistentPrevent         bool
@@ -40,6 +41,23 @@ func NewOptical(media block.Device) (Optical, error) {
 		return Optical{}, fmt.Errorf("scsi: optical media requires complete 2048-byte sectors")
 	}
 	return Optical{media: media}, nil
+}
+
+// NewCDROM creates a SCSI CD-ROM target whose logical blocks may be selected
+// with MODE SELECT. Media geometry continues to describe physical CD sectors.
+func NewCDROM(media block.Device) (Optical, error) {
+	d, err := NewOptical(media)
+	if err == nil {
+		d.sectorSize = 2048
+	}
+	return d, err
+}
+
+func (d *Optical) logicalBlockSize() uint32 {
+	if d.sectorSize != 0 {
+		return d.sectorSize
+	}
+	return 2048
 }
 
 // ChangeMedia replaces an immutable disc in the same drive. Physical removal
@@ -111,11 +129,11 @@ func (d *Optical) Execute(cdb []byte) (Result, error) {
 // ExecuteFrom executes a command from a stable transport initiator identity.
 // Execute uses identity0 for targets with a single initiator connection.
 func (d *Optical) ExecuteFrom(initiator uint64, cdb []byte) (Result, error) {
-	return d.ExecuteWithData(initiator, cdb, nil)
+	return d.ExecuteDataFrom(initiator, cdb, nil)
 }
 
-// ExecuteWithData executes one optical command with its initiator's parameter data.
-func (d *Optical) ExecuteWithData(initiator uint64, cdb, out []byte) (Result, error) {
+// ExecuteDataFrom also supplies the parameter list for data-out commands.
+func (d *Optical) ExecuteDataFrom(initiator uint64, cdb, dataOut []byte) (Result, error) {
 	if len(cdb) < 6 {
 		return Result{}, fmt.Errorf("scsi: truncated CDB")
 	}
@@ -217,17 +235,17 @@ func (d *Optical) ExecuteWithData(initiator uint64, cdb, out []byte) (Result, er
 		copy(b[16:32], "VIRTUAL DVD-ROM ")
 		copy(b[32:36], "0001")
 		return Result{Data: allocation(b, n)}, nil
+	case 0x15, 0x55:
+		return d.selectMode(cdb, dataOut), nil
 	case 0x25:
 		if cdb[8]&1 != 0 || binary.BigEndian.Uint32(cdb[2:6]) != 0 {
 			return d.check(5, 0x24, 0), nil
 		}
 		b := make([]byte, 8)
-		last := uint64(d.media.Geometry().Size/2048 - 1)
+		last := uint64(d.media.Geometry().Size/int64(d.logicalBlockSize()) - 1)
 		binary.BigEndian.PutUint32(b, uint32(min(last, uint64(0xffffffff))))
-		binary.BigEndian.PutUint32(b[4:], 2048)
+		binary.BigEndian.PutUint32(b[4:], d.logicalBlockSize())
 		return Result{Data: b}, nil
-	case 0x15, 0x55:
-		return d.modeSelect(cdb, out), nil
 	case 0x1a, 0x5a:
 		return d.modeSense(cdb), nil
 	case 0x46:
@@ -236,9 +254,15 @@ func (d *Optical) ExecuteWithData(initiator uint64, cdb, out []byte) (Result, er
 		return d.readTOC(cdb), nil
 	case 0x51:
 		return d.discInformation(cdb), nil
-	case 0x28, 0xa8, 0x88:
+	case 0x08, 0x28, 0xa8, 0x88:
 		var lba, count uint64
 		switch cdb[0] {
+		case 0x08:
+			lba = uint64(binary.BigEndian.Uint32(cdb[:4]) & 0x1fffff)
+			count = uint64(cdb[4])
+			if count == 0 {
+				count = 256
+			}
 		case 0x28:
 			lba = uint64(binary.BigEndian.Uint32(cdb[2:6]))
 			count = uint64(binary.BigEndian.Uint16(cdb[7:9]))
@@ -249,16 +273,17 @@ func (d *Optical) ExecuteWithData(initiator uint64, cdb, out []byte) (Result, er
 			lba = binary.BigEndian.Uint64(cdb[2:10])
 			count = uint64(binary.BigEndian.Uint32(cdb[10:14]))
 		}
-		blocks := uint64(d.media.Geometry().Size / 2048)
+		size := uint64(d.logicalBlockSize())
+		blocks := uint64(d.media.Geometry().Size) / size
 		if lba > blocks || count > blocks-lba {
 			return d.check(5, 0x21, 0), nil
 		}
-		if count > 512 {
+		if count > (1<<20)/size {
 			return Result{}, fmt.Errorf("scsi: optical transfer exceeds advertised 1MiB")
 		}
-		data := make([]byte, count*2048)
+		data := make([]byte, count*size)
 		if len(data) > 0 {
-			n, err := d.media.ReadAt(data, int64(lba*2048))
+			n, err := d.media.ReadAt(data, int64(lba*size))
 			if n != len(data) || err != nil {
 				return d.check(3, 0x11, 0), nil
 			}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	vmmapi "github.com/tinyrange/trex/vmm"
+	"github.com/tinyrange/trex/vmm/rawvideo"
 	"image"
 	"image/color"
 	"os/exec"
@@ -143,7 +144,7 @@ func TestRecordingRGBLetterbox(t *testing.T) {
 			img.SetRGBA(x, y, color.RGBA{R: 255, A: 255})
 		}
 	}
-	b, err := recordingRGB(img, 4, 4)
+	b, err := rawvideo.RGB(img, 4, 4, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

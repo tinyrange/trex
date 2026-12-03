@@ -10,6 +10,7 @@ import (
 
 	"github.com/tinyrange/trex/archive/adcr"
 	"github.com/tinyrange/trex/archive/aea"
+	"github.com/tinyrange/trex/archive/apk"
 	"github.com/tinyrange/trex/archive/applearchive"
 	"github.com/tinyrange/trex/archive/appx"
 	ararchive "github.com/tinyrange/trex/archive/ar"
@@ -28,6 +29,7 @@ import (
 	"github.com/tinyrange/trex/archive/cpio"
 	"github.com/tinyrange/trex/archive/crx"
 	"github.com/tinyrange/trex/archive/dcs"
+	"github.com/tinyrange/trex/archive/deb"
 	"github.com/tinyrange/trex/archive/gzip"
 	"github.com/tinyrange/trex/archive/hunk"
 	"github.com/tinyrange/trex/archive/ibmisave"
@@ -37,6 +39,7 @@ import (
 	"github.com/tinyrange/trex/archive/lha"
 	"github.com/tinyrange/trex/archive/lzfse"
 	"github.com/tinyrange/trex/archive/macresource"
+	"github.com/tinyrange/trex/archive/pacman"
 	"github.com/tinyrange/trex/archive/pbze"
 	"github.com/tinyrange/trex/archive/pbzx"
 	"github.com/tinyrange/trex/archive/rar"
@@ -45,6 +48,8 @@ import (
 	"github.com/tinyrange/trex/archive/sfp"
 	"github.com/tinyrange/trex/archive/simh"
 	"github.com/tinyrange/trex/archive/stuffit"
+	"github.com/tinyrange/trex/archive/sunbar"
+	"github.com/tinyrange/trex/archive/svr4pkg"
 	"github.com/tinyrange/trex/archive/szdd"
 	"github.com/tinyrange/trex/archive/tome"
 	"github.com/tinyrange/trex/archive/udif"
@@ -60,6 +65,8 @@ import (
 	channelnative "github.com/tinyrange/trex/channel/native"
 	channelstar "github.com/tinyrange/trex/channel/star"
 	databaseese "github.com/tinyrange/trex/database/ese"
+	"github.com/tinyrange/trex/database/nixstore"
+	"github.com/tinyrange/trex/database/sharedmime"
 	databasesqlite "github.com/tinyrange/trex/database/sqlite"
 	debugapi "github.com/tinyrange/trex/debug"
 	emulatorapi "github.com/tinyrange/trex/emulator"
@@ -85,6 +92,7 @@ import (
 	filesystemopenbsd "github.com/tinyrange/trex/filesystem/openbsd"
 	filesystemrawcd "github.com/tinyrange/trex/filesystem/rawcd"
 	filesystemsgi "github.com/tinyrange/trex/filesystem/sgi"
+	"github.com/tinyrange/trex/filesystem/sunlabel"
 	filesystemudf "github.com/tinyrange/trex/filesystem/udf"
 	filesystemufs "github.com/tinyrange/trex/filesystem/ufs"
 	filesystemultrix "github.com/tinyrange/trex/filesystem/ultrix"
@@ -119,6 +127,7 @@ func predeclared() starlark.StringDict {
 	nativeIO := storagenative.Builtins()
 	vmmstar.RegisterBackend("rfe.v1", (&rfeapi.Backend{}).Capabilities())
 	channelBuiltins := channelstar.Builtins()
+	channelBuiltins["stdout_pipe"] = starlark.NewBuiltin("stdout_pipe", channelnative.StdoutPipeBuiltin)
 	channelBuiltins["expose_tcp"] = starlark.NewBuiltin("expose_tcp", channelnative.ExposeTCPBuiltin)
 	channelBuiltins["serve_tn5250"] = starlark.NewBuiltin("serve_tn5250", channelnative.ServeTN5250Builtin)
 	channelBuiltins["serve_tn5250_telnet"] = starlark.NewBuiltin("serve_tn5250_telnet", channelnative.ServeTN5250TelnetBuiltin)
@@ -138,87 +147,101 @@ func predeclared() starlark.StringDict {
 		"archive": namespace{
 			name: "archive",
 			attrs: starlark.StringDict{
-				"appx":             starlark.NewBuiltin("appx", appx.Builtin),
-				"crx":              starlark.NewBuiltin("crx", crx.Builtin),
-				"ar":               starlark.NewBuiltin("ar", ararchive.Builtin),
-				"cab":              starlark.NewBuiltin("cab", cabarchive.Builtin),
-				"cfb":              starlark.NewBuiltin("cfb", cfb.Builtin),
-				"cab_set":          starlark.NewBuiltin("cab_set", cabarchive.SetBuiltin),
-				"installer":        starlark.NewBuiltin("installer", installshield.InstallerBuiltin),
-				"burn_containers":  starlark.NewBuiltin("burn_containers", burn.Builtin),
-				"omaha_payload":    starlark.NewBuiltin("omaha_payload", omaha.Builtin),
-				"installer_probe":  starlark.NewBuiltin("installer_probe", installshield.ProbeBuiltin),
-				"nsis_list":        starlark.NewBuiltin("nsis_list", nsis.ListBuiltin),
-				"nsis":             starlark.NewBuiltin("nsis", nsis.Builtin),
-				"installer_media":  starlark.NewBuiltin("installer_media", installshield.MediaBuiltin),
-				"installscript":    starlark.NewBuiltin("installscript", installscript.Builtin),
-				"installshield":    starlark.NewBuiltin("installshield", installshield.Builtin),
-				"kwaj":             starlark.NewBuiltin("kwaj", kwaj.Builtin),
-				"kwaj_info":        starlark.NewBuiltin("kwaj_info", kwaj.InfoBuiltin),
-				"szdd_info":        starlark.NewBuiltin("szdd_info", szdd.InfoBuiltin),
-				"sevenzip":         starlark.NewBuiltin("sevenzip", sevenzip.Builtin),
-				"sfp":              starlark.NewBuiltin("sfp", sfp.Builtin),
-				"szdd":             starlark.NewBuiltin("szdd", szdd.Builtin),
-				"tar":              starlark.NewBuiltin("tar", filesystemapi.TarBuiltin),
-				"wim":              starlark.NewBuiltin("wim", wim.Builtin),
-				"xz":               starlark.NewBuiltin("xz", xz.Builtin),
-				"lzma":             starlark.NewBuiltin("lzma", compressed.LZMABuiltin),
-				"rar":              starlark.NewBuiltin("rar", rar.Builtin),
-				"zstd":             starlark.NewBuiltin("zstd", zstd.Builtin),
-				"zip":              starlark.NewBuiltin("zip", ziparchive.Builtin),
-				"aws":              starlark.NewBuiltin("aws", aws.Builtin),
-				"simh":             starlark.NewBuiltin("simh", simh.Builtin),
-				"vmsbackup_blocks": starlark.NewBuiltin("vmsbackup_blocks", vmsbackup.BlocksBuiltin),
-				"vmsbackup":        starlark.NewBuiltin("vmsbackup", vmsbackup.FilesBuiltin),
-				"bff":              starlark.NewBuiltin("bff", bff.Builtin),
-				"ibmi_save":        starlark.NewBuiltin("ibmi_save", ibmisave.Builtin),
-				"rms_variable":     starlark.NewBuiltin("rms_variable", rms.VariableBuiltin),
-				"gzip":             starlark.NewBuiltin("gzip", gzip.Builtin),
-				"gzip_members":     starlark.NewBuiltin("gzip_members", gzip.MembersBuiltin),
-				"pbzx":             starlark.NewBuiltin("pbzx", pbzx.Builtin),
-				"im4p":             starlark.NewBuiltin("im4p", im4p.Builtin),
-				"apple_archive":    starlark.NewBuiltin("apple_archive", applearchive.Builtin),
-				"pbze":             starlark.NewBuiltin("pbze", pbze.Builtin),
-				"img4":             starlark.NewBuiltin("img4", im4p.WrapBuiltin),
-				"aea_metadata":     starlark.NewBuiltin("aea_metadata", aea.MetadataBuiltin),
-				"aea":              starlark.NewBuiltin("aea", aea.Builtin),
-				"bom":              starlark.NewBuiltin("bom", bom.Builtin),
-				"lzfse":            starlark.NewBuiltin("lzfse", lzfse.Builtin),
-				"dcs":              starlark.NewBuiltin("dcs", dcs.Builtin),
-				"xar":              starlark.NewBuiltin("xar", xar.Builtin),
-				"c2r":              starlark.NewBuiltin("c2r", c2r.Builtin),
-				"c2r_database":     starlark.NewBuiltin("c2r_database", c2r.DatabaseBuiltin),
-				"udif":             starlark.NewBuiltin("udif", udif.Builtin),
-				"cpio":             starlark.NewBuiltin("cpio", cpio.Builtin),
-				"cpio_build":       starlark.NewBuiltin("cpio_build", cpio.BuildBuiltin),
-				"bzip2":            starlark.NewBuiltin("bzip2", bzip2.Builtin),
-				"compress":         starlark.NewBuiltin("compress", compressed.Builtin),
-				"pack":             starlark.NewBuiltin("pack", compressed.Builtin),
-				"irix_plan":        starlark.NewBuiltin("irix_plan", irix.PlanBuiltin),
-				"irix_product":     starlark.NewBuiltin("irix_product", irix.ProductBuiltin),
-				"irix_image":       starlark.NewBuiltin("irix_image", irix.ImageBuiltin),
-				"irix_idb":         starlark.NewBuiltin("irix_idb", irix.IDBBuiltin),
-				"irix_tape":        starlark.NewBuiltin("irix_tape", irix.TapeBuiltin),
-				"mac_resource":     starlark.NewBuiltin("mac_resource", macresource.Builtin),
-				"stuffit":          starlark.NewBuiltin("stuffit", stuffit.Builtin),
-				"tome":             starlark.NewBuiltin("tome", tome.Builtin),
-				"adcr":             starlark.NewBuiltin("adcr", adcr.Builtin),
-				"arsenic":          starlark.NewBuiltin("arsenic", arsenic.Builtin),
-				"compactpro":       starlark.NewBuiltin("compactpro", compactpro.Builtin),
-				"bru":              starlark.NewBuiltin("bru", bru.Builtin),
-				"lha":              starlark.NewBuiltin("lha", lha.Builtin),
-				"hunk_objects":     starlark.NewBuiltin("hunk_objects", hunk.Builtin),
-				"hunk_load":        starlark.NewBuiltin("hunk_load", hunk.BuiltinLoad),
-				"bsd_dump":         starlark.NewBuiltin("bsd_dump", bsddump.Builtin),
+				"appx":                starlark.NewBuiltin("appx", appx.Builtin),
+				"crx":                 starlark.NewBuiltin("crx", crx.Builtin),
+				"ar":                  starlark.NewBuiltin("ar", ararchive.Builtin),
+				"cab":                 starlark.NewBuiltin("cab", cabarchive.Builtin),
+				"cfb":                 starlark.NewBuiltin("cfb", cfb.Builtin),
+				"cab_set":             starlark.NewBuiltin("cab_set", cabarchive.SetBuiltin),
+				"installer":           starlark.NewBuiltin("installer", installshield.InstallerBuiltin),
+				"burn_containers":     starlark.NewBuiltin("burn_containers", burn.Builtin),
+				"omaha_payload":       starlark.NewBuiltin("omaha_payload", omaha.Builtin),
+				"installer_probe":     starlark.NewBuiltin("installer_probe", installshield.ProbeBuiltin),
+				"nsis_list":           starlark.NewBuiltin("nsis_list", nsis.ListBuiltin),
+				"nsis":                starlark.NewBuiltin("nsis", nsis.Builtin),
+				"installer_media":     starlark.NewBuiltin("installer_media", installshield.MediaBuiltin),
+				"installscript":       starlark.NewBuiltin("installscript", installscript.Builtin),
+				"installshield":       starlark.NewBuiltin("installshield", installshield.Builtin),
+				"kwaj":                starlark.NewBuiltin("kwaj", kwaj.Builtin),
+				"kwaj_info":           starlark.NewBuiltin("kwaj_info", kwaj.InfoBuiltin),
+				"szdd_info":           starlark.NewBuiltin("szdd_info", szdd.InfoBuiltin),
+				"sevenzip":            starlark.NewBuiltin("sevenzip", sevenzip.Builtin),
+				"sevenzip_unpack":     starlark.NewBuiltin("sevenzip_unpack", sevenzip.MaterializeBuiltin),
+				"sfp":                 starlark.NewBuiltin("sfp", sfp.Builtin),
+				"szdd":                starlark.NewBuiltin("szdd", szdd.Builtin),
+				"tar":                 starlark.NewBuiltin("tar", filesystemapi.TarBuiltin),
+				"wim":                 starlark.NewBuiltin("wim", wim.Builtin),
+				"xz":                  starlark.NewBuiltin("xz", xz.Builtin),
+				"lzma":                starlark.NewBuiltin("lzma", compressed.LZMABuiltin),
+				"rar":                 starlark.NewBuiltin("rar", rar.Builtin),
+				"zstd":                starlark.NewBuiltin("zstd", zstd.Builtin),
+				"zip":                 starlark.NewBuiltin("zip", ziparchive.Builtin),
+				"aws":                 starlark.NewBuiltin("aws", aws.Builtin),
+				"simh":                starlark.NewBuiltin("simh", simh.Builtin),
+				"vmsbackup_blocks":    starlark.NewBuiltin("vmsbackup_blocks", vmsbackup.BlocksBuiltin),
+				"vmsbackup":           starlark.NewBuiltin("vmsbackup", vmsbackup.FilesBuiltin),
+				"bff":                 starlark.NewBuiltin("bff", bff.Builtin),
+				"ibmi_save":           starlark.NewBuiltin("ibmi_save", ibmisave.Builtin),
+				"rms_variable":        starlark.NewBuiltin("rms_variable", rms.VariableBuiltin),
+				"gzip":                starlark.NewBuiltin("gzip", gzip.Builtin),
+				"gzip_members":        starlark.NewBuiltin("gzip_members", gzip.MembersBuiltin),
+				"pbzx":                starlark.NewBuiltin("pbzx", pbzx.Builtin),
+				"im4p":                starlark.NewBuiltin("im4p", im4p.Builtin),
+				"apple_archive":       starlark.NewBuiltin("apple_archive", applearchive.Builtin),
+				"pbze":                starlark.NewBuiltin("pbze", pbze.Builtin),
+				"img4":                starlark.NewBuiltin("img4", im4p.WrapBuiltin),
+				"aea_metadata":        starlark.NewBuiltin("aea_metadata", aea.MetadataBuiltin),
+				"aea":                 starlark.NewBuiltin("aea", aea.Builtin),
+				"bom":                 starlark.NewBuiltin("bom", bom.Builtin),
+				"lzfse":               starlark.NewBuiltin("lzfse", lzfse.Builtin),
+				"dcs":                 starlark.NewBuiltin("dcs", dcs.Builtin),
+				"xar":                 starlark.NewBuiltin("xar", xar.Builtin),
+				"c2r":                 starlark.NewBuiltin("c2r", c2r.Builtin),
+				"c2r_database":        starlark.NewBuiltin("c2r_database", c2r.DatabaseBuiltin),
+				"udif":                starlark.NewBuiltin("udif", udif.Builtin),
+				"sun_bar":             starlark.NewBuiltin("sun_bar", sunbar.Builtin),
+				"svr4_pkgmap":         starlark.NewBuiltin("svr4_pkgmap", svr4pkg.Builtin),
+				"cpio":                starlark.NewBuiltin("cpio", cpio.Builtin),
+				"cpio_trailing":       starlark.NewBuiltin("cpio_trailing", cpio.TrailingBuiltin),
+				"cpio_build":          starlark.NewBuiltin("cpio_build", cpio.BuildBuiltin),
+				"bzip2":               starlark.NewBuiltin("bzip2", bzip2.Builtin),
+				"compress":            starlark.NewBuiltin("compress", compressed.Builtin),
+				"pack":                starlark.NewBuiltin("pack", compressed.Builtin),
+				"irix_plan":           starlark.NewBuiltin("irix_plan", irix.PlanBuiltin),
+				"irix_product":        starlark.NewBuiltin("irix_product", irix.ProductBuiltin),
+				"irix_image":          starlark.NewBuiltin("irix_image", irix.ImageBuiltin),
+				"irix_idb":            starlark.NewBuiltin("irix_idb", irix.IDBBuiltin),
+				"apk_resolve":         starlark.NewBuiltin("apk_resolve", apk.ResolveBuiltin),
+				"apk_installed":       starlark.NewBuiltin("apk_installed", apk.InstalledBuiltin),
+				"apk_script_database": starlark.NewBuiltin("apk_script_database", apk.ScriptDatabaseBuiltin),
+				"pacman_metadata":     starlark.NewBuiltin("pacman_metadata", pacman.MetadataBuiltin),
+				"pacman_compare":      starlark.NewBuiltin("pacman_compare", pacman.CompareBuiltin),
+				"pacman_installed":    starlark.NewBuiltin("pacman_installed", pacman.InstalledBuiltin),
+				"debian_control":      starlark.NewBuiltin("debian_control", deb.ControlBuiltin),
+				"irix_tape":           starlark.NewBuiltin("irix_tape", irix.TapeBuiltin),
+				"mac_resource":        starlark.NewBuiltin("mac_resource", macresource.Builtin),
+				"stuffit":             starlark.NewBuiltin("stuffit", stuffit.Builtin),
+				"tome":                starlark.NewBuiltin("tome", tome.Builtin),
+				"adcr":                starlark.NewBuiltin("adcr", adcr.Builtin),
+				"arsenic":             starlark.NewBuiltin("arsenic", arsenic.Builtin),
+				"compactpro":          starlark.NewBuiltin("compactpro", compactpro.Builtin),
+				"bru":                 starlark.NewBuiltin("bru", bru.Builtin),
+				"lha":                 starlark.NewBuiltin("lha", lha.Builtin),
+				"hunk_objects":        starlark.NewBuiltin("hunk_objects", hunk.Builtin),
+				"hunk_load":           starlark.NewBuiltin("hunk_load", hunk.BuiltinLoad),
+				"bsd_dump":            starlark.NewBuiltin("bsd_dump", bsddump.Builtin),
 			},
 		},
 		"binary": namespace{name: "binary", attrs: binarystar.Builtins()},
 		"database": namespace{name: "database", attrs: starlark.StringDict{
-			"ese":          starlark.NewBuiltin("ese", databaseese.Builtin),
-			"msi":          starlark.NewBuiltin("msi", msi.Builtin),
-			"ese_build":    starlark.NewBuiltin("ese_build", databaseese.BuildBuiltin),
-			"sqlite":       starlark.NewBuiltin("sqlite", databasesqlite.Builtin),
-			"sqlite_build": starlark.NewBuiltin("sqlite_build", databasesqlite.BuildBuiltin),
+			"ese":               starlark.NewBuiltin("ese", databaseese.Builtin),
+			"msi":               starlark.NewBuiltin("msi", msi.Builtin),
+			"ese_build":         starlark.NewBuiltin("ese_build", databaseese.BuildBuiltin),
+			"sqlite":            starlark.NewBuiltin("sqlite", databasesqlite.Builtin),
+			"sqlite_build":      starlark.NewBuiltin("sqlite_build", databasesqlite.BuildBuiltin),
+			"nix_store":         starlark.NewBuiltin("nix_store", nixstore.Builtin),
+			"nix_store_closure": starlark.NewBuiltin("nix_store_closure", nixstore.ClosureBuiltin),
+			"shared_mime_info":  starlark.NewBuiltin("shared_mime_info", sharedmime.CompileBuiltin),
 		}},
 		"block": blockNamespace(),
 		"clock": namespace{
@@ -247,6 +270,7 @@ func predeclared() starlark.StringDict {
 				"hfs_build":            starlark.NewBuiltin("hfs_build", filesystemhfs.BuildBuiltin),
 				"ufs":                  starlark.NewBuiltin("ufs", filesystemufs.Builtin),
 				"ods2":                 starlark.NewBuiltin("ods2", filesystemods2.Builtin),
+				"ods2_restore_image":   starlark.NewBuiltin("ods2_restore_image", filesystemods2.RestoreBuiltin),
 				"ultrix_label":         starlark.NewBuiltin("ultrix_label", filesystemultrix.Builtin),
 				"ckd_scan":             starlark.NewBuiltin("ckd_scan", filesystemckd.ScanBuiltin),
 				"ckd_volume":           starlark.NewBuiltin("ckd_volume", filesystemckd.VolumeBuiltin),
@@ -270,6 +294,9 @@ func predeclared() starlark.StringDict {
 				"xfs_lookup":           starlark.NewBuiltin("xfs_lookup", filesystemxfs.LookupBuiltin),
 				"xfs_build":            starlark.NewBuiltin("xfs_build", filesystemxfs.BuildBuiltin),
 				"sgi":                  starlark.NewBuiltin("sgi", filesystemsgi.Builtin),
+				"sun_label":            starlark.NewBuiltin("sun_label", sunlabel.Builtin),
+				"solaris_vtoc16":       starlark.NewBuiltin("solaris_vtoc16", sunlabel.VTOC16Builtin),
+				"sun_bootblock":        starlark.NewBuiltin("sun_bootblock", sunlabel.BootBuiltin),
 				"sgi_build":            starlark.NewBuiltin("sgi_build", filesystemsgi.BuildBuiltin),
 				"apm":                  starlark.NewBuiltin("apm", filesystemapm.Builtin),
 				"fat12":                starlark.NewBuiltin("fat12", filesystemfat.FAT12Builtin),

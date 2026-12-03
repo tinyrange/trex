@@ -6,6 +6,12 @@ import (
 	"j5.nz/cc/hypervisor"
 )
 
+const (
+	virtioGPUAddress = 0xfeb10000
+	virtioGPUSize    = 0x1000
+	virtioGPUIRQ     = 23
+)
+
 // Debugger stepping and ordinary execution must use the same device bus.
 func (p *pc) handleMMIO(ex hypervisor.X86Exit) error {
 	if ex.Size == 0 || ex.Size > 8 || uint64(ex.Size) > ^uint64(0)-ex.Address {
@@ -14,6 +20,9 @@ func (p *pc) handleMMIO(ex hypervisor.X86Exit) error {
 	ex.Address = p.cpuAddress(ex.Address)
 	if p.legacyDisplay && ex.Address >= legacyDisplayAddress && ex.Address+uint64(ex.Size) <= legacyDisplayAddress+legacyDisplaySize {
 		var value uint64
+		if ex.Write {
+			p.beforeRAMWrite(ex.Address, uint64(ex.Size))
+		}
 		for index := uint8(0); index < ex.Size; index++ {
 			if ex.Write {
 				p.ram[ex.Address+uint64(index)] = ex.Data[index]
@@ -32,11 +41,40 @@ func (p *pc) handleMMIO(ex hypervisor.X86Exit) error {
 	if p.nvme != nil && p.nvme.contains(ex.Address, ex.Size) {
 		return p.nvme.mmio(ex, p.cpu)
 	}
+	if p.virtioGPU != nil && p.virtioGPU.Contains(ex.Address, int(ex.Size)) {
+		if ex.Write {
+			var value uint64
+			for i := uint8(0); i < ex.Size; i++ {
+				value |= uint64(ex.Data[i]) << (8 * i)
+			}
+			return p.virtioGPU.Write(ex.Address, int(ex.Size), value)
+		}
+		value, err := p.virtioGPU.Read(ex.Address, int(ex.Size))
+		if err == nil {
+			p.cpu.CompleteMMIORead(value, uint32(ex.Size))
+		}
+		return err
+	}
 	if p.hpet != nil && ex.Address >= hpetAddress && ex.Address < hpetAddress+0x400 {
 		return p.hpet.mmio(ex, p.cpu, p.now())
 	}
 	if ex.Address >= inputAddress && ex.Address < inputAddress+0x1000 {
 		return p.input.mmio(ex, p.cpu)
+	}
+	// The PC BIOS decode window at the top of the 32-bit address space
+	// aliases the legacy E0000-FFFFF firmware bytes. Boot loaders scan this
+	// window for machine identification structures in protected mode.
+	const romBase = 0xfffe0000
+	if ex.Address >= romBase && ex.Address <= 1<<32-uint64(ex.Size) && len(p.ram) >= 1<<20 {
+		if !ex.Write {
+			var value uint64
+			offset := 0xe0000 + ex.Address - romBase
+			for i := uint8(0); i < ex.Size; i++ {
+				value |= uint64(p.ram[offset+uint64(i)]) << (i * 8)
+			}
+			p.cpu.CompleteMMIORead(value, uint32(ex.Size))
+		}
+		return nil
 	}
 	// Conventional physical space above installed low RAM is an unassigned
 	// bus range, not VGA. Win9x probes one page beyond reported RAM while

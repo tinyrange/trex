@@ -31,6 +31,9 @@ func (c *CPU) ra0(ra uint32) uint64 {
 }
 
 func (c *CPU) setCA(ca, ca32 bool) {
+	if c.legacySegments() {
+		ca, ca32 = ca32, false
+	}
 	c.XER &^= XERCA | XERCA32
 	if ca {
 		c.XER |= XERCA
@@ -41,6 +44,9 @@ func (c *CPU) setCA(ca, ca32 bool) {
 }
 
 func (c *CPU) setOV(ov, ov32 bool) {
+	if c.legacySegments() {
+		ov, ov32 = ov32, false
+	}
 	c.XER &^= XEROV | XEROV32
 	if ov {
 		c.XER |= XEROV | XERSO
@@ -437,6 +443,17 @@ func (c *CPU) exec19(w uint32) {
 		if ok {
 			c.nextPC = c.branchTarget(target)
 		}
+	case 50: // rfi, 32-bit PowerPC
+		if !c.legacySegments() {
+			c.illegal(w)
+			return
+		}
+		if !c.privileged() {
+			return
+		}
+		c.setMSR(c.SRR1 & 0x87c0ffff)
+		c.nextPC = uint64(uint32(c.SRR0)) &^ 3
+		c.resValid = false
 	case 18: // rfid
 		if !c.privileged() {
 			return
@@ -568,6 +585,11 @@ var accessSize31 = func() (t [1024]uint8) {
 	}
 	return
 }()
+
+func (c *CPU) legacySegments() bool {
+	version := c.m.cfg.PVR >> 16
+	return version == 1 || version == 3 // PowerPC 601 and 603
+}
 
 func (c *CPU) exec31(w uint32) {
 	// AS TX-form has a six-bit extended opcode (36); the preceding four
@@ -1033,11 +1055,95 @@ func (c *CPU) exec31(w uint32) {
 		}
 	case 86, 54, 278, 246, 982, 598, 854, 30, 62: // dcbf dcbst dcbt dcbtst icbi sync eieio wait
 	case 1014: // dcbz
-		ea := (c.ra0(ra) + c.GPR[rb]) &^ 127
-		for i := uint64(0); i < 128; i += 8 {
+		block := uint64(128)
+		if c.legacySegments() {
+			block = 32
+		}
+		ea := (c.ra0(ra) + c.GPR[rb]) &^ (block - 1)
+		for i := uint64(0); i < block; i += 8 {
 			if !c.Store(ea+i, 8, 0) {
 				return
 			}
+		}
+	case 107, 619: // POWER mul[o], signed 64-bit product in RT:MQ
+		if c.m.cfg.PVR>>16 != 1 {
+			c.illegal(w)
+			return
+		}
+		product := int64(int32(c.GPR[ra])) * int64(int32(c.GPR[rb]))
+		c.GPR[rt] = uint64(uint32(product >> 32))
+		c.SPR[0] = uint64(uint32(product))
+		if w&(1<<10) != 0 {
+			c.setOV(false, product != int64(int32(product)))
+		}
+		if rc {
+			c.setCR0(c.SPR[0])
+		}
+	case 363, 875: // POWER divs[o]: quotient in RT, remainder in MQ
+		if c.m.cfg.PVR>>16 != 1 {
+			c.illegal(w)
+			return
+		}
+		dividend, divisor := int64(int32(c.GPR[ra])), int64(int32(c.GPR[rb]))
+		overflow := divisor == 0 || dividend == math.MinInt32 && divisor == -1
+		if !overflow {
+			c.GPR[rt] = uint64(uint32(dividend / divisor))
+			c.SPR[0] = uint64(uint32(dividend % divisor))
+		}
+		if w&(1<<10) != 0 {
+			c.setOV(false, overflow)
+		}
+		if rc {
+			c.setCR0(c.GPR[rt])
+		}
+	case 277: // POWER lscbx, retained on the 601
+		if c.m.cfg.PVR>>16 != 1 {
+			c.illegal(w)
+			return
+		}
+		ea := c.ra0(ra) + c.GPR[rb]
+		count := int(c.XER & 127)
+		match := false
+		loaded := 0
+		for loaded < count && !match {
+			b, ok := c.Load(ea+uint64(loaded), 1)
+			if !ok {
+				return
+			}
+			reg := (int(rt) + loaded/4) & 31
+			shift := uint(24 - 8*(loaded%4))
+			if reg != int(rb) && (ra == 0 || reg != int(ra)) {
+				c.GPR[reg] = uint64(uint32(c.GPR[reg])&^(0xff<<shift) | uint32(b)<<shift)
+			}
+			loaded++
+			match = byte(b) == byte(c.XER>>8)
+		}
+		c.XER = c.XER&^127 | uint64(loaded)
+		if w&1 != 0 {
+			flags := uint32(c.XER>>31) & 1
+			if match {
+				flags |= 2
+			}
+			c.SetCRField(0, flags)
+		}
+	case 210, 242, 595, 659: // mtsr, mtsrin, mfsr, mfsrin
+		if !c.legacySegments() {
+			c.illegal(w)
+			return
+		}
+		if !c.privileged() {
+			return
+		}
+		xo := (w >> 1) & 1023
+		segment := int(ra) & 15
+		if xo == 242 || xo == 659 {
+			segment = int(uint32(c.GPR[rb]) >> 28)
+		}
+		if xo == 210 || xo == 242 {
+			c.segmentRegisters[segment] = uint32(c.GPR[rt])
+			c.tlbGen++
+		} else {
+			c.GPR[rt] = uint64(c.segmentRegisters[segment])
 		}
 	case 402: // slbmte
 		if !c.privileged() {
@@ -1097,6 +1203,17 @@ func (c *CPU) exec31(w uint32) {
 			v |= 1
 		}
 		c.SetCRField(0, v)
+	case 306: // tlbie, broadcast a classic PowerPC invalidation
+		if !c.legacySegments() {
+			c.illegal(w)
+			return
+		}
+		if c.privileged() {
+			for _, cpu := range c.m.CPUs {
+				cpu.tlbGen++
+			}
+			c.sync = true
+		}
 	case 274, 566: // tlbiel, tlbsync: translation caches are host-owned
 		if c.privileged() {
 			c.tlbGen++
@@ -1464,6 +1581,15 @@ func (c *CPU) mfspr(n int) (uint64, bool) {
 		c.program(ProgPrivileged)
 		return 0, false
 	}
+	if c.m.cfg.PVR>>16 == 1 {
+		sec, ns := c.rtc601()
+		switch n {
+		case 4, 20:
+			return uint64(sec), true
+		case 5, 21:
+			return uint64(ns), true
+		}
+	}
 	switch n {
 	case 1:
 		return c.XER, true
@@ -1513,6 +1639,18 @@ func (c *CPU) mfspr(n int) (uint64, bool) {
 	return v, true
 }
 
+// The 601 has an eight-bit compare byte used by lscbx. AS additionally
+// preserves decimal carries and condition/type fields across XER restores.
+func (m *Machine) xerWriteMask() uint64 {
+	if m.as {
+		return 0x0000ffffffff007f
+	}
+	if m.cfg.PVR>>16 == 1 {
+		return XERSO | XEROV | XERCA | 0xff7f
+	}
+	return XERSO | XEROV | XERCA | XEROV32 | XERCA32 | 0x7f
+}
+
 // mtspr writes an SPR. Only DEC changes interrupt timing (SetDEC ends the
 // unchecked run); the others are plain state.
 func (c *CPU) mtspr(n int, v uint64) {
@@ -1520,15 +1658,19 @@ func (c *CPU) mtspr(n int, v uint64) {
 		c.program(ProgPrivileged)
 		return
 	}
+	if c.m.cfg.PVR>>16 == 1 && (n == 20 || n == 21) {
+		sec, ns := c.rtc601()
+		if n == 20 {
+			sec = uint32(v)
+		} else {
+			ns = uint32(v) & 0x3fffff80
+		}
+		c.rtcOffsetNS = int64(sec)*1000000000 + int64(ns) - c.elapsedNS()
+		return
+	}
 	switch n {
 	case 1:
-		if c.m.as {
-			// AS keeps decimal carries and condition/type fields, including
-			// FXCC, across explicit XER save/restore. Bits0:15 are reserved.
-			c.XER = v & 0x0000ffffffff007f
-		} else {
-			c.XER = v & (XERSO | XEROV | XERCA | XEROV32 | XERCA32 | 0x7f)
-		}
+		c.XER = v & c.m.xerWriteMask()
 	// These fields mirror their SPR map entries for native blocks.
 	case 848:
 		c.icOffset = v - c.Instructions
@@ -1563,6 +1705,9 @@ func (c *CPU) mtspr(n int, v uint64) {
 	case 272, 273, 274, 275:
 		c.SPRG[n-272] = v
 	default:
+		if (c.m.cfg.PVR>>16 == 3 && n >= 528 && n <= 543) || (c.legacySegments() && n == 25) {
+			c.tlbGen++
+		}
 		if _, ok := c.SPR[n]; !ok && c.m.eventRoom() {
 			c.m.Event("spr-write", c, fmt.Sprintf("%d=%x", n, v))
 		}
@@ -1634,6 +1779,20 @@ func (c *CPU) exec63(w uint32) {
 	}
 	t, a, b, cc := (w>>21)&31, (w>>16)&31, (w>>11)&31, (w>>6)&31
 	fa, fb, fc := math.Float64frombits(c.FPR[a]), math.Float64frombits(c.FPR[b]), math.Float64frombits(c.FPR[cc])
+	if c.m.cfg.PVR>>16 == 1 {
+		op := (w >> 1) & 31
+		switch op {
+		case 18, 20, 21:
+			c.arithmetic601(w, op, fa, fb, 0)
+			return
+		case 25:
+			c.arithmetic601(w, op, fa, fc, 0)
+			return
+		case 28, 29, 30, 31:
+			c.arithmetic601(w, op, fa, fc, fb)
+			return
+		}
+	}
 	set := func(v float64) { c.FPR[t] = math.Float64bits(v) }
 	switch (w >> 1) & 0x1f {
 	case 18:
@@ -1717,14 +1876,38 @@ func (c *CPU) exec63(w uint32) {
 	case 583: // mffs
 		c.FPR[t] = c.FPSCR
 	case 711: // mtfsf
-		c.FPSCR = c.FPR[b] & 0xffffffff
+		fields := w >> 17 & 255
+		var mask uint64
+		for i := uint(0); i < 8; i++ {
+			if fields&(1<<i) != 0 {
+				mask |= uint64(15) << (4 * i)
+			}
+		}
+		c.FPSCR = c.FPSCR&^mask | c.FPR[b]&mask
+		c.fpSummaries()
+		c.fpRecord(w)
 	case 70: // mtfsb0 (VX/FEX are read-only summaries)
 		if t != 1 && t != 2 {
 			c.FPSCR &^= uint64(1) << (31 - t)
 		}
 		c.fpSummaries()
 		c.fpRecord(w)
-	case 38, 134, 64: // mtfsb1 mtfsfi mcrfs: exceptions are not modelled
+	case 38: // mtfsb1
+		if t != 1 && t != 2 {
+			c.FPSCR |= uint64(1) << (31 - t)
+		}
+		c.fpSummaries()
+		c.fpRecord(w)
+	case 134: // mtfsfi
+		shift := 28 - (w>>23&7)*4
+		c.FPSCR = c.FPSCR&^(uint64(15)<<shift) | uint64(w>>12&15)<<shift
+		c.fpSummaries()
+		c.fpRecord(w)
+	case 64: // mcrfs copies a field and clears the exception bits it contains.
+		shift := (7 - (w >> 18 & 7)) * 4
+		c.SetCRField(uint(w>>23&7), uint32(c.FPSCR>>shift)&15)
+		c.FPSCR &^= uint64(15) << shift & (fpsFX | fpsOX | fpsUX | fpsXX | (1 << 26) | 0x01f80700)
+		c.fpSummaries()
 	default:
 		c.illegal(w)
 	}

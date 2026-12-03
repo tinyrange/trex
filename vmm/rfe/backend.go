@@ -11,10 +11,13 @@ import (
 	"go.starlark.net/starlark"
 )
 
-type Backend struct{ OverlayLimit int64 }
+type Backend struct {
+	OverlayLimit int64
+	UEFI         bool
+}
 
 func (b *Backend) pc() *cc.Backend {
-	return &cc.Backend{CPUFactory: newCPU, Name: "rfe.v1", OverlayLimit: b.OverlayLimit}
+	return &cc.Backend{CPUFactory: newCPU, Name: "rfe.v1", OverlayLimit: b.OverlayLimit, UEFI: b.UEFI, PCIISABridge: b.UEFI}
 }
 func (*Backend) ID() string                                     { return "rfe.v1" }
 func (b *Backend) Capabilities() []string                       { return b.pc().Capabilities() }
@@ -37,11 +40,12 @@ func Builtins() starlark.StringDict {
 
 func backendBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	limit := int64(256 << 20)
-	if err := starlark.UnpackArgs("rfe.backend", args, kwargs, "overlay_limit?", &limit); err != nil {
+	uefi := false
+	if err := starlark.UnpackArgs("rfe.backend", args, kwargs, "overlay_limit?", &limit, "uefi?", &uefi); err != nil {
 		return nil, err
 	}
 	if limit <= 0 {
 		return nil, fmt.Errorf("rfe.backend: overlay_limit must be positive")
 	}
-	return &Backend{OverlayLimit: limit}, nil
+	return &Backend{OverlayLimit: limit, UEFI: uefi}, nil
 }

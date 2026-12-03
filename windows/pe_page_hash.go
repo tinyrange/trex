@@ -1,7 +1,7 @@
 package windows
 
 import (
-	"crypto/sha256"
+	"crypto"
 	"encoding/asn1"
 	"encoding/binary"
 )
@@ -11,9 +11,13 @@ import (
 // This implementation uses trex's validated PE ranges and DER constructors.
 var spcPageHashV2OID = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 2, 3, 2}
 
-func pePageHashImageData(hashes []byte) []byte {
+func pePageHashImageData(hashes []byte, algorithm peDigest) []byte {
 	classID := []byte{0xa6, 0xb5, 0x86, 0xd5, 0xb4, 0xa1, 0x24, 0x66, 0xae, 0x05, 0xa2, 0x17, 0xda, 0x8e, 0x60, 0xd6}
-	serialized := signingSet(signingAttribute(spcPageHashV2OID, signingTLV(4, hashes)))
+	oid := spcPageHashV2OID
+	if algorithm.hash == crypto.SHA1 {
+		oid = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 2, 3, 1}
+	}
+	serialized := signingSet(signingAttribute(oid, signingTLV(4, hashes)))
 	moniker := signingTLV(0xa1, append(signingTLV(4, classID), signingTLV(4, serialized)...))
 	return signingSequence([]byte{3, 1, 0}, signingTLV(0xa0, moniker))
 }
@@ -23,6 +27,10 @@ func pePageHashImageData(hashes []byte) []byte {
 // than zeroed, so a normal first page hashes 4096-12 bytes. Section tails are
 // zero-padded; the final entry records the last raw section end with a zero hash.
 func pePageHashes(data []byte) ([]byte, error) {
+	return pePageHashesWithDigest(data, peSHA256)
+}
+
+func pePageHashesWithDigest(data []byte, algorithm peDigest) ([]byte, error) {
 	ranges, err := authenticodePERanges(data)
 	if err != nil {
 		return nil, err
@@ -42,7 +50,7 @@ func pePageHashes(data []byte) ([]byte, error) {
 	}
 	for at := 0; at < headerSize; at += pageSize {
 		end := min(at+pageSize, headerSize)
-		h := sha256.New()
+		h := algorithm.hash.New()
 		for _, r := range ranges {
 			if r.offset >= headerSize {
 				break
@@ -62,13 +70,13 @@ func pePageHashes(data []byte) ([]byte, error) {
 		}
 		for at := r.offset; at < r.offset+r.size; at += pageSize {
 			end := min(at+pageSize, r.offset+r.size)
-			h := sha256.New()
+			h := algorithm.hash.New()
 			h.Write(data[at:end])
 			h.Write(zero[:pageSize-(end-at)])
 			add(at, h.Sum(nil))
 			last = end
 		}
 	}
-	add(last, make([]byte, sha256.Size))
+	add(last, make([]byte, algorithm.hash.Size()))
 	return result, nil
 }

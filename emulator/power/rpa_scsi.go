@@ -151,7 +151,7 @@ func (m *Machine) rpaSCSI(q *commandResponseQueue, p *rpaEndpoint, iu []byte) ([
 				result = command.Result()
 			}
 		} else {
-			result, err = p.optical.ExecuteWithData(0, cdb, data)
+			result, err = p.optical.ExecuteDataFrom(0, cdb, data)
 			outAccepted = (cdb[0] == 0x15 || cdb[0] == 0x55) && result.Status == 0
 		}
 		if err != nil {

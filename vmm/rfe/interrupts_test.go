@@ -60,3 +60,26 @@ func TestPITMode3DecrementsTwicePerInputClock(t *testing.T) {
 		t.Fatal("mode 2 count")
 	}
 }
+
+func TestPITReadBackStatusAndModeZeroCount(t *testing.T) {
+	c := &cpu{}
+	c.deviceOut(0x43, 0x30)
+	c.deviceOut(0x43, 0xe2)
+	if status, _ := c.deviceIn(0x40); status != 0x70 {
+		t.Fatalf("unloaded mode 0 status = %#x", status)
+	}
+	c.deviceOut(0x40, 0xff)
+	c.deviceOut(0x40, 0xff)
+	c.pit.readBack(0xc2, c.pit.start.Add(time.Millisecond))
+	status, _ := c.deviceIn(0x40)
+	lo, _ := c.deviceIn(0x40)
+	c.pit.readBack(0xc2, c.pit.start.Add(time.Second))
+	terminal, _ := c.deviceIn(0x40)
+	hi, _ := c.deviceIn(0x40)
+	if status != 0x30 || terminal != 0xb0 || uint16(hi)<<8|uint16(lo) != 65535-1193 {
+		t.Fatalf("status %#x, terminal %#x, latched count %#02x%02x", status, terminal, hi, lo)
+	}
+	if got := c.pit.count(c.pit.start.Add(time.Second)); got != uint16((65535-1193182)&65535) {
+		t.Fatalf("mode 0 counter after terminal count = %#x", got)
+	}
+}

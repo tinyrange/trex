@@ -2,6 +2,7 @@
 package ramfb
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"image"
@@ -26,16 +27,11 @@ func Capture(memory []byte) (*image.RGBA, error) {
 // CaptureInto reuses an exclusively owned destination when it has room.
 // Like Capture, it requires the guest to remain stopped while reading pixels.
 func CaptureInto(memory []byte, dst *image.RGBA) (*image.RGBA, error) {
-	if len(memory) < Pixels || binary.LittleEndian.Uint32(memory) != Magic || binary.LittleEndian.Uint32(memory[4:]) == 0 {
-		return nil, nil
+	layout, err := readLayout(memory)
+	if err != nil || layout.width == 0 {
+		return nil, err
 	}
-	w := uint64(binary.LittleEndian.Uint32(memory[8:]))
-	h := uint64(binary.LittleEndian.Uint32(memory[12:]))
-	stride := uint64(binary.LittleEndian.Uint32(memory[16:]))
-	format := binary.LittleEndian.Uint32(memory[20:])
-	if !validPixelLayout(w, h, stride, format, len(memory)-Pixels) {
-		return nil, fmt.Errorf("invalid shared framebuffer layout")
-	}
+	w, h, stride, format := layout.width, layout.height, layout.stride, layout.format
 	rect := image.Rect(0, 0, int(w), int(h))
 	out := dst
 	if out == nil || cap(out.Pix) < int(w*h*4) {
@@ -66,6 +62,42 @@ func CaptureInto(memory []byte, dst *image.RGBA) (*image.RGBA, error) {
 	}
 	compositeCursor(out, memory)
 	return out, nil
+}
+
+type layout struct {
+	width, height, stride uint64
+	format                uint32
+}
+
+func readLayout(memory []byte) (layout, error) {
+	if len(memory) < Pixels || binary.LittleEndian.Uint32(memory) != Magic || binary.LittleEndian.Uint32(memory[4:]) == 0 {
+		return layout{}, nil
+	}
+	l := layout{
+		width:  uint64(binary.LittleEndian.Uint32(memory[8:])),
+		height: uint64(binary.LittleEndian.Uint32(memory[12:])),
+		stride: uint64(binary.LittleEndian.Uint32(memory[16:])),
+		format: binary.LittleEndian.Uint32(memory[20:]),
+	}
+	if !validPixelLayout(l.width, l.height, l.stride, l.format, len(memory)-Pixels) {
+		return layout{}, fmt.Errorf("invalid shared framebuffer layout")
+	}
+	return l, nil
+}
+
+// Snapshot copies the active raster and cursor while the CPU is stopped.
+// Reusing the last snapshot permits a cheap comparison on static desktops.
+// A nil result means that another display device owns scanout.
+func Snapshot(memory, previous []byte) ([]byte, bool, error) {
+	l, err := readLayout(memory)
+	if err != nil || l.width == 0 {
+		return nil, false, err
+	}
+	active := memory[:Pixels+l.height*l.stride]
+	if bytes.Equal(active, previous) {
+		return previous, false, nil
+	}
+	return append(previous[:0], active...), true, nil
 }
 
 func validPixelLayout(w, h, stride uint64, format uint32, available int) bool {

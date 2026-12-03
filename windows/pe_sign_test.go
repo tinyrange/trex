@@ -117,6 +117,11 @@ func unmarshalSigningTest(t *testing.T, data []byte, value any) {
 
 func verifySigningTest(t *testing.T, signed []byte, identity *peSigningIdentity) []byte {
 	t.Helper()
+	return verifySigningDigest(t, signed, identity, peSHA256)
+}
+
+func verifySigningDigest(t *testing.T, signed []byte, identity *peSigningIdentity, digest peDigest) []byte {
+	t.Helper()
 	image, err := pe.NewFile(bytes.NewReader(signed))
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +153,7 @@ func verifySigningTest(t *testing.T, signed []byte, identity *peSigningIdentity)
 	}
 	var sd testSignedData
 	unmarshalSigningTest(t, outer.Content.Bytes, &sd)
-	if sd.Version != 1 || len(sd.Signers) != 1 || len(sd.Algorithms) != 1 || !sd.Algorithms[0].Algorithm.Equal(sha256OID) || !sd.Content.Type.Equal(spcIndirectOID) {
+	if sd.Version != 1 || len(sd.Signers) != 1 || len(sd.Algorithms) != 1 || !sd.Algorithms[0].Algorithm.Equal(digest.oid) || !sd.Content.Type.Equal(spcIndirectOID) {
 		t.Fatal("invalid SignedData")
 	}
 	certificates, err := x509.ParseCertificates(sd.Certificates.Bytes)
@@ -163,22 +168,22 @@ func verifySigningTest(t *testing.T, signed []byte, identity *peSigningIdentity)
 		t.Fatal("missing signing certificate")
 	}
 	si := sd.Signers[0]
-	if si.Version != 1 || !bytes.Equal(si.IssuerSerial.Issuer.FullBytes, identity.certificate.RawIssuer) || si.IssuerSerial.Serial.Cmp(identity.certificate.SerialNumber) != 0 || !si.Algorithm.Algorithm.Equal(sha256OID) || !si.Encryption.Algorithm.Equal(rsaEncryptionOID) {
+	if si.Version != 1 || !bytes.Equal(si.IssuerSerial.Issuer.FullBytes, identity.certificate.RawIssuer) || si.IssuerSerial.Serial.Cmp(identity.certificate.SerialNumber) != 0 || !si.Algorithm.Algorithm.Equal(digest.oid) || !si.Encryption.Algorithm.Equal(rsaEncryptionOID) {
 		t.Fatal("invalid signer identity or algorithms")
 	}
 	attrsDER := append([]byte(nil), si.Attrs.FullBytes...)
 	attrsDER[0] = 0x31
-	if err := identity.certificate.CheckSignature(x509.SHA256WithRSA, attrsDER, si.Signature); err != nil {
+	if err := rsa.VerifyPKCS1v15(&identity.key.PublicKey, digest.hash, digest.sum(attrsDER), si.Signature); err != nil {
 		t.Fatalf("RSA signature verification: %v", err)
 	}
 	badSignature := bytes.Clone(si.Signature)
 	badSignature[len(badSignature)-1] ^= 1
-	if err := identity.certificate.CheckSignature(x509.SHA256WithRSA, attrsDER, badSignature); err == nil {
+	if err := rsa.VerifyPKCS1v15(&identity.key.PublicKey, digest.hash, digest.sum(attrsDER), badSignature); err == nil {
 		t.Fatal("accepted modified RSA signature")
 	}
 	badAttributes := bytes.Clone(attrsDER)
 	badAttributes[len(badAttributes)-1] ^= 1
-	if err := identity.certificate.CheckSignature(x509.SHA256WithRSA, badAttributes, si.Signature); err == nil {
+	if err := rsa.VerifyPKCS1v15(&identity.key.PublicKey, digest.hash, digest.sum(badAttributes), si.Signature); err == nil {
 		t.Fatal("accepted modified signed attributes")
 	}
 	var attrs []testAttribute
@@ -188,7 +193,7 @@ func verifySigningTest(t *testing.T, signed []byte, identity *peSigningIdentity)
 	}
 	var indirectRaw asn1.RawValue
 	unmarshalSigningTest(t, sd.Content.Content.Bytes, &indirectRaw)
-	contentHash := sha256.Sum256(indirectRaw.Bytes)
+	contentHash := digest.sum(indirectRaw.Bytes)
 	seen := map[string]bool{}
 	for _, attr := range attrs {
 		if seen[attr.Type.String()] || len(attr.Values) != 1 {
@@ -217,13 +222,45 @@ func verifySigningTest(t *testing.T, signed []byte, identity *peSigningIdentity)
 	}
 	var indirect testIndirect
 	unmarshalSigningTest(t, indirectRaw.FullBytes, &indirect)
-	if !indirect.Data.Type.Equal(spcPEImageOID) || !indirect.Digest.Algorithm.Algorithm.Equal(sha256OID) {
+	if !indirect.Data.Type.Equal(spcPEImageOID) || !indirect.Digest.Algorithm.Algorithm.Equal(digest.oid) {
 		t.Fatal("invalid indirect data")
 	}
 	if !bytes.Equal(indirect.Data.Value.FullBytes, []byte{0x30, 9, 3, 1, 0, 0xa0, 4, 0xa2, 2, 0x80, 0}) {
 		t.Fatal("unexpected SpcPeImageData encoding")
 	}
 	return indirect.Digest.Value
+}
+
+func TestLegacySHA1PESigning(t *testing.T) {
+	thread := &starlark.Thread{Name: "legacy-signing"}
+	value, err := starlark.Call(thread, Builtins()["test_signing_identity"], starlark.Tuple{
+		starlark.String("Windows 7 display"), starlark.MakeInt64(1700000000), starlark.MakeInt64(2000000000),
+	}, []starlark.Tuple{{starlark.String("digest"), starlark.String("sha1")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := value.(*peSigningIdentity)
+	if id.certificate.SignatureAlgorithm != x509.SHA1WithRSA {
+		t.Fatal("legacy identity does not carry a SHA-1 certificate")
+	}
+	signed, err := signPEWithDigest(signingTestPE(0x8664), id, false, false, peSHA1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := verifySigningDigest(t, signed, id, peSHA1)
+	layout, err := signingPELayout(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tamper := range []bool{false, true} {
+		if tamper {
+			signed[0x210] ^= 1
+		}
+		got, err := peSigningDigestWithHash(signed, layout, peSHA1)
+		if err != nil || bytes.Equal(got, digest) == tamper {
+			t.Fatalf("wrong SHA-1 image digest, tampered=%t, err=%v", tamper, err)
+		}
+	}
 }
 
 func TestPESignAuthenticode(t *testing.T) {
