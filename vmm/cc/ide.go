@@ -109,7 +109,9 @@ func (d *ide) readSector() error {
 func (d *ide) command(command byte) error {
 	// SLEEP exits only through reset, not by accepting the next command.
 	// Status reads may acknowledge its completion interrupt in the meantime.
-	if d.sleeping {
+	// No device responds at unit one. A probe there must leave unit zero
+	// ready when the driver selects it again.
+	if d.sleeping || d.task[6]&0x10 != 0 {
 		return nil
 	}
 	d.commands++
@@ -124,10 +126,6 @@ func (d *ide) command(command byte) error {
 	d.identify = false
 	d.write = false
 	d.dmaPending = false
-	if d.task[6]&0x10 != 0 {
-		d.task[7] = 0
-		return nil
-	}
 	switch {
 	case command == 0xec:
 		clear(d.buffer[:])
@@ -312,7 +310,7 @@ func (d *ide) io(ex hypervisor.X86Exit) error {
 		return nil
 	}
 	for i := range ex.Data {
-		if d.task[7]&8 == 0 || d.remaining == 0 {
+		if d.status()&8 == 0 || d.remaining == 0 {
 			if !ex.Write {
 				ex.Data[i] = 0xff
 			}

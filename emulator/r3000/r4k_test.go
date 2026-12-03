@@ -94,12 +94,12 @@ func TestIP24WD33C93LatchesInitiatorIDOnReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	write := func(reg, value byte) {
-		m.scsi.port(m, false, reg, true)
-		m.scsi.port(m, true, value, true)
+		m.scsi.Port(m, false, reg, true)
+		m.scsi.Port(m, true, value, true)
 	}
 	read := func(reg byte) byte {
-		m.scsi.port(m, false, reg, true)
-		return byte(m.scsi.port(m, true, 0, false))
+		m.scsi.Port(m, false, reg, true)
+		return byte(m.scsi.Port(m, true, 0, false))
 	}
 
 	write(0, 0x0f) // Own ID 7, advanced features enabled.
@@ -147,12 +147,12 @@ func TestIP24WD33C93WriteDataPhaseThroughHPC3(t *testing.T) {
 		t.Fatal(err)
 	}
 	write := func(reg, val byte) {
-		m.scsi.port(m, false, reg, true)
-		m.scsi.port(m, true, val, true)
+		m.scsi.Port(m, false, reg, true)
+		m.scsi.Port(m, true, val, true)
 	}
 	readStatus := func() uint32 {
-		m.scsi.port(m, false, wdStatus, true)
-		return m.scsi.port(m, true, 0, false)
+		m.scsi.Port(m, false, wdStatus, true)
+		return m.scsi.Port(m, true, 0, false)
 	}
 	write(0, 7)
 	write(21, 1)
@@ -182,8 +182,8 @@ func TestIP24WD33C93WriteDataPhaseThroughHPC3(t *testing.T) {
 	if _, err := disk.ReadAt(dest[:], 1024); err != nil || !bytes.Equal(dest[:], data) {
 		t.Fatalf("disk write did not commit, read error: %v", err)
 	}
-	if got := readStatus(); got != 0x1b || m.scsi.scsiStatus != 0 || m.dma.control&hpc3Active != 0 {
-		t.Fatalf("write phase status %#x, SCSI status %#x, DMA %#x", got, m.scsi.scsiStatus, m.dma.control)
+	if got := readStatus(); got != 0x1b || m.scsi.Status() != 0 || m.dma.control&hpc3Active != 0 {
+		t.Fatalf("write phase status %#x, SCSI status %#x, DMA %#x", got, m.scsi.Status(), m.dma.control)
 	}
 
 	// A larger guest write can exhaust the WD transfer count before the
@@ -202,15 +202,15 @@ func TestIP24WD33C93WriteDataPhaseThroughHPC3(t *testing.T) {
 		write(wdCommand, 8)
 	}
 	startBurst(ip24RAMBase + 0x2000)
-	if got := readStatus(); got != 0x48 || m.scsi.reg[16] != 0x46 {
-		t.Fatalf("short combined transfer status %#x, phase %#x", got, m.scsi.reg[16])
+	if got := readStatus(); got != 0x48 || m.scsi.Registers[16] != 0x46 {
+		t.Fatalf("short combined transfer status %#x, phase %#x", got, m.scsi.Registers[16])
 	}
 	if _, err := disk.ReadAt(dest[:], 0); err != nil || !bytes.Equal(dest[:], make([]byte, 512)) {
 		t.Fatalf("short transfer changed the disk, read error: %v", err)
 	}
 	startBurst(ip24RAMBase + 0x2200)
-	if got := readStatus(); got != 0x16 || m.scsi.scsiStatus != 0 {
-		t.Fatalf("resumed transfer status %#x, SCSI status %#x", got, m.scsi.scsiStatus)
+	if got := readStatus(); got != 0x16 || m.scsi.Status() != 0 {
+		t.Fatalf("resumed transfer status %#x, SCSI status %#x", got, m.scsi.Status())
 	}
 	for offset := int64(0); offset < 1024; offset += 512 {
 		if _, err := disk.ReadAt(dest[:], offset); err != nil || !bytes.Equal(dest[:], data) {

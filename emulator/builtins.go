@@ -14,6 +14,7 @@ import (
 	"github.com/tinyrange/trex/emulator/r3000"
 	"github.com/tinyrange/trex/emulator/s390"
 	"github.com/tinyrange/trex/emulator/shell"
+	"github.com/tinyrange/trex/emulator/sun386i"
 	"github.com/tinyrange/trex/emulator/uefi"
 	"github.com/tinyrange/trex/emulator/vax"
 	"github.com/tinyrange/trex/emulator/x86"
@@ -32,6 +33,7 @@ func Builtins() starlark.StringDict {
 	values["processor"] = starlark.NewBuiltin("processor", processor.Builtin)
 	values["uefi"] = starlark.NewBuiltin("uefi", uefi.Builtin)
 	values["s390"] = starlark.NewBuiltin("s390", s390.Builtin)
+	values["sun386i"] = starlark.NewBuiltin("sun386i", sun386i.Builtin)
 	values["power"] = starlark.NewBuiltin("power", power.Builtin)
 	values["vax"] = starlark.NewBuiltin("vax", vax.Builtin)
 	values["r3000"] = starlark.NewBuiltin("r3000", r3000.Builtin)

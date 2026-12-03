@@ -80,7 +80,7 @@ func transfer(memory, data []byte, write bool) (int, error) {
 	}
 	return n, nil
 }
-func (c *memoryChannel) operation(data []byte, write bool) (int, error) {
+func (c *memoryChannel) operation(data []byte, write, wait bool) (int, error) {
 	if len(data) == 0 {
 		return 0, nil
 	}
@@ -113,6 +113,9 @@ func (c *memoryChannel) operation(data []byte, write bool) (int, error) {
 		if err != nil || n != 0 {
 			return n, err
 		}
+		if !wait {
+			return 0, channel.ErrWouldBlock
+		}
 		timer := time.NewTimer(5 * time.Millisecond)
 		select {
 		case <-c.driver.ctx.Done():
@@ -122,7 +125,11 @@ func (c *memoryChannel) operation(data []byte, write bool) (int, error) {
 		}
 	}
 }
-func (c *memoryChannel) Read(data []byte) (int, error) { return c.operation(data, false) }
+func (c *memoryChannel) Read(data []byte) (int, error) { return c.operation(data, false, true) }
+
+func (c *memoryChannel) ReadAvailable(data []byte) (int, error) {
+	return c.operation(data, false, false)
+}
 
 func (p *pc) serialTransfer(data []byte, write bool) (int, error) {
 	u := &p.serial
@@ -147,7 +154,7 @@ func (p *pc) serialTransfer(data []byte, write bool) (int, error) {
 func (c *memoryChannel) Write(data []byte) (int, error) {
 	written := 0
 	for written < len(data) {
-		n, err := c.operation(data[written:], true)
+		n, err := c.operation(data[written:], true, true)
 		written += n
 		if err != nil {
 			return written, err

@@ -48,6 +48,8 @@ import (
 	"github.com/tinyrange/trex/archive/sfp"
 	"github.com/tinyrange/trex/archive/simh"
 	"github.com/tinyrange/trex/archive/stuffit"
+	"github.com/tinyrange/trex/archive/sunbar"
+	"github.com/tinyrange/trex/archive/svr4pkg"
 	"github.com/tinyrange/trex/archive/szdd"
 	"github.com/tinyrange/trex/archive/tome"
 	"github.com/tinyrange/trex/archive/udif"
@@ -90,6 +92,7 @@ import (
 	filesystemopenbsd "github.com/tinyrange/trex/filesystem/openbsd"
 	filesystemrawcd "github.com/tinyrange/trex/filesystem/rawcd"
 	filesystemsgi "github.com/tinyrange/trex/filesystem/sgi"
+	"github.com/tinyrange/trex/filesystem/sunlabel"
 	filesystemudf "github.com/tinyrange/trex/filesystem/udf"
 	filesystemufs "github.com/tinyrange/trex/filesystem/ufs"
 	filesystemultrix "github.com/tinyrange/trex/filesystem/ultrix"
@@ -196,6 +199,8 @@ func predeclared() starlark.StringDict {
 				"c2r":                 starlark.NewBuiltin("c2r", c2r.Builtin),
 				"c2r_database":        starlark.NewBuiltin("c2r_database", c2r.DatabaseBuiltin),
 				"udif":                starlark.NewBuiltin("udif", udif.Builtin),
+				"sun_bar":             starlark.NewBuiltin("sun_bar", sunbar.Builtin),
+				"svr4_pkgmap":         starlark.NewBuiltin("svr4_pkgmap", svr4pkg.Builtin),
 				"cpio":                starlark.NewBuiltin("cpio", cpio.Builtin),
 				"cpio_trailing":       starlark.NewBuiltin("cpio_trailing", cpio.TrailingBuiltin),
 				"cpio_build":          starlark.NewBuiltin("cpio_build", cpio.BuildBuiltin),
@@ -289,6 +294,9 @@ func predeclared() starlark.StringDict {
 				"xfs_lookup":           starlark.NewBuiltin("xfs_lookup", filesystemxfs.LookupBuiltin),
 				"xfs_build":            starlark.NewBuiltin("xfs_build", filesystemxfs.BuildBuiltin),
 				"sgi":                  starlark.NewBuiltin("sgi", filesystemsgi.Builtin),
+				"sun_label":            starlark.NewBuiltin("sun_label", sunlabel.Builtin),
+				"solaris_vtoc16":       starlark.NewBuiltin("solaris_vtoc16", sunlabel.VTOC16Builtin),
+				"sun_bootblock":        starlark.NewBuiltin("sun_bootblock", sunlabel.BootBuiltin),
 				"sgi_build":            starlark.NewBuiltin("sgi_build", filesystemsgi.BuildBuiltin),
 				"apm":                  starlark.NewBuiltin("apm", filesystemapm.Builtin),
 				"fat12":                starlark.NewBuiltin("fat12", filesystemfat.FAT12Builtin),

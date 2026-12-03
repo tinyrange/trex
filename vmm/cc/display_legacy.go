@@ -37,6 +37,7 @@ func (p *pc) legacyDisplayIO(ex hypervisor.X86Exit) error {
 		return fmt.Errorf("invalid legacy display activation")
 	}
 	if !p.legacyDisplay {
+		p.beforeRAMWrite(legacyDisplayAddress, legacyDisplaySize)
 		clear(p.ram[legacyDisplayAddress : legacyDisplayAddress+legacyDisplaySize])
 		p.legacyDisplay = true
 		binary.LittleEndian.PutUint32(p.displayMemory(), ramfb.Magic)

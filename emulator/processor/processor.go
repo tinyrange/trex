@@ -8,16 +8,23 @@ import (
 	"io"
 	"strings"
 
+	blockstar "github.com/tinyrange/trex/block/star"
 	"github.com/tinyrange/trex/emulator/amd64"
 	"github.com/tinyrange/trex/emulator/arm64"
 	"github.com/tinyrange/trex/emulator/cpu"
 	"github.com/tinyrange/trex/emulator/linux"
+	"github.com/tinyrange/trex/emulator/m68k"
+	"github.com/tinyrange/trex/emulator/sparc"
+	"github.com/tinyrange/trex/emulator/sun2"
+	"github.com/tinyrange/trex/emulator/sun3"
+	"github.com/tinyrange/trex/emulator/sun4"
 	"github.com/tinyrange/trex/storage"
 	starfile "github.com/tinyrange/trex/storage/star"
 	"go.starlark.net/starlark"
 )
 
 type value struct {
+	bus    cpu.Memory
 	cpu    cpu.Processor
 	memory *cpu.AddressSpace
 	plugin *starlark.Dict
@@ -42,8 +49,17 @@ func (*value) Type() string          { return "emulator.processor" }
 func (*value) Freeze()               {}
 func (*value) Truth() starlark.Bool  { return starlark.True }
 func (*value) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: emulator.processor") }
-func (*value) AttrNames() []string {
-	return []string{"architecture", "plugin", "stdout", "stderr", "map", "memory_ranges", "read", "write", "get_register", "set_register", "run", "close"}
+
+type serialObserver interface {
+	SerialRegisters() (a, b [16]byte, master, pending byte)
+}
+
+func (v *value) AttrNames() []string {
+	names := []string{"architecture", "plugin", "stdout", "stderr", "map", "memory_ranges", "read", "write", "get_register", "set_register", "run", "close"}
+	if _, ok := v.bus.(serialObserver); ok {
+		names = append(names, "serial_registers")
+	}
+	return names
 }
 func (v *value) Attr(name string) (starlark.Value, error) {
 	if name == "plugin" {
@@ -56,6 +72,11 @@ func (v *value) Attr(name string) (starlark.Value, error) {
 		return starlark.String(v.cpu.Architecture().Name), nil
 	}
 	switch name {
+	case "serial_registers":
+		if board, ok := v.bus.(serialObserver); ok {
+			a, b, master, pending := board.SerialRegisters()
+			return starfile.NewRecord(starlark.StringDict{"a": starlark.Bytes(a[:]), "b": starlark.Bytes(b[:]), "master": starlark.MakeUint(uint(master)), "pending": starlark.MakeUint(uint(pending))}), nil
+		}
 	case "stdout":
 		return starlark.Bytes(v.stdout.buffer.String()), nil
 	case "stderr":
@@ -79,7 +100,7 @@ func (v *value) call(_ *starlark.Thread, builtin *starlark.Builtin, args starlar
 			v.task.Close()
 			v.task = nil
 		}
-		v.cpu, v.memory, v.closed = nil, nil, true
+		v.cpu, v.memory, v.bus, v.closed = nil, nil, nil, true
 		return starlark.None, nil
 	}
 	if v.closed {
@@ -129,7 +150,15 @@ func (v *value) call(_ *starlark.Thread, builtin *starlark.Builtin, args starlar
 				return nil, fmt.Errorf("processor: initial data must be bytes or file")
 			}
 		}
-		if err := v.memory.Map(address, b, flags); err != nil {
+		var mapErr error
+		if bus, ok := v.bus.(interface {
+			MapMemory(*cpu.AddressSpace, uint64, []byte, cpu.Access) error
+		}); ok {
+			mapErr = bus.MapMemory(v.memory, address, b, flags)
+		} else {
+			mapErr = v.memory.Map(address, b, flags)
+		}
+		if err := mapErr; err != nil {
 			return nil, err
 		}
 		return starlark.None, nil
@@ -159,7 +188,7 @@ func (v *value) call(_ *starlark.Thread, builtin *starlark.Builtin, args starlar
 			return nil, fmt.Errorf("processor: read exceeds 1 MiB")
 		}
 		b := make([]byte, size)
-		if err := v.memory.ReadMemory(address, b, cpu.Read); err != nil {
+		if err := v.bus.ReadMemory(address, b, cpu.Read); err != nil {
 			return nil, err
 		}
 		return starlark.Bytes(b), nil
@@ -172,7 +201,7 @@ func (v *value) call(_ *starlark.Thread, builtin *starlark.Builtin, args starlar
 		if len(data) > 1<<20 {
 			return nil, fmt.Errorf("processor: write exceeds 1 MiB")
 		}
-		if err := v.memory.WriteMemory(address, []byte(data)); err != nil {
+		if err := v.bus.WriteMemory(address, []byte(data)); err != nil {
 			return nil, err
 		}
 		return starlark.None, nil
@@ -245,7 +274,7 @@ func (v *value) call(_ *starlark.Thread, builtin *starlark.Builtin, args starlar
 					continue
 				}
 			}
-			effect, err := v.cpu.Step(v.memory)
+			effect, err := v.cpu.Step(v.bus)
 			if err != nil {
 				return result("fault", err.Error(), i), nil
 			}
@@ -265,13 +294,62 @@ func Builtin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 	architecture := "arm64"
 	memory := uint64(64 << 20)
 	var linuxBreak uint64
-	if err := starlark.UnpackArgs("processor", args, kwargs, "architecture?", &architecture, "memory?", &memory, "linux_brk?", &linuxBreak); err != nil {
+	var disk, disk3, disk4 starlark.Value
+	controller := ""
+	if err := starlark.UnpackArgs("processor", args, kwargs, "architecture?", &architecture, "memory?", &memory, "linux_brk?", &linuxBreak, "sun2_disk?", &disk, "sun3_disk?", &disk3, "sun4_disk?", &disk4, "sun4_scsi?", &controller); err != nil {
 		return nil, err
 	}
 	if memory == 0 || memory > 1<<30 {
 		return nil, fmt.Errorf("processor: invalid memory bound")
 	}
 	v := &value{memory: cpu.NewAddressSpace(memory), plugin: starlark.NewDict(0)}
+	v.bus = v.memory
+	if disk != nil {
+		if architecture != "m68010" {
+			return nil, fmt.Errorf("processor: sun2_disk requires m68010")
+		}
+		device, err := blockstar.AsDevice(disk)
+		if err != nil {
+			return nil, err
+		}
+		bus, err := sun2.NewBus(v.memory, device, &v.stdout)
+		if err != nil {
+			return nil, err
+		}
+		v.bus = bus
+	}
+	if disk3 != nil {
+		if architecture != "m68020" {
+			return nil, fmt.Errorf("processor: sun3_disk requires m68020")
+		}
+		device, err := blockstar.AsDevice(disk3)
+		if err != nil {
+			return nil, err
+		}
+		v.bus, err = sun3.NewBus(v.memory, device, &v.stdout)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if controller != "" && disk4 == nil {
+		return nil, fmt.Errorf("processor: sun4_scsi requires sun4_disk")
+	}
+	if disk4 != nil {
+		if controller == "" {
+			controller = "sc"
+		}
+		if architecture != "sparc" {
+			return nil, fmt.Errorf("processor: sun4_disk requires sparc")
+		}
+		device, err := blockstar.AsDevice(disk4)
+		if err != nil {
+			return nil, err
+		}
+		v.bus, err = sun4.NewBus(v.memory, device, &v.stdout, controller)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if linuxBreak != 0 {
 		if architecture != "amd64" {
 			return nil, fmt.Errorf("processor: linux_brk requires amd64")
@@ -284,6 +362,12 @@ func Builtin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 		return v, nil
 	}
 	switch architecture {
+	case "sparc":
+		v.cpu = sparc.New()
+	case "m68020":
+		v.cpu = m68k.New68020()
+	case "m68010":
+		v.cpu = m68k.New()
 	case "arm64":
 		v.cpu = arm64.New()
 	case "amd64":

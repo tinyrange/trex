@@ -1,11 +1,11 @@
-package r3000
+// Package i82077 models the PC floppy disk controller with empty drives.
+package i82077
 
-// floppyController models the 82077 with no media inserted. The Jazz ROM and
-// NT still reset and probe the controller when booting from Ethernet/SCSI.
-type floppyController struct {
+// Controller uses the calling board’s virtual clock for reset completion.
+type Controller struct {
 	dor, resetStatus, seekStatus byte
-	irq                          bool
-	deadline                     uint64
+	IRQ                          bool
+	Deadline                     uint64
 	cylinder                     [4]byte
 	command                      [9]byte
 	commandLength, expected      int
@@ -13,20 +13,20 @@ type floppyController struct {
 	readAt, resultLength         int
 }
 
-func (f *floppyController) reset(cycles uint64) {
+func (f *Controller) reset(deadline uint64) {
 	dor := f.dor
-	*f = floppyController{dor: dor, deadline: cycles + cyclesPerSecond/4}
+	*f = Controller{dor: dor, Deadline: deadline}
 }
 
-func (f *floppyController) tick(cycles uint64) {
-	if f.deadline != 0 && cycles >= f.deadline {
-		f.deadline = 0
+func (f *Controller) Tick(cycles uint64) {
+	if f.Deadline != 0 && cycles >= f.Deadline {
+		f.Deadline = 0
 		f.resetStatus = 4
-		f.irq = f.dor&8 != 0
+		f.IRQ = f.dor&8 != 0
 	}
 }
 
-func (f *floppyController) access(cycles uint64, reg uint32, value byte, write bool) byte {
+func (f *Controller) Access(cycles, resetDelay uint64, reg uint32, value byte, write bool) byte {
 	if !write {
 		switch reg {
 		case 2:
@@ -45,7 +45,7 @@ func (f *floppyController) access(cycles uint64, reg uint32, value byte, write b
 			}
 			out := f.result[f.readAt]
 			f.readAt++
-			f.irq = false
+			f.IRQ = false
 			return out
 		case 7:
 			return 0x80
@@ -56,15 +56,15 @@ func (f *floppyController) access(cycles uint64, reg uint32, value byte, write b
 	switch reg {
 	case 2:
 		if (f.dor^value)&4 != 0 {
-			f.reset(cycles)
+			f.reset(cycles + resetDelay)
 			if value&4 == 0 {
-				f.deadline = 0
+				f.Deadline = 0
 			}
 		}
 		f.dor = value
 	case 4:
 		if value&0x80 != 0 {
-			f.reset(cycles)
+			f.reset(cycles + resetDelay)
 		}
 	case 5:
 		if f.commandLength == 0 {
@@ -92,12 +92,12 @@ func (f *floppyController) access(cycles uint64, reg uint32, value byte, write b
 	return 0
 }
 
-func (f *floppyController) setResult(values ...byte) {
+func (f *Controller) setResult(values ...byte) {
 	f.readAt = 0
 	f.resultLength = copy(f.result[:], values)
 }
 
-func (f *floppyController) execute() {
+func (f *Controller) execute() {
 	f.commandLength = 0
 	unit := f.command[1] & 3
 	switch f.command[0] & 31 {
@@ -110,7 +110,7 @@ func (f *floppyController) execute() {
 		f.setResult(state)
 	case 5, 6, 0x0a, 0x0d:
 		f.setResult(0x40|f.command[1]&7, 4, 0, f.cylinder[unit], 0, 1, 2)
-		f.irq = f.dor&8 != 0
+		f.IRQ = f.dor&8 != 0
 	case 7, 0x0f:
 		f.cylinder[unit] = 0
 		if f.command[0]&31 == 0x0f {
@@ -118,7 +118,7 @@ func (f *floppyController) execute() {
 		}
 		f.resetStatus = 0
 		f.seekStatus = 0x20 | unit
-		f.irq = f.dor&8 != 0
+		f.IRQ = f.dor&8 != 0
 	case 8:
 		if f.resetStatus != 0 {
 			unit = 4 - f.resetStatus
@@ -130,7 +130,7 @@ func (f *floppyController) execute() {
 		} else {
 			f.setResult(0x80)
 		}
-		f.irq = false
+		f.IRQ = false
 	case 0x10:
 		f.setResult(0x90)
 	default:

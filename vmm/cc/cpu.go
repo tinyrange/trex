@@ -113,6 +113,11 @@ func configurePCFeatures(cpu hypervisor.X86, longMode bool, id, count int, neste
 		}
 		if entry.Function == 1 {
 			entry.Eax = 0x663 // Family 6, model 6, stepping 3.
+			if longMode {
+				// Model 6 predates Intel 64. Kernels skip extended CPUID on
+				// that processor, including the virtual address width leaf.
+				entry.Eax = 0x6f3 // Family 6, model 15, stepping 3.
+			}
 			// No XSAVE/AVX without their later enumeration leaves. Topology
 			// describes one package with no SMT. AMD64 guests may use the
 			// SSE4 instruction family and 16-byte atomic operations.
@@ -161,4 +166,10 @@ func configurePCFeatures(cpu hypervisor.X86, longMode bool, id, count int, neste
 		filtered = append(filtered, hvEntries...)
 	}
 	return cpu.SetCPUID(filtered)
+}
+
+// The later Intel486 DX processors enumerate a single feature leaf with an
+// integrated x87. They have neither large/global pages nor a local APIC.
+func configure486DX(cpu hypervisor.X86) error {
+	return cpu.SetCPUID([]x86state.CPUIDEntry{{Function: 0, Eax: 1, Ebx: 0x756e6547, Edx: 0x49656e69, Ecx: 0x6c65746e}, {Function: 1, Eax: 0x480, Edx: 1}})
 }

@@ -87,5 +87,37 @@ func (d *BootDisk) Attach(f *Firmware, device block.Device, readOnly bool) error
 			return err
 		}
 	}
+	return d.bootVariables(f.machine)
+}
+
+// Publish the selected fallback image as a single EFI_LOAD_OPTION. The
+// BootCurrent value is volatile, while BootOrder and Boot0000 are persistent.
+func (d *BootDisk) bootVariables(m *Machine) error {
+	const global = "{8BE4DF61-93CA-11D2-AA0D-00E098032B8C}"
+	file, err := fileDevicePath(m.opts.ImagePath)
+	if err != nil {
+		return err
+	}
+	device := d.ImageDevicePath()
+	path := append(device[:len(device)-4], file...)
+	if len(path) > 65535 {
+		return fmt.Errorf("uefi: boot option device path too long")
+	}
+	option := make([]byte, 6)
+	binary.LittleEndian.PutUint32(option, 1)
+	binary.LittleEndian.PutUint16(option[4:], uint16(len(path)))
+	for _, c := range "EFI System Partition\x00" {
+		option = binary.LittleEndian.AppendUint16(option, uint16(c))
+	}
+	option = append(option, path...)
+	for _, v := range []Variable{
+		{Name: "Boot0000", GUID: global, Attributes: 7, Data: option},
+		{Name: "BootOrder", GUID: global, Attributes: 7, Data: []byte{0, 0}},
+		{Name: "BootCurrent", GUID: global, Attributes: 6, Data: []byte{0, 0}},
+	} {
+		if err := m.SetVariable(v); err != nil {
+			return err
+		}
+	}
 	return nil
 }

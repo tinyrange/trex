@@ -221,7 +221,7 @@ func (v *ip24Value) call(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 			return starfile.NewRecord(starlark.StringDict{
 				"pc": u64(c.pc), "next_pc": u64(c.next), "hi": u64(c.hi), "lo": u64(c.lo), "cycles": u64(m.cycles),
 				"gpr": r4kRegisterTuple(c.gpr), "cp0": r4kRegisterTuple(c.cp0), "fpr": r4kRegisterTuple(c.fpr),
-				"fcsr": u32(c.fcsr), "scsi": starlark.Bytes(string(m.scsi.reg[:])), "scsi_irq": starlark.Bool(m.scsi.irq),
+				"fcsr": u32(c.fcsr), "scsi": starlark.Bytes(string(m.scsi.Registers[:])), "scsi_irq": starlark.Bool(m.scsi.IRQ),
 				"dma_control": u32(m.dma.control), "dma_pointer": u32(m.dma.next), "dma_buffer": u32(m.dma.buffer),
 				"interrupts": starlark.Bytes(string(m.int3.reg[:])),
 				"vdma": starfile.NewRecord(starlark.StringDict{

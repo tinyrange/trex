@@ -27,7 +27,7 @@ func TestIP24CheckpointBranchesMachineAndDisk(t *testing.T) {
 	}
 	m.ram[0], m.newport.rgb[0], m.cpu.gpr[4] = 5, 6, 7
 	m.cycles, m.int3.microseconds, m.keyboard.deadline = 100, 44, 103
-	m.scsi.writeData = []byte{8}
+	m.scsi.WriteData = []byte{8}
 	if _, err := disk.WriteAt([]byte{9}, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestIP24CheckpointBranchesMachineAndDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.ram[0], m.newport.rgb[0], m.scsi.writeData[0] = 55, 66, 88
+	m.ram[0], m.newport.rgb[0], m.scsi.WriteData[0] = 55, 66, 88
 	if _, err := disk.WriteAt([]byte{99}, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestIP24CheckpointBranchesMachineAndDisk(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if machine.ram[0] != 5 || machine.newport.rgb[0] != 6 || machine.cpu.gpr[4] != 7 || machine.scsi.writeData[0] != 8 ||
+		if machine.ram[0] != 5 || machine.newport.rgb[0] != 6 || machine.cpu.gpr[4] != 7 || machine.scsi.WriteData[0] != 8 ||
 			machine.cycles != 100 || machine.int3.microseconds != 44 || machine.keyboard.deadline != 103 {
 			t.Fatalf("branch %d lost checkpoint state", i)
 		}
@@ -66,7 +66,7 @@ func TestIP24CheckpointBranchesMachineAndDisk(t *testing.T) {
 		if _, err := serial.ReadAvailable(value[:]); err != nil || value[0] != 'x' {
 			t.Fatalf("branch %d serial = %v, %v", i, value, err)
 		}
-		machine.ram[0], machine.newport.rgb[0], machine.scsi.writeData[0] = 42, 42, 42
+		machine.ram[0], machine.newport.rgb[0], machine.scsi.WriteData[0] = 42, 42, 42
 		if err := machine.Close(); err != nil {
 			t.Fatal(err)
 		}

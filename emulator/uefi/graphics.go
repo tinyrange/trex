@@ -9,7 +9,7 @@ import (
 const graphicsOutputGUID = "{9042A9DE-23DC-4A38-96FB-7ADED080516A}"
 
 type graphicsOutput struct {
-	protocol, info        uint64
+	protocol, info, base  uint64
 	width, height, stride uint64
 	pixels                []byte
 }
@@ -48,7 +48,7 @@ func (f *Firmware) InstallGraphicsOutput(physicalBase uint64, pixels []byte, wid
 	path = append(path, 0x7f, 0xff, 4, 0)
 	m.put(p+192, path)
 	m.protocols[p] = map[string]uint64{graphicsOutputGUID: p, devicePathGUID: p + 192}
-	f.graphics = &graphicsOutput{p, info, uint64(width), uint64(height), uint64(stride), pixels[:uint64(stride)*uint64(height)*4]}
+	f.graphics = &graphicsOutput{p, info, physicalBase, uint64(width), uint64(height), uint64(stride), pixels[:uint64(stride)*uint64(height)*4]}
 	return m.err
 }
 func (f *Firmware) graphicsCall(name string, a [10]uint64) (uint64, error) {
@@ -74,6 +74,9 @@ func (f *Firmware) graphicsCall(name string, a [10]uint64) (uint64, error) {
 	case "GOP.SetMode":
 		if uint32(a[1]) != 0 {
 			return unsupported, nil
+		}
+		if notify := m.opts.BeforeFramebufferWrite; notify != nil {
+			notify(g.base, uint64(len(g.pixels)))
 		}
 		clear(g.pixels)
 	case "GOP.Blt":
@@ -137,7 +140,11 @@ func (f *Firmware) graphicsCall(name string, a [10]uint64) (uint64, error) {
 			if op == 1 {
 				m.put(bufferStart+y*delta, row)
 			} else {
-				copy(g.pixels[((dy+y)*g.stride+dx)*4:], row)
+				offset := ((dy+y)*g.stride + dx) * 4
+				if notify := m.opts.BeforeFramebufferWrite; notify != nil {
+					notify(g.base+offset, uint64(len(row)))
+				}
+				copy(g.pixels[offset:], row)
 			}
 		}
 	}

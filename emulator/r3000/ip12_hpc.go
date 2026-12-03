@@ -85,9 +85,9 @@ func (m *IP12) hpcSCSI(address, value uint32, write bool) uint32 {
 		if write {
 			d.control = value & (ip12DMAActive | ip12DMAToRAM)
 			if value&1 != 0 {
-				m.scsi = wd33c93{} // External reset clears the interrupt line.
+				m.scsi = wdController{} // External reset clears the interrupt line.
 			}
-			m.scsi.dma(m)
+			m.scsi.DMA(m)
 		}
 		return d.control
 	case 0x1fb80098:

@@ -88,10 +88,7 @@ func (m *IP24) copyState() *IP24 {
 	// PROM is immutable after construction.
 	copy.arcs.env = maps.Clone(m.arcs.env)
 	copy.breaks = maps.Clone(m.breaks)
-	copy.scsi.data = slices.Clone(m.scsi.data)
-	copy.scsi.pio = slices.Clone(m.scsi.pio)
-	copy.scsi.writeCDB = slices.Clone(m.scsi.writeCDB)
-	copy.scsi.writeData = slices.Clone(m.scsi.writeData)
+	copy.scsi = m.scsi.Clone()
 	copy.console, copy.scc.ports[ip24SerialPort].stream = m.console.Fork()
 	if m.newport != nil {
 		screen := *m.newport

@@ -73,6 +73,7 @@ type pc struct {
 	videoPacket     videoPacket
 	pciAddress      uint32
 	pciIDE          *pciIDE
+	isaBridge       bool
 	pciDisplay      *pciDisplay
 	virtioGPU       *hypervisor.VirtioGPU
 	uhci            *uhci
@@ -155,7 +156,7 @@ func newPCBoot(cpu hypervisor.X86, ram []byte, disk vmm.Disk, now func() time.Ti
 	}
 	post = append(post, 0x31, 0xc0, 0xfb, 0xea, 0, 0x7c, 0, 0)
 	copy(ram[0xf4000:], post)
-	binary.LittleEndian.PutUint16(ram[0x410:], 0x0026) // VGA, no floppy, PS/2 pointing device
+	binary.LittleEndian.PutUint16(ram[0x410:], 0x0006) // VGA, no floppy, PS/2 pointing device
 	binary.LittleEndian.PutUint16(ram[0x413:], 640)
 	binary.LittleEndian.PutUint16(ram[0x44a:], 80)
 	binary.LittleEndian.PutUint16(ram[0x44c:], 0x1000)
@@ -237,12 +238,19 @@ func (p *pc) initializeCMOS() {
 }
 
 func (p *pc) memory(addr, size uint64) ([]byte, error) {
+	b, err := p.readRAM(addr, size)
+	if err == nil {
+		p.beforeRAMWrite(addr, size)
+	}
+	return b, err
+}
+
+// readRAM lends a read-only span to firmware readers.
+func (p *pc) readRAM(addr, size uint64) ([]byte, error) {
 	offset, err := ramOffset(uint64(len(p.ram)), addr, size)
 	if err != nil {
 		return nil, err
 	}
-	// Mutable firmware and DMA spans must revoke software CPU write proofs.
-	p.beforeRAMWrite(addr, size)
 	return p.ram[offset : offset+size], nil
 }
 
@@ -272,18 +280,21 @@ func (p *pc) inputMemory(addr, size uint64) ([]byte, error) {
 // physical is a side-effect-free translation used by inspection. Firmware
 // accesses use physicalPage and explicitly account for paging A/D bits.
 func (p *pc) physical(address uint64, s x86state.SystemRegisters) (uint64, error) {
-	physical, _, _, err := p.physicalPage(address, s)
+	if s.Efer&(1<<10) != 0 && s.Cr0&(1<<31) != 0 {
+		return (efiMemory{p: p, system: &s}).physical(address)
+	}
+	physical, _, _, err := p.physicalPage(address, s, p.readRAM)
 	return physical, err
 }
 
-func (p *pc) physicalPage(address uint64, s x86state.SystemRegisters) (uint64, []byte, []byte, error) {
+func (p *pc) physicalPage(address uint64, s x86state.SystemRegisters, span func(uint64, uint64) ([]byte, error)) (uint64, []byte, []byte, error) {
 	if s.Cr0&(1<<31) == 0 {
 		return address, nil, nil, nil
 	}
 	if s.Cr4&(1<<5) != 0 {
-		return p.physicalPAEPage(address, s.Cr3)
+		return p.physicalPAEPage(address, s.Cr3, span)
 	}
-	dir, err := p.memory((s.Cr3&0xfffff000)+(address>>22&1023)*4, 4)
+	dir, err := span((s.Cr3&0xfffff000)+(address>>22&1023)*4, 4)
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -294,7 +305,7 @@ func (p *pc) physicalPage(address uint64, s x86state.SystemRegisters) (uint64, [
 	if pde&128 != 0 && s.Cr4&16 != 0 {
 		return pde&0xffc00000 | address&0x3fffff, dir, dir, nil
 	}
-	table, err := p.memory((pde&0xfffff000)+(address>>12&1023)*4, 4)
+	table, err := span((pde&0xfffff000)+(address>>12&1023)*4, 4)
 	if err != nil {
 		return 0, nil, nil, err
 	}

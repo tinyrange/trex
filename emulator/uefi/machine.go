@@ -53,7 +53,9 @@ type MemoryReservation struct {
 	Type           uint32
 }
 type Options struct {
-	Reservations []MemoryReservation
+	// BeforeFramebufferWrite receives the physical range before GOP changes shared pixels.
+	BeforeFramebufferWrite func(address, size uint64)
+	Reservations           []MemoryReservation
 	// TimeUnix is the virtual wall-clock epoch. The ARM generic counter
 	// advances time; the core never reads the host wall clock.
 	TimeUnix   int64
@@ -257,17 +259,10 @@ func (m *Machine) loadImage(pe *peimage.Image) (uint64, uint64, error) {
 	m.u64(loaded+16, m.systemTable)
 	m.u64(loaded+24, m.ramBase+0xb00)
 	// LoadedImage.FilePath is relative to DeviceHandle's volume path.
-	path := utf16.Encode([]rune(m.opts.ImagePath))
-	if len(path) > 1024 {
-		return 0, 0, fmt.Errorf("uefi: image path exceeds 1024 UTF-16 units")
+	filePath, err := fileDevicePath(m.opts.ImagePath)
+	if err != nil {
+		return 0, 0, err
 	}
-	filePath := make([]byte, 4+2*(len(path)+1)+4)
-	filePath[0], filePath[1] = 4, 4
-	binary.LittleEndian.PutUint16(filePath[2:], uint16(len(filePath)-4))
-	for j, v := range path {
-		binary.LittleEndian.PutUint16(filePath[4+j*2:], v)
-	}
-	copy(filePath[len(filePath)-4:], []byte{0x7f, 0xff, 4, 0})
 	m.put(m.ramBase+0x2000, filePath)
 	m.u64(loaded+32, m.ramBase+0x2000)
 	if n := uint64(len(m.opts.LoadOptions)); n != 0 {
@@ -873,4 +868,19 @@ func (m *Machine) dispatch(name string, a [8]uint64) (uint64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+func fileDevicePath(name string) ([]byte, error) {
+	path := utf16.Encode([]rune(name))
+	if len(path) > 1024 {
+		return nil, fmt.Errorf("uefi: image path exceeds 1024 UTF-16 units")
+	}
+	filePath := make([]byte, 4+2*(len(path)+1)+4)
+	filePath[0], filePath[1] = 4, 4
+	binary.LittleEndian.PutUint16(filePath[2:], uint16(len(filePath)-4))
+	for j, v := range path {
+		binary.LittleEndian.PutUint16(filePath[4+j*2:], v)
+	}
+	copy(filePath[len(filePath)-4:], []byte{0x7f, 0xff, 4, 0})
+	return filePath, nil
 }

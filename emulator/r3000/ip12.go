@@ -27,7 +27,7 @@ type IP12 struct {
 	cpu             cpu
 	pic             ip12PIC
 	int2            ip12INT
-	scsi            wd33c93
+	scsi            wdController
 	targets         [8]*scsi.Disk
 	dma             ip12DMA
 	gdma            ip12GraphicsDMA
@@ -218,7 +218,7 @@ func (m *IP12) mmio(address, size, value uint32, write bool) (uint32, bool) {
 	case size == 1 && address == 0x1fb801bf:
 		return m.nvram.access(byte(value), write), true
 	case size == 1 && (address == 0x1fb80122 || address == 0x1fb80126):
-		return m.scsi.port(m, address == 0x1fb80126, byte(value), write), true
+		return m.scsi.Port(m, address == 0x1fb80126, byte(value), write), true
 	case size == 1 && address >= 0x1fb801c0 && address < 0x1fb80200 && address&3 == 3:
 		return m.int2.access((address-0x1fb801c0)/4, byte(value), write)
 	case size == 1 && address >= 0x1fb80d00 && address < 0x1fb80d30 && address&3 == 3:
@@ -371,7 +371,7 @@ func (m *IP12) Load(source storage.Reader, args, env []string) error {
 	copy(m.ram[paramsBase:], parameters)
 	m.resetCPU()
 	m.pic.reset(m.ram, true)
-	m.int2, m.scsi, m.dma = ip12INT{}, wd33c93{}, ip12DMA{}
+	m.int2, m.scsi, m.dma = ip12INT{}, wdController{}, ip12DMA{}
 	clear(m.parallel[:])
 	m.parallelControl = 0
 	m.graphics = ip12GR1{}
@@ -416,7 +416,7 @@ func (m *IP12) Run(ctx context.Context, budget uint64, stopOnException bool) (St
 		}
 		m.int2.update(m.cycles)
 		m.graphics.ge.run(m.cycles, &m.graphics.raster, m.graphics.display[1]&2 != 0, &m.gdma, &m.pic)
-		m.int2.reg[0] = m.int2.reg[0]&^0x75 | byte(truth(m.scsi.irq)<<2)
+		m.int2.reg[0] = m.int2.reg[0]&^0x75 | byte(truth(m.scsi.IRQ)<<2)
 		if m.graphics.ge.queued > 256 {
 			m.int2.reg[0] |= 1
 		}
@@ -470,14 +470,14 @@ func (m *IP12) AttachDisk(target int, media block.Device) error {
 	return nil
 }
 
-func (m *IP12) scsiTarget(target byte) *scsi.Disk {
+func (m *IP12) SCSITarget(target byte) *scsi.Disk {
 	return m.targets[target]
 }
 
-func (m *IP12) scsiDMAEnabled(toRAM bool) bool {
+func (m *IP12) SCSIDMAEnabled(toRAM bool) bool {
 	return m.dma.control&ip12DMAActive != 0 && (m.dma.control&ip12DMAToRAM != 0) == toRAM
 }
 
-func (m *IP12) scsiTransfer(data []byte, toRAM bool) bool {
+func (m *IP12) SCSITransfer(data []byte, toRAM bool) bool {
 	return m.dma.transfer(&m.pic, data, toRAM)
 }

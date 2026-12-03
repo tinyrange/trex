@@ -38,7 +38,7 @@ func (m efiMemory) physical(a uint64) (uint64, error) {
 		return m.p.physical(a, s)
 	}
 	translation, err := memory.WalkAMD64(s.Cr3, a, func(address uint64) (uint64, error) {
-		b, err := m.p.memory(address, 8)
+		b, err := m.p.readRAM(address, 8)
 		if err != nil {
 			return 0, err
 		}
@@ -46,18 +46,24 @@ func (m efiMemory) physical(a uint64) (uint64, error) {
 	})
 	return translation.Physical, err
 }
-func (m efiMemory) chunk(a uint64, n int) ([]byte, error) {
+func (m efiMemory) chunk(a uint64, n int, write bool) ([]byte, error) {
 	p, err := m.physical(a)
 	if err != nil {
 		return nil, err
 	}
 	if p >= ramfb.Address && p-ramfb.Address <= uint64(len(m.p.framebuffer)) && uint64(n) <= uint64(len(m.p.framebuffer))-(p-ramfb.Address) {
+		if write {
+			m.p.beforeRAMWrite(p, uint64(n))
+		}
 		return m.p.framebuffer[p-ramfb.Address : p-ramfb.Address+uint64(n)], nil
 	}
 	if p >= 0xa0000 && p < 0xc0000 {
 		return nil, fmt.Errorf("EFI access to VGA hole")
 	}
-	return m.p.memory(p, uint64(n))
+	if write {
+		return m.p.memory(p, uint64(n))
+	}
+	return m.p.readRAM(p, uint64(n))
 }
 func (m efiMemory) CheckMemory(a uint64, n int, _ cpu.Access) error {
 	if n < 0 || uint64(n) > ^uint64(0)-a {
@@ -65,7 +71,7 @@ func (m efiMemory) CheckMemory(a uint64, n int, _ cpu.Access) error {
 	}
 	for n > 0 {
 		size := min(n, 4096-int(a&4095))
-		if _, err := m.chunk(a, size); err != nil {
+		if _, err := m.chunk(a, size, false); err != nil {
 			return err
 		}
 		a += uint64(size)
@@ -79,7 +85,10 @@ func (m efiMemory) ReadMemory(a uint64, b []byte, access cpu.Access) error {
 	}
 	for len(b) > 0 {
 		n := min(len(b), 4096-int(a&4095))
-		src, _ := m.chunk(a, n)
+		src, err := m.chunk(a, n, false)
+		if err != nil {
+			return err
+		}
 		copy(b[:n], src)
 		b = b[n:]
 		a += uint64(n)
@@ -92,7 +101,10 @@ func (m efiMemory) WriteMemory(a uint64, b []byte) error {
 	}
 	for len(b) > 0 {
 		n := min(len(b), 4096-int(a&4095))
-		dst, _ := m.chunk(a, n)
+		dst, err := m.chunk(a, n, true)
+		if err != nil {
+			return err
+		}
 		copy(dst, b[:n])
 		b = b[n:]
 		a += uint64(n)
@@ -109,7 +121,7 @@ func (p *pc) installUEFI() error {
 	p.efiMemory = &efiMemory{p: p}
 	p.efi, err = uefi.NewFirmware(boot.Image, uefi.FirmwareOptions{
 		PhysicalMemory: efiMemory{p: p},
-		Options: uefi.Options{MemoryBase: 0x10000, Memory: efiPhysicalEnd(uint64(len(p.ram))) - 0x10000, Reservations: efiReservations(uint64(len(p.ram))), TimeUnix: p.started.Unix(), DevicePath: boot.ImageDevicePath(), Observe: func(e uefi.Event) error {
+		Options: uefi.Options{MemoryBase: 0x10000, Memory: efiPhysicalEnd(uint64(len(p.ram))) - 0x10000, Reservations: efiReservations(uint64(len(p.ram))), TimeUnix: p.started.Unix(), DevicePath: boot.ImageDevicePath(), BeforeFramebufferWrite: p.beforeRAMWrite, Observe: func(e uefi.Event) error {
 			if e.Kind == "console" {
 				p.console = append(p.console, []byte(e.Text)...)
 			}

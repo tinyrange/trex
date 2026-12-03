@@ -5026,6 +5026,18 @@ Reads SIMH tape records and metadata in place, validating padded lengths and tra
 
 Reads the classic 22-byte/112-byte StuffIt archive generation, including self-extractors with an archive data fork. Validates declared archive size, header CRC-16/ARC, nested directory markers and each decoded fork CRC. Classic top-level counts are checked; STi2/ST46/ST50/ST60/ST65 installer counts are preserved separately as declared_count/top_level_count with root_count_verified=False because their selection semantics are not interpreted. STi2 repeated directory records remain in order. ST46 preserves repeated STcp/STde/STal/DIFF records with creator STin, exposing installer_record, one-based occurrence and raw declared fork sizes; copy/delete/alias metadata bytes are retained even when their logical data size is zero. ST60/ST65 additionally preserve STda/STmv metadata, including metadata naming existing directories without replacing them. No installation operations or patches are applied. ST60 alternative ordinary files are also retained as separate occurrences; other variants reject ordinary duplicate files, and ordinary file/directory conflicts still fail. Supports stored forks, method13 LZSS/Huffman with embedded or predefined tables, and method14 installer blocks with recursive Huffman tables and retained 256KiB history. Method14 validates block framing, decoded sizes and final fork CRCs; unavailable history is never invented. Returns version and entries preserving raw name bytes, reversible percent-escaped paths, file type/creator, Finder flags, Mac-epoch dates, resource/data methods and CRCs, separate data/resource files and original stored views. maximum_decoded_bytes bounds total decoded fork bytes and each stored fork. Also reads the StuffIt5 banner container with method15 (Arsenic) forks, validating the global, record and metadata CRC16 fields, parent/previous/file-next links, directory child counts and in-stream fork CRC32. StuffIt5 fork CRC16 attributes are None because integrity comes from the method15 stream. Other StuffIt5 fork methods, other compression methods, encryption and StuffItX remain explicit gaps; executable self-extractor code never runs. Nested containers and resource payloads require their own decoders.
 
+### `archive.sun_bar`
+
+`archive.sun_bar(volumes, maximum_decoded_bytes=268435456) -> list`
+
+Reads an ordered Sun BAR volume set and returns Unix entry metadata with bounded, decoded member readers. Checks header checksums and split-volume continuations.
+
+### `archive.svr4_pkgmap`
+
+`archive.svr4_pkgmap(file) -> list`
+
+Reads SVR4 package-map entries in media order, including install classes, link targets, device numbers and file attributes.
+
 ### `archive.szdd`
 
 `archive.szdd(file, maximum=512MiB) -> file`
@@ -5276,7 +5288,7 @@ Reads named structure tags from DWARF or Linux BTF v1 in a portable ELF64 file. 
 
 `binary.elf_symbols(file, maximum_symbols=1000000, maximum_string_bytes=16MiB, maximum_relocations=0)`
 
-Reads bounded ELF64 static and dynamic symbols and program headers from a portable file in either byte order. Returns type, machine, entry, little_endian, symbols (name, address, size, section, binding, type, visibility, dynamic), load segments and an optional tls segment. Segment records contain address, physical_address, offset, file_size, memory_size, flags and alignment. A positive maximum_relocations decodes allocated x86-64 dynamic RELA and RELR entries into records with address, type, symbol, signed addend and implicit_addend. For RELR, read the addend at the relocation address. Zero leaves relocations empty. The caller supplies the load bias and resolves and applies relocations.
+Reads bounded ELF32 and ELF64 static and dynamic symbols and program headers from a portable file in either byte order. Returns type, machine, entry, little_endian, symbols (name, address, size, section, binding, type, visibility, dynamic), load segments and an optional tls segment. Segment records contain address, physical_address, offset, file_size, memory_size, flags and alignment. A positive maximum_relocations decodes allocated x86-64 dynamic RELA and RELR entries into records with address, type, symbol, signed addend and implicit_addend. For RELR, read the addend at the relocation address. Zero leaves relocations empty. The caller supplies the load bias and resolves and applies relocations.
 
 ### `binary.encode`
 
@@ -5754,15 +5766,21 @@ Returns a read-only file view of a live block device. Later device changes remai
 
 ### `cc.backend`
 
-`cc.backend(acpi=False, pci_ide=False, pci_display=False, virtio_gpu=False, hpet=False, uefi=False, usb=False, sb16=False, ide_model='synthetic', ide_dma=True, overlay_limit=268435456, run_timeout=30.0, private_apple_isa=False, nested_vmx=False) -> vmm_backend`
+`cc.backend(acpi=False, pci_ide=False, pci_display=False, virtio_gpu=False, hpet=False, uefi=False, usb=False, sb16=False, ide_model='synthetic', ide_dma=True, overlay_limit=268435456, run_timeout=30.0, private_apple_isa=False, nested_vmx=False, cpu_model='default', pci_isa_bridge=False) -> vmm_backend`
 
-Creates an in-process CrumbleCracker backend for Linux/amd64 KVM or native macOS ARM64 HVF. For direct Linux x86-64 boot, nested_vmx=True exposes Intel VMX when the accelerator supports it. ARM64 uses explicit CPU/load state and an optional caller-composed vmm.arm64_platform. The native loop dispatches MMIO, optional polling/lifecycle hooks and platform HVC before PSCI; it has no board map or OEM service policy. Native protocol devices receive placement, backing and wiring from the platform factory. run_timeout bounds ARM64 execution in seconds (default 30). private_apple_isa=True selects HVF private ISA level 3 before VM creation and requires com.apple.private.hypervisor on a configured host; this host option is independent of board selection and nested EL2. ARM64 is headless and supports one CPU, named byte channels and snapshot-backed block resources. RAM must align to host pages; memory protection applies to both guest CPU access and emulated DMA. PC devices and Intel symbol/disassembly helpers below apply to x86 guests. The i386 and x86_64 platforms provide Go BIOS services, one ATA disk, VGA capture and PS/2 input. ACPI is automatic for x86_64 and optional for i386. uefi=True selects native Go UEFI for x86_64 GPT disks, enables PCI IDE, and provides a 1280x720 GOP framebuffer. Native UEFI PCs accept cpus=1..4 as one package without SMT; other PC profiles remain single-CPU. All-core pause/stop/capture barriers precede inspection and teardown. cc.v1.cpus() returns per-core register summaries; state/read_virtual use CPU0, and breakpoint/step require one CPU. RAM supports 16 MiB through 8 GiB for x86_64 BIOS/direct Darwin, 3 GiB for i386, or 16 GiB with uefi=True. usb=True on x86_64 enables a UHCI keyboard and absolute pointer with wheel; PS/2 keyboard fallback remains until USB enumeration. RAM beyond 3 GiB is mapped above 4 GiB, leaving the PCI MMIO window unmapped as RAM. hpet=True adds a 100 MHz HPET with three comparators and enables ACPI. pci_display=True exposes the 1234:cc02 TRF1 PCI framebuffer at bus 0 device 2, with an 8 MiB BAR at 0xe0000000; it requires a compatible guest display driver. virtio_gpu=True adds a native 2D virtio-MMIO display on x86_64 UEFI, with guest scanout available to capture. pci_ide enables ACPI and a generic PCI IDE controller with PIO and bus-master DMA; ide_dma=False selects a PIO-only disk. ide_model='synthetic' preserves the generic compatibility controller; 'ich7-pata' requires PCI IDE and selects the 8086:27df profile with one primary disk, compatibility IRQ14 and native INTA routed to GSI16. The secondary channel has no disk. Timing registers are recorded; electrical cable timing is not simulated. The cc.v1 extension provides bounded read_virtual, original kernel symbol lookup and read-only disassemble observations for direct Darwin boot. overlay_limit bounds dirty snapshot memory in bytes (default 256 MiB). vmm.start creates the guest from portable memory and disk intent.
+Creates an in-process CrumbleCracker backend for Linux/amd64 KVM or native macOS ARM64 HVF. The i486 CPU model selects a uniprocessor i386 BIOS machine. pci_isa_bridge exposes a PCI-to-ISA bridge for fixed legacy devices. For direct Linux x86-64 boot, nested_vmx=True exposes Intel VMX when the accelerator supports it. ARM64 uses explicit CPU/load state and an optional caller-composed vmm.arm64_platform. The native loop dispatches MMIO, optional polling/lifecycle hooks and platform HVC before PSCI; it has no board map or OEM service policy. Native protocol devices receive placement, backing and wiring from the platform factory. run_timeout bounds ARM64 execution in seconds (default 30). private_apple_isa=True selects HVF private ISA level 3 before VM creation and requires com.apple.private.hypervisor on a configured host; this host option is independent of board selection and nested EL2. ARM64 is headless and supports one CPU, named byte channels and snapshot-backed block resources. RAM must align to host pages; memory protection applies to both guest CPU access and emulated DMA. PC devices and Intel symbol/disassembly helpers below apply to x86 guests. The i386 and x86_64 platforms provide Go BIOS services, one ATA disk, VGA capture and PS/2 input. ACPI is automatic for x86_64 and optional for i386. uefi=True selects native Go UEFI for x86_64 GPT disks, enables PCI IDE, and provides a 1280x720 GOP framebuffer. Native UEFI PCs accept cpus=1..4 as one package without SMT; other PC profiles remain single-CPU. All-core pause/stop/capture barriers precede inspection and teardown. cc.v1.cpus() returns per-core register summaries; state/read_virtual use CPU0, and breakpoint/step require one CPU. RAM supports 16 MiB through 8 GiB for x86_64 BIOS/direct Darwin, 3 GiB for i386, or 16 GiB with uefi=True. usb=True on x86_64 enables a UHCI keyboard and absolute pointer with wheel; PS/2 keyboard fallback remains until USB enumeration. RAM beyond 3 GiB is mapped above 4 GiB, leaving the PCI MMIO window unmapped as RAM. hpet=True adds a 100 MHz HPET with three comparators and enables ACPI. pci_display=True exposes the 1234:cc02 TRF1 PCI framebuffer at bus 0 device 2, with an 8 MiB BAR at 0xe0000000; it requires a compatible guest display driver. virtio_gpu=True adds a native 2D virtio-MMIO display on x86_64 UEFI, with guest scanout available to capture. pci_ide enables ACPI and a generic PCI IDE controller with PIO and bus-master DMA; ide_dma=False selects a PIO-only disk. ide_model='synthetic' preserves the generic compatibility controller; 'ich7-pata' requires PCI IDE and selects the 8086:27df profile with one primary disk, compatibility IRQ14 and native INTA routed to GSI16. The secondary channel has no disk. Timing registers are recorded; electrical cable timing is not simulated. The cc.v1 extension provides bounded read_virtual, original kernel symbol lookup and read-only disassemble observations for direct Darwin boot. overlay_limit bounds dirty snapshot memory in bytes (default 256 MiB). vmm.start creates the guest from portable memory and disk intent.
 
 ### `cc.boot_bsd`
 
 `cc.boot_bsd(os, kernel, marker, root=None, memory_mb=1024, timeout=60, console=None, overlay_limit=64MiB) -> result`
 
 Directly boots an original amd64 OpenBSD, FreeBSD or NetBSD kernel in Linux/amd64 KVM with optional borrowed NVMe root backing. Stops at an explicit serial marker, timeout or failure and closes the VM. Returns success, serial, error and a read-only post-boot root snapshot (None without a root). The snapshot is available on failure too; FreeBSD timeout errors include bounded architectural observations. Output is capped at 1 MiB, kernel at 256 MiB, memory at 64..8192 MiB and timeout at 600 seconds. Console is at most 64 ordered (wait, send) string tuples; root writes use a bounded in-memory overlay, never alter the source. This is a bounded serial boot primitive, not a persistent desktop or managed-agent session.
+
+### `cc.boot_sun386i`
+
+`cc.boot_sun386i(disk, until, timeout=120) -> record`
+
+Boots a Sun386i SCSI disk with a CrumbleCracker KVM vCPU and Sun monitor and peripherals. Stops at the requested console text and returns console and read-only physical RAM.
 
 ### `cc.kernel_symbol`
 
@@ -6076,6 +6094,12 @@ Creates an in-process little-endian R3000 Jazz workstation from portable firmwar
 
 Creates an in-process ESA/390 or System/370 (architecture='s370') machine with storage, CPUs, a channel subsystem, CKD DASD, 3270 and 3215 consoles, unit-record devices, AWS/SIMH tapes and the hardware system console. Attach devices, then ipl() or storage_load() and run(); time is virtual. See docs/s390.md.
 
+### `emulator.sun386i`
+
+`emulator.sun386i(disk) -> record`
+
+Starts the native Sun386i workstation at the primary bootstrap on the attached SCSI disk. run accepts an instruction budget and optional breakpoint or page fault stop. read_physical reads the RAM or firmware backing a physical address.
+
 ### `emulator.uefi`
 
 `emulator.uefi(image, memory=256MiB, memory_base=0x40000000, image_base=0, stack_size=1MiB, time_unix=0, image_path='\\EFI\\Boot\\BootAA64.efi', registers={}, observe=None, device_path=b'', event_kinds=None)`
@@ -6278,7 +6302,7 @@ Builds a FAT32 volume from a directory and requested layout options. It produces
 
 `filesystem.ffs_build(entries, size=0, extra=0, layout='raw', timestamp=1700000000) -> file`
 
-Builds a sparse FFS1 root from Unix entry dictionaries, preserving ownership, special permissions, symlinks, hardlinks and BSD device numbers. Payload readers are borrowed. Raw layout is for FreeBSD/NetBSD; openbsd adds an MBR and disklabel. Size is filesystem capacity excluding the OpenBSD prefix; zero estimates capacity. Capacity and total file payload are bounded to 32 GiB. No host extraction, mounting or mkfs.
+Builds a sparse FFS1 root from Unix entry dictionaries, preserving ownership, special permissions, symlinks, hardlinks and BSD device numbers. Payload readers are borrowed. Raw layout is for FreeBSD/NetBSD. Openbsd adds an MBR and disklabel. The sun layout creates historical 4 KiB Sun FFS. The solaris-sparc and solaris-x86 layouts create 8 KiB UFS for a Solaris root slice. Sun layouts require an explicit capacity in 2 MiB increments, up to 128 MiB. Size is filesystem capacity excluding the OpenBSD prefix; zero estimates capacity. Capacity and total file payload are bounded to 32 GiB. No host extraction, mounting or mkfs.
 
 ### `filesystem.gpt`
 
@@ -6419,6 +6443,24 @@ Validates an SGI volume-header checksum and returns partition and boot-directory
 `filesystem.sgi_build(partitions, root=0, swap=1, bootfile='', header_blocks=64, volume_files={}) -> file`
 
 Builds a checksummed SGI disk from ordered (index, type, file) partition tuples. Partition sizes must be multiples of 512 bytes. The header and whole-volume partitions are inserted at indexes 8 and 10. Optional volume_files maps boot-directory names to files placed inside partition 8. The disk borrows all supplied payloads.
+
+### `filesystem.solaris_vtoc16`
+
+`filesystem.solaris_vtoc16(name, cylinders, heads, sectors, slices) -> bytes`
+
+Encodes the 512-byte little-endian x86 Solaris VTOC with up to sixteen tagged slices relative to its fdisk partition.
+
+### `filesystem.sun_bootblock`
+
+`filesystem.sun_bootblock(prototype, root) -> bytes`
+
+Installs a Sun standalone primary bootstrap from a Sun OMAGIC or Sun386i COFF prototype and the actual sector extents and checksum of /boot in the supplied UFS root.
+
+### `filesystem.sun_label`
+
+`filesystem.sun_label(name, cylinders, heads, sectors, partitions, little_endian=False) -> bytes`
+
+Encodes a 512-byte Sun disk label with cylinder-relative partition starts, sector counts and XOR checksum. Select little_endian for Sun386i.
 
 ### `filesystem.udf`
 
