@@ -84,3 +84,85 @@ func TestNativeHypercallWake(t *testing.T) {
 		t.Fatal("wake register 32 accepted")
 	}
 }
+
+// TestIdleSkip checks that a yielding idle loop reaches its decrementer
+// deadline without retiring idle instructions, only after a servicing yield
+// reaches the scripted handler, and that an interrupt presented by that
+// handler is taken instead of skipping.
+func TestIdleSkip(t *testing.T) {
+	const yield = 0x77
+	var limit, after uint64
+	setup := func(skip bool, present bool) (*Machine, *int) {
+		m := machineWith(t,
+			dForm(14, 3, 0, yield), // li r3,yield
+			sc1,                    // sc 1
+			branch(-8, false),      // b 0x1000
+		)
+		m.cfg.MIPS = 100
+		scripted := 0
+		m.Hypercall = func(c *CPU) error {
+			scripted++
+			c.GPR[3] = 0
+			if present {
+				c.SetExternalInterrupt(true)
+			}
+			c.Yield()
+			return nil
+		}
+		if err := m.SetNativeHypercall(yield, &NativeHypercall{GPRs: []RegisterValue{{3, 0}}, Yield: true, ScriptEvery: 64}); err != nil {
+			t.Fatal(err)
+		}
+		c := m.CPUs[0]
+		c.MSR = MSRSF | MSRME | MSREE
+		c.SetDEC(1000000)
+		m.SetIdleSkip(skip, limit, after)
+		return m, &scripted
+	}
+	m, _ := setup(false, false)
+	deadline := m.CPUs[0].decAt
+	r := runUntilStop(t, m, 10000000)
+	spun := m.Instructions()
+	if r.Kind != "interrupt" || m.CPUs[0].PC != VecDecrementer || spun < 100000 {
+		t.Fatalf("without skipping: stop %v pc %x after %d instructions", r, m.CPUs[0].PC, spun)
+	}
+	m, scripted := setup(true, false)
+	if r = runUntilStop(t, m, 10000000); r.Kind != "idle-skip" {
+		t.Fatalf("skipping: first stop %v", r)
+	}
+	r = runUntilStop(t, m, 10000000)
+	rounds, ticks := m.IdleSkips()
+	if r.Kind != "interrupt" || m.CPUs[0].PC != VecDecrementer || m.Instructions() > 64 || rounds != 1 || *scripted != 1 {
+		t.Fatalf("skipping: stop %v pc %x after %d instructions, %d rounds, %d scripted", r, m.CPUs[0].PC, m.Instructions(), rounds, *scripted)
+	}
+	if tb := int64(m.TB()); tb < deadline || tb > deadline+64 || ticks == 0 {
+		t.Fatalf("skipping: time base %d for deadline %d (%d ticks skipped)", tb, deadline, ticks)
+	}
+	// A limit splits the wait into bounded skips that each reach the idle
+	// loop again.
+	limit = 100000
+	m, _ = setup(true, false)
+	stops := 0
+	for {
+		r = runUntilStop(t, m, 10000000)
+		if r.Kind != "idle-skip" {
+			break
+		}
+		stops++
+	}
+	if rounds, ticks := m.IdleSkips(); r.Kind != "interrupt" || m.CPUs[0].PC != VecDecrementer || stops != 10 || rounds != 10 || ticks > 10*limit {
+		t.Fatalf("limited skipping: stop %v pc %x, %d stops, %d rounds, %d ticks", r, m.CPUs[0].PC, stops, rounds, ticks)
+	}
+	limit = 0
+	// after: idle rounds keep executing until that many have passed.
+	after = 50
+	m, scripted = setup(true, false)
+	if r = runUntilStop(t, m, 10000000); r.Kind != "idle-skip" || *scripted != 1 || m.Instructions() < 3*after || m.Instructions() > 3*(after+3) {
+		t.Fatalf("after: stop %v after %d instructions, %d scripted", r, m.Instructions(), *scripted)
+	}
+	after = 0
+	m, scripted = setup(true, true)
+	r = runUntilStop(t, m, 10000000)
+	if rounds, _ := m.IdleSkips(); r.Kind != "interrupt" || m.CPUs[0].PC != VecExternal || rounds != 0 || *scripted != 1 {
+		t.Fatalf("serviced interrupt: stop %v pc %x, %d rounds, %d scripted", r, m.CPUs[0].PC, rounds, *scripted)
+	}
+}

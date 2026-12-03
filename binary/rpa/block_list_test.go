@@ -28,6 +28,14 @@ func TestChainedAbsoluteBlockLists(t *testing.T) {
 	if !bytes.Equal(before, b) {
 		t.Fatal("inspection changed memory")
 	}
+	b[35] = 1
+	if _, err := ReadPartitionBlockList(bytes.NewReader(b), 0x8000000000000020, 8, 1); err == nil {
+		t.Fatal("accepted a chain crossing partition contexts")
+	}
+	b[131] = 1
+	if list, err := ReadPartitionBlockList(bytes.NewReader(b), 0x8000000000000020, 8, 1); err != nil || list.Capacity != 8 {
+		t.Fatal("partition one", list, err)
+	}
 }
 
 func TestInvalidBlockListsReturnNoTargets(t *testing.T) {

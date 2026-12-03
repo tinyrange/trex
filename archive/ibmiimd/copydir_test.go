@@ -116,3 +116,17 @@ func FuzzCopyDirectory(f *testing.F) {
 		}
 	})
 }
+
+func TestRS540ResidentCopyDirectory(t *testing.T) {
+	b := copyFixture()
+	// The directory follows a code segment in the RS540 saved image.
+	metadata := bytes.Clone(b[copyHeaderBytes : copyHeaderBytes+4096])
+	clear(b[copyHeaderBytes : copyHeaderBytes+4096])
+	copy(b[copyHeaderBytes+4096:], metadata)
+	copy(b[copyHeaderBytes+4096+4:], []byte{0xc4, 0x89, 0x99, 0x85, 0x83, 0xa3, 0x96, 0x99, 0xa8, 0x4b, 0, 0})
+	binary.BigEndian.PutUint64(b[192+64+16:], 0xffffffff90010000)
+	c, err := OpenCopyDirectory(&starfile.Bytes{Data: b}, 3, 2, 8192)
+	if err != nil || len(c.LIDs) != 2 || c.LIDs[0].ID != 1 {
+		t.Fatal(c, err)
+	}
+}

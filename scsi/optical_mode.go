@@ -5,8 +5,7 @@ import (
 	"encoding/binary"
 )
 
-// modeSense reports the target's fixed read-only parameters. Changeable
-// values contain masks, not the current settings; no parameter is writable.
+// modeSense reports current, default or changeable optical parameters.
 func (d *Optical) modeSense(cdb []byte) Result {
 	ten := cdb[0] == 0x5a
 	allowed := byte(8) // disable block descriptors
@@ -50,9 +49,16 @@ func (d *Optical) modeSense(cdb []byte) Result {
 		b = append(b, desc...)
 	}
 	if page == 1 || page == 0x3f {
-		// Read/write error recovery: no automatic reallocation or retries.
+		// RS540 sets the high recovery parameter bit during drive initialization.
+		// The medium is immutable and the drive advertises zero retry counts.
 		r := make([]byte, 12)
 		r[0], r[1] = 1, 10
+		switch pc {
+		case 0:
+			r[2] = d.recoveryParameter
+		case 1:
+			r[2] = 0x80
+		}
 		b = append(b, r...)
 	}
 	if page == 0x2a || page == 0x3f {
@@ -76,14 +82,18 @@ func (d *Optical) modeSense(cdb []byte) Result {
 	return Result{Data: allocation(b, n)}
 }
 
+// Validate every page before committing the change to the recovery policy.
 func (d *Optical) selectMode(cdb, data []byte) Result {
-	header, n := 4, int(cdb[4])
 	ten := cdb[0] == 0x55
+	header, n := 4, int(cdb[4])
 	if ten {
-		header, n = 8, int(binary.BigEndian.Uint16(cdb[7:9]))
+		header, n = 8, int(binary.BigEndian.Uint16(cdb[7:]))
 	}
-	if cdb[1]&^byte(0x10) != 0 {
+	if cdb[1]&^byte(0x11) != 0 || (d.sectorSize == 0 && cdb[1]&0x10 == 0) {
 		return d.check(5, 0x24, 0)
+	}
+	if cdb[1]&1 != 0 {
+		return d.check(5, 0x39, 0)
 	}
 	if len(data) != n {
 		return d.check(5, 0x1a, 0)
@@ -98,7 +108,7 @@ func (d *Optical) selectMode(cdb, data []byte) Result {
 	if ten {
 		desc = int(binary.BigEndian.Uint16(data[6:8]))
 	}
-	if desc != 0 && desc != 8 || header+desc > len(data) {
+	if desc != 0 && (desc != 8 || d.sectorSize == 0) || header+desc > len(data) {
 		return d.check(5, 0x26, 0)
 	}
 	size := d.sectorSize
@@ -111,21 +121,27 @@ func (d *Optical) selectMode(cdb, data []byte) Result {
 			return d.check(5, 0x26, 0)
 		}
 	}
-	for pages := data[header+desc:]; len(pages) > 0; {
-		if len(pages) < 2 || int(pages[1])+2 > len(pages) {
+	recovery := d.recoveryParameter
+	for data = data[header+desc:]; len(data) > 0; {
+		if len(data) < 2 || len(data) < 2+int(data[1]) {
 			return d.check(5, 0x1a, 0)
 		}
-		page := pages[0]
-		if page != 1 && page != 0x2a {
+		page := data[:2+int(data[1])]
+		data = data[len(page):]
+		if page[0] != 1 && page[0] != 0x2a {
 			return d.check(5, 0x26, 0)
 		}
-		current := d.modeSense([]byte{0x1a, 8, page, 0, 255, 0})
-		count := int(pages[1]) + 2
-		if !bytes.Equal(pages[:count], current.Data[4:]) {
+		current := d.modeSense([]byte{0x1a, 8, page[0], 0, 255, 0})
+		expected := current.Data[4:]
+		if page[0] == 1 && len(page) == len(expected) {
+			recovery = page[2] & 0x80
+			expected[2] = recovery
+		}
+		if !bytes.Equal(page, expected) {
 			return d.check(5, 0x26, 0)
 		}
-		pages = pages[count:]
 	}
+	d.recoveryParameter = recovery
 	d.sectorSize = size
 	return Result{}
 }

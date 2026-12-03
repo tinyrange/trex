@@ -139,16 +139,37 @@ func TestApplyDiscardsStaleInputAndMapsKeys(t *testing.T) {
 	if out, _ := Apply(term, Input{Records: 1, Key: "SYSREQ"}); !bytes.Equal(out, term.SystemRequest()) {
 		t.Fatalf("system request %x", out)
 	}
-	if out, _ := Apply(term, Input{Records: 1, Key: "PF24"}); out[12] != 0xbc {
+	// The host reads input again (Read MDT Fields).
+	read := func() {
+		record := []byte{0, 14, 0x12, 0xa0, 0, 0, 4, 0, 0, 3, 4, 0x52, 0, 0}
+		if err := term.Apply(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read()
+	if out, _ := Apply(term, Input{Records: term.Records, Key: "PF24"}); out[12] != 0xbc {
 		t.Fatalf("PF24 aid %x", out[12])
 	}
-	if out, _ := Apply(term, Input{Records: 1, Key: "ROLLUP"}); out[12] != 0xf5 {
+	// A display station's keyboard stays inhibited after an AID key until
+	// the host reads again; input sent earlier draws a negative response.
+	if out, err := Apply(term, Input{Records: term.Records, Key: "ENTER"}); out != nil || err != nil || !term.Screen().Inhibited {
+		t.Fatalf("input before the host's next read: %x %v", out, err)
+	}
+	if out, _ := Apply(term, Input{Records: term.Records, Key: "SYSREQ"}); !bytes.Equal(out, term.SystemRequest()) {
+		t.Fatalf("system request while inhibited %x", out)
+	}
+	read()
+	if term.Screen().Inhibited {
+		t.Fatal("read left the keyboard inhibited")
+	}
+	if out, _ := Apply(term, Input{Records: term.Records, Key: "ROLLUP"}); out[12] != 0xf5 {
 		t.Fatalf("roll up aid %x", out[12])
 	}
-	if _, err := Apply(term, Input{Records: 1, Fields: map[int]string{0: strings.Repeat("X", 11)}, Key: "ENTER"}); err == nil {
+	read()
+	if _, err := Apply(term, Input{Records: term.Records, Fields: map[int]string{0: strings.Repeat("X", 11)}, Key: "ENTER"}); err == nil {
 		t.Fatal("oversized field accepted")
 	}
-	if _, err := Apply(term, Input{Records: 1, Key: "NOPE"}); err == nil {
+	if _, err := Apply(term, Input{Records: term.Records, Key: "NOPE"}); err == nil {
 		t.Fatal("unknown key accepted")
 	}
 }

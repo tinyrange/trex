@@ -265,3 +265,37 @@ func TestOpticalNativeReadSenseAndMediaState(t *testing.T) {
 		t.Fatal("unknown feature silently completed")
 	}
 }
+
+func TestOpticalOperatorTraySwap(t *testing.T) {
+	first := disc(bytes.Repeat([]byte{0x51}, 2048))
+	second := disc(bytes.Repeat([]byte{0x92}, 4096))
+	d, _ := NewOptical(first)
+	ready := make([]byte, 6)
+	if r, _ := d.Execute(ready); r.Status != 0 {
+		t.Fatal("initial disc not ready")
+	}
+	d.Execute([]byte{0x1e, 0, 0, 0, 1, 0})
+	if d.OpenTray() == nil || d.media == nil {
+		t.Fatal("prevented drive opened its tray")
+	}
+	d.Execute([]byte{0x1e, 0, 0, 0, 0, 0})
+	if err := d.OpenTray(); err != nil {
+		t.Fatal(err)
+	}
+	// The host sees the medium removed before any replacement arrives.
+	if r, _ := d.Execute(ready); r.Status != 2 || r.Sense[2] != 2 || r.Sense[12] != 0x3a {
+		t.Fatalf("open tray: %+v", r)
+	}
+	if err := d.ChangeMedia(second); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []byte{0x28, 0} {
+		r, _ := d.Execute(ready)
+		if (want == 0) != (r.Status == 0) || want != 0 && (r.Sense[2] != 6 || r.Sense[12] != want) {
+			t.Fatalf("replacement %x: %+v", want, r)
+		}
+	}
+	if r, _ := d.Execute([]byte{0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0}); r.Status != 0 || binary.BigEndian.Uint32(r.Data) != 1 {
+		t.Fatalf("replacement capacity: %+v", r)
+	}
+}

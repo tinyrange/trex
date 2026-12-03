@@ -9,6 +9,16 @@ import (
 )
 
 func init() {
+	auto.Register("ibmi_frame_stream", 31, func(prefix []byte, source storage.Reader, o auto.Options) (auto.View, error) {
+		if len(prefix) < 12 || binary.BigEndian.Uint32(prefix) != 0x03000080 {
+			return nil, auto.ErrNoMatch
+		}
+		stream, err := OpenFrameStream(source, o.MaxEntries, o.StreamingMaximum())
+		if err != nil {
+			return nil, err
+		}
+		return auto.Tree([]auto.Entry{{Name: "expanded.bin", Kind: "file", Reader: stream}}, o)
+	})
 	auto.Register("ibmi_packed", 31, func(prefix []byte, source storage.Reader, o auto.Options) (auto.View, error) {
 		if len(prefix) < 20 || binary.BigEndian.Uint32(prefix[12:]) != 0 || binary.BigEndian.Uint32(prefix[16:]) != 0x03000080 {
 			return nil, auto.ErrNoMatch

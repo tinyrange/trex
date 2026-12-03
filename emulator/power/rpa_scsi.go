@@ -116,6 +116,7 @@ func (m *Machine) rpaSCSI(q *commandResponseQueue, p *rpaEndpoint, iu []byte) ([
 	cdb := iu[32:48]
 	var result scsi.Result
 	var command *scsi.DiskCommand
+	var outAccepted bool
 	if cdb[0] == 0xa0 && (lun == 0 || lun == 0x0c10100000000000) {
 		if cdb[2] > 2 {
 			result = scsi.CheckCondition(5, 0x24, 0)
@@ -136,21 +137,22 @@ func (m *Machine) rpaSCSI(q *commandResponseQueue, p *rpaEndpoint, iu []byte) ([
 			result = scsi.CheckCondition(5, 0x25, 0)
 		}
 	} else {
-		if p.isDisk {
-			data := make([]byte, outTotal)
-			at := 0
-			for _, d := range out {
-				if err := m.ReadDMA(q.table, d.address, data[at:at+int(d.size)], 0); err != nil {
-					return nil, nil, nil, err
-				}
-				at += int(d.size)
+		data := make([]byte, outTotal)
+		at := 0
+		for _, d := range out {
+			if err := m.ReadDMA(q.table, d.address, data[at:at+int(d.size)], 0); err != nil {
+				return nil, nil, nil, err
 			}
+			at += int(d.size)
+		}
+		if p.isDisk {
 			command, err = p.disk.Prepare(0, cdb, data)
 			if err == nil {
 				result = command.Result()
 			}
 		} else {
-			result, err = p.optical.Execute(cdb)
+			result, err = p.optical.ExecuteDataFrom(0, cdb, data)
+			outAccepted = (cdb[0] == 0x15 || cdb[0] == 0x55) && result.Status == 0
 		}
 		if err != nil {
 			return nil, nil, nil, err
@@ -183,7 +185,7 @@ func (m *Machine) rpaSCSI(q *commandResponseQueue, p *rpaEndpoint, iu []byte) ([
 		reply[18] |= 0x10
 		binary.BigEndian.PutUint32(reply[24:28], uint32(len(remaining)))
 	}
-	if outTotal > 0 && (command == nil || result.Status != 0) {
+	if outTotal > 0 && (command == nil && !outAccepted || result.Status != 0) {
 		reply[18] |= 8
 		binary.BigEndian.PutUint32(reply[20:24], outTotal)
 	}

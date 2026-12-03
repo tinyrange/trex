@@ -93,3 +93,15 @@ func TestMalformedDirectoryAndBudgets(t *testing.T) {
 		t.Fatal("truncated table accepted")
 	}
 }
+
+func TestV5R4Directory(t *testing.T) {
+	b := fixture()
+	copy(b[4100:], []byte{0xc4, 0x89, 0x99, 0x85, 0x83, 0xa3, 0x96, 0x99, 0xa8, 0x4b, 0, 0})
+	if _, err := Open(&starfile.Bytes{Data: b}, 2, 2048); err != nil {
+		t.Fatal(err)
+	}
+	b[4109] = 0
+	if _, err := Open(&starfile.Bytes{Data: b}, 2, 2048); err == nil {
+		t.Fatal("accepted truncated V5R4 directory identifier")
+	}
+}

@@ -22,7 +22,10 @@ func ReadDirectory(source storage.Reader, offset int64, maximumEntries int) ([]E
 	}
 	word := binary.BigEndian.Uint32(h[:])
 	count := int(word & 0xffffff)
-	if word&0xff000000 != 0x80000000 || !bytes.Equal(h[4:12], directoryMagic) || count < 1 || count > maximumEntries {
+	// V5R4 optical directories carry EBCDIC "Directory." followed by two
+	// zero bytes and the release string instead of the later "LIDDIR  ".
+	legacy := []byte{0xc4, 0x89, 0x99, 0x85, 0x83, 0xa3, 0x96, 0x99, 0xa8, 0x4b, 0, 0}
+	if word&0xff000000 != 0x80000000 || !(bytes.Equal(h[4:12], directoryMagic) || bytes.Equal(h[4:16], legacy)) || count < 1 || count > maximumEntries {
 		return nil, 0, fmt.Errorf("ibmi imd: unsupported directory or entry budget")
 	}
 	size := int64(32) + int64(count)*32 + 4

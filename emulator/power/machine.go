@@ -73,9 +73,10 @@ type Machine struct {
 	guestSegments    []SegmentRange
 	cfg              Config
 
-	tces   map[uint64]*tceTable
-	crqs   map[uint64]*commandResponseQueue
-	hptGen uint64
+	citrine citrineController
+	tces    map[uint64]*tceTable
+	crqs    map[uint64]*commandResponseQueue
+	hptGen  uint64
 	// slotVer versions each hashed page table slot. Replacing or removing
 	// a valid entry advances its slot's version instead of hptGen, so only
 	// translations through that slot are discarded.
@@ -92,8 +93,24 @@ type Machine struct {
 	Hypercall  HypercallHandler
 
 	nativeHypercalls map[uint64]*NativeHypercall
-	hypercallCounts  map[uint64]uint64
-	Extension        ExtensionHandler
+
+	// Idle skipping (SetIdleSkip). When every running CPU has yielded with
+	// interrupts enabled and nothing pending, idleService routes the next
+	// servicing yield (a native call with ScriptEvery) to the scripted
+	// handler so the backend can present device and console interrupts;
+	// idleServiced records that it ran. If the CPUs are still idle after
+	// that, the time base advances to the earliest decrementer deadline
+	// instead of retiring idle-loop instructions.
+	idleSkip        bool
+	idleSkipLimit   uint64 // most time-base ticks one skip may cover; 0 is unbounded
+	idleSkipAfter   uint64 // consecutive idle rounds executed before a skip
+	idleStreak      uint64
+	idleService     bool
+	idleServiced    bool
+	idleSkips       uint64
+	idleSkipTicks   uint64
+	hypercallCounts map[uint64]uint64
+	Extension       ExtensionHandler
 
 	// StopInterrupts stops Run after an interrupt with one of these vectors
 	// is delivered; StopAllInterrupts stops after any interrupt.
@@ -167,6 +184,35 @@ func (m *Machine) TB() uint64 { return m.tbOffset + m.instructions*512/uint64(m.
 
 // Instructions returns the total executed instruction count.
 func (m *Machine) Instructions() uint64 { return m.instructions }
+
+// MIPS returns the nominal instruction rate.
+func (m *Machine) MIPS() int { return m.cfg.MIPS }
+
+// SetMIPS changes the nominal instruction rate from the next instruction.
+// The time base, PURR and SPURR continue from their current values, so
+// guest-visible time stays monotonic and only its rate changes; decrementer
+// deadlines are time-base values and keep their meaning.
+func (m *Machine) SetMIPS(mips int) error {
+	if mips < 1 {
+		return fmt.Errorf("power: positive mips required")
+	}
+	if mips == m.cfg.MIPS {
+		return nil
+	}
+	old, rate := uint64(m.cfg.MIPS), uint64(mips)
+	// Modular arithmetic keeps TB = tbOffset + instructions*512/MIPS exact,
+	// and likewise PURR and SPURR over each CPU's own count.
+	m.tbOffset += m.instructions*512/old - m.instructions*512/rate
+	for _, c := range m.CPUs {
+		d := c.Instructions*512/old - c.Instructions*512/rate
+		c.purrOffset += d
+		c.spurrOffset += d
+	}
+	m.cfg.MIPS = mips
+	// Compiled blocks embed the rate.
+	m.jitFlush()
+	return nil
+}
 
 // eventRoom reports whether Event would record, so callers can skip
 // formatting a detail that would be dropped.
@@ -303,6 +349,11 @@ func (m *Machine) Run(budget uint64) (StopReason, error) {
 				return r, nil
 			}
 		}
+		if m.idleSkip && done != before && done < budget && m.skipIdle() {
+			// The backend services its devices and peers (whose timers run
+			// on guest time) before the guest continues.
+			return StopReason{Kind: "idle-skip"}, nil
+		}
 		if done == before {
 			// With no runnable CPU, advance the virtual clock directly to
 			// the earliest enabled timer. No guest instructions are invented.
@@ -324,8 +375,71 @@ func (m *Machine) Run(budget uint64) (StopReason, error) {
 	return StopReason{Kind: "budget"}, nil
 }
 
+// SetIdleSkip enables or disables idle skipping: a round in which every
+// running CPU yields with interrupts enabled, no external interrupt
+// pending and, after a servicing yield, still nothing to do advances the
+// time base to the earliest decrementer deadline, by at most limit ticks
+// (zero for no limit). Guests that poll the time base for software timers
+// between decrementer interrupts need a limit: a skip to a distant
+// decrementer would run those timers late. Run returns an "idle-skip" stop
+// after each skip so the caller can service host-side peers first. Only the
+// idle-loop instructions are not executed; timers fire no earlier than they
+// would have.
+//
+// after is the number of consecutive idle rounds executed normally before a
+// skip: a guest may count idle-loop passes (rather than time) before
+// checking for work, and skipping from the first idle round would starve
+// those checks.
+func (m *Machine) SetIdleSkip(enabled bool, limit, after uint64) {
+	m.idleSkip, m.idleSkipLimit, m.idleSkipAfter = enabled, limit, after
+	m.idleService, m.idleServiced = false, false
+	m.idleStreak = 0
+}
+
+// IdleSkips reports how many rounds were skipped and the time-base ticks
+// they covered.
+func (m *Machine) IdleSkips() (uint64, uint64) { return m.idleSkips, m.idleSkipTicks }
+
+// skipIdle reports whether it advanced the time base.
+func (m *Machine) skipIdle() bool {
+	next := int64(math.MaxInt64)
+	for _, c := range m.CPUs {
+		if c.Parked {
+			continue
+		}
+		if !(c.idle || c.Waiting) || c.MSR&MSREE == 0 || c.external {
+			// Work happened or is pending: the next idle period needs
+			// servicing again before it may be skipped.
+			m.idleService, m.idleServiced = false, false
+			m.idleStreak = 0
+			return false
+		}
+		next = min(next, c.decAt)
+	}
+	if m.idleStreak++; m.idleStreak <= m.idleSkipAfter {
+		return false
+	}
+	if !m.idleServiced {
+		m.idleService = true
+		return false
+	}
+	m.idleService, m.idleServiced = false, false
+	m.idleStreak = 0
+	if next == math.MaxInt64 || next <= int64(m.TB()) {
+		return false
+	}
+	if l := m.idleSkipLimit; l != 0 && uint64(next-int64(m.TB())) > l {
+		next = int64(m.TB() + l)
+	}
+	m.idleSkips++
+	m.idleSkipTicks += uint64(next - int64(m.TB()))
+	m.tbOffset += uint64(next - int64(m.TB()))
+	return true
+}
+
 func (c *CPU) run(n uint64, first bool) uint64 {
 	m := c.m
+	c.idle = false
 	breaks := len(m.Breakpoints) != 0
 	if m.history != nil || breaks && m.jit == nil {
 		return c.runChecked(n, first)
@@ -376,7 +490,7 @@ func (c *CPU) run(n uint64, first bool) uint64 {
 			i += j
 		}
 		if c.yielded {
-			c.yielded = false
+			c.yielded, c.idle = false, true
 			return i
 		}
 		if c.stop != nil {
@@ -452,7 +566,7 @@ func (c *CPU) runChecked(n uint64, first bool) uint64 {
 		}
 		c.step()
 		if c.yielded {
-			c.yielded = false
+			c.yielded, c.idle = false, true
 			return i + 1
 		}
 		if c.stop != nil {
@@ -552,6 +666,7 @@ func (c *CPU) hypercall() {
 
 // Checkpoint is an in-memory copy of the machine's state.
 type Checkpoint struct {
+	citrine          citrineController
 	pvr              uint32
 	mips             int
 	as               bool
@@ -578,6 +693,7 @@ func (m *Machine) Checkpoint() *Checkpoint {
 	cp.pvr, cp.mips, cp.as = m.cfg.PVR, m.cfg.MIPS, m.as
 	cp.identitySegments = m.IdentitySegments
 	cp.guestSegments = slices.Clone(m.guestSegments)
+	cp.citrine = m.citrine
 	cp.tces = cloneTCEs(m.tces)
 	cp.crqs = cloneCRQs(m.crqs)
 	cp.tags = slices.Clone(m.tags)
@@ -597,7 +713,7 @@ func (m *Machine) Checkpoint() *Checkpoint {
 // Restore returns the machine to a checkpoint taken from it.
 func (m *Machine) Restore(cp *Checkpoint) error {
 	if cp == nil || cp.mem.size != len(m.Mem) || len(cp.cpus) != len(m.CPUs) ||
-		cp.pvr != m.cfg.PVR || cp.mips != m.cfg.MIPS || cp.as != m.as {
+		cp.pvr != m.cfg.PVR || cp.as != m.as {
 		return fmt.Errorf("power: checkpoint from a differently configured machine")
 	}
 	if err := cp.mem.restore(m.Mem); err != nil {
@@ -614,11 +730,14 @@ func (m *Machine) Restore(cp *Checkpoint) error {
 	}
 	m.IdentitySegments = cp.identitySegments
 	m.guestSegments = slices.Clone(cp.guestSegments)
+	m.citrine = cp.citrine
 	m.tces = cloneTCEs(cp.tces)
 	m.crqs = cloneCRQs(cp.crqs)
 	m.hptGen++
 	m.instructions = cp.instr
 	m.tbOffset = cp.tbOffset
+	// The time base is defined by the rate in effect when it was captured.
+	m.cfg.MIPS = cp.mips
 	m.reservations = true
 	for i, c := range m.CPUs {
 		s := cp.cpus[i]

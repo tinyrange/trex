@@ -14,7 +14,7 @@ import (
 // Codes are the external MI type/subtype pairs documented by IBM. Unlisted
 // internal types stay numeric; recognizing a name is not decoding its body.
 var externalTypes = map[uint16]string{
-	0x0701: "*JRNRCV", 0x0e0a: "*USRIDX", 0x0e0c: "*JOBSCD", 0x0e10: "*VLDL",
+	0x0701: "*JRNRCV", 0x0901: "*JRN", 0x0e0a: "*USRIDX", 0x0e0c: "*JOBSCD", 0x0e10: "*VLDL",
 	0x1901: "*FILE", 0x1903: "*JOBD", 0x1904: "*CLS", 0x1906: "*TBL", 0x1909: "*SBSD", 0x190a: "*DTAARA", 0x1913: "*EXITRG", 0x191a: "*IGCSRT", 0x1933: "*PRDAVL", 0x1934: "*USRSPC",
 }
 

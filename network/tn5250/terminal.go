@@ -11,19 +11,25 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 type Terminal struct {
-	TerminalType        string
-	Environment         map[string]string
-	data                [1920]byte
-	attributes          [1920]byte
-	markers             [1920]bool
-	position, cursor    int
-	attribute           byte
-	readMode            byte
-	formatHeader        string
-	inputCancelled      bool
+	TerminalType     string
+	Environment      map[string]string
+	data             [1920]byte
+	attributes       [1920]byte
+	markers          [1920]bool
+	position, cursor int
+	attribute        byte
+	readMode         byte
+	formatHeader     string
+	inputCancelled   bool
+	// awaiting is set once Input has sent an AID key: as on a display
+	// station, the keyboard stays inhibited until the host reads input
+	// again (a Read command, or Write Error Code, which leaves the read it
+	// answers pending). Input sent earlier draws an SNA negative response.
+	awaiting            bool
 	state, verb, option byte
 	record, sub         []byte
 	local, remote       [256]bool
@@ -78,6 +84,18 @@ func New() *Terminal {
 	t.clear()
 	return t
 }
+
+// Reset starts a new Telnet session on this display station: negotiation,
+// partial input and the screen start over, while its identity (terminal
+// type and environment), leniency, record tap and cumulative counters
+// remain. A client reconnecting after the host ends a session uses it so
+// that holders of this terminal keep seeing the station.
+func (t *Terminal) Reset() {
+	*t = Terminal{TerminalType: t.TerminalType, Environment: t.Environment, Lenient: t.Lenient,
+		Records: t.Records, Skipped: t.Skipped, SkipError: t.SkipError, tap: t.tap}
+	t.clear()
+}
+
 func (t *Terminal) clear() {
 	for i := range t.data {
 		t.data[i] = 0x40
@@ -102,7 +120,7 @@ func (t *Terminal) Rows() []string {
 				b.WriteRune('█')
 			} else {
 				r := charmap.CodePage037.DecodeByte(v)
-				if r < 32 {
+				if unicode.IsControl(r) {
 					r = ' '
 				}
 				b.WriteRune(r)
@@ -236,6 +254,7 @@ func (t *Terminal) apply(record []byte, replies *[]byte) error {
 				// The host locks input until the operator resets; the next
 				// key this client sends is that reset's following input.
 				next.position = 23 * 80
+				next.awaiting = false
 				write = true
 			case 0x12: // Restore Screen marker; actual state follows as WTD orders.
 			case 0x40:
@@ -256,6 +275,7 @@ func (t *Terminal) apply(record []byte, replies *[]byte) error {
 				i += 2
 				next.readMode = cmd
 				next.inputCancelled = false
+				next.awaiting = false
 			default:
 				return fmt.Errorf("tn5250: unsupported display command%02x", cmd)
 			}
@@ -404,11 +424,15 @@ func (t *Terminal) apply(record []byte, replies *[]byte) error {
 			}
 			i += n
 		default:
-			// DSPPFM uses 1f as a one-cell graphic for a byte it cannot
-			// display. Keep it in the regeneration buffer for Save Screen.
-			if v > 0 && v < 0x1f {
+			// The remaining orders (SA21-9247): Erase to Address, Write
+			// Extended Attribute and Write Display Structured Field.
+			if v == 0x03 || v == 0x12 || v == 0x15 {
 				return fmt.Errorf("tn5250: unsupported WTD order%02x", v)
 			}
+			// Other control-range bytes are display data, not orders:
+			// i5/OS sends them in source text (SEU), and DSPPFM uses 1f as a
+			// one-cell graphic for a byte it cannot display. Keep them in
+			// the regeneration buffer for Save Screen; they display blank.
 			if v == 0 && !inField(next.position, next.position) {
 				fb[i-1] = 0x40
 			}
@@ -764,6 +788,26 @@ func (t *Terminal) screenOrders(restoreMarker bool) []byte {
 		body = append(body, 4, t.readMode, 0, 0)
 	}
 	return body
+}
+
+// ReadyForInput reports whether the host has issued a read and the display
+// station can send an operator response.
+func (t *Terminal) ReadyForInput() bool {
+	return t.readMode != 0 && !t.inputCancelled && !t.awaiting
+}
+
+// Input encodes an operator's AID key as Key does, then inhibits the
+// keyboard as a display station does until the host reads input again;
+// while inhibited it returns nil.
+func (t *Terminal) Input(aid byte) []byte {
+	if t.awaiting {
+		return nil
+	}
+	b := t.Key(aid)
+	if b != nil {
+		t.awaiting = true
+	}
+	return b
 }
 
 // Key encodes cursor and AID as an RFC1205 Put/Get input record. No guest

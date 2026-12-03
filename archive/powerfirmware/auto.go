@@ -34,4 +34,26 @@ func init() {
 		}
 		return &auto.DescribedView{View: tree, Format: "power_firmware", Attributes: map[string]any{"lid_count": len(image.Entries), "checksum_verified": false}}, nil
 	})
+	// A single LID outside a UI image, such as the server firmware LIDs that
+	// IBM i Licensed Internal Code carries for its service processor.
+	auto.Register("power_firmware_lid", 31, func(prefix []byte, source storage.Reader, o auto.Options) (auto.View, error) {
+		if len(prefix) < 4 || binary.BigEndian.Uint32(prefix) != 0x02220003 {
+			return nil, auto.ErrNoMatch
+		}
+		lid, err := OpenLID(source)
+		if err != nil {
+			return nil, err
+		}
+		entries := []auto.Entry{{Name: "header.bin", Kind: "file", Reader: lid.Header}, {Name: "payload.bin", Kind: "file", Reader: lid.Payload}}
+		if lid.ID == 0x80a00001 {
+			if keyword, err := MIKeyword(lid.Payload); err == nil {
+				entries = append(entries, auto.Entry{Name: "mi_keyword.bin", Kind: "file", Reader: keyword})
+			}
+		}
+		tree, err := auto.Tree(entries, o)
+		if err != nil {
+			return nil, err
+		}
+		return &auto.DescribedView{View: tree, Format: "power_firmware_lid", Attributes: map[string]any{"id": lid.ID, "checksum_word": lid.ChecksumWord, "checksum_verified": false}}, nil
+	})
 }

@@ -56,8 +56,7 @@ func (c *CPU) CapturePageTags(headers, page uint64) error {
 		}
 		if tags != 0 {
 			at := headers + sector*8
-			binary.BigEndian.PutUint32(m.Mem[at+3:], tags)
-			m.Mem[at+7] |= 8
+			issi.PutSectorTags((*[8]byte)(m.Mem[at:at+8]), tags)
 			m.stored(c, at+3, 5)
 		}
 	}

@@ -4820,7 +4820,7 @@ Reads concatenated classic Amiga and EHF HUNK_UNIT object libraries, preserving 
 
 `archive.ibmi_save(file, maximum_entries=100000, profile="catalog") -> record`
 
-Reads qualified IBM i optical descriptors, catalogs and stored sections. Supported release/target pairs are 4705/4705, 4705/3905, 4600/4600 and older 3400/3400 font descriptors. The default catalog profile requires a save catalog; profile=boot750 permits only the qualified QGENESIST or QINTAPE catalog-free starts. Auto additionally expands codec-02 LD_TRS into lazy logical-prefix views while retaining unknown LD_LZ1 tails and physical/logical provenance. Logical section views fail on unstored bytes, never zero-fill. Explicit IBM037 text rendering is not detected saved CCSID. Standalone 528-byte SAVF, unqualified generations and full object restoration remain unsupported.
+archive.ibmi_save(file, maximum_entries=100000, profile="catalog") -> record
 
 ### `archive.im4p`
 
@@ -5380,11 +5380,101 @@ Encodes a 64-bit signed integer as 8 bytes in little-endian order. Returns new b
 
 Encodes a 8-bit signed integer as 1 bytes in single-byte order. Returns new bytes; integer inputs outside the codec's range fail rather than silently truncating.
 
+### `binary.ibmi_bind_journal_subject`
+
+`binary.ibmi_bind_journal_subject(primary, journal, subject) -> file`
+
+Binds a saved file to a journal slot and its destination subject identifier.
+
+### `binary.ibmi_bootstrap_machine_context`
+
+`binary.ibmi_bootstrap_machine_context(entries, updated) -> file`
+
+Builds the two-page RS540 machine context with its supplied primary-object name records.
+
+### `binary.ibmi_component_entry`
+
+`binary.ibmi_component_entry(key, attributes, control, extents, flags) -> bytes`
+
+Encodes one live 40-byte RS540 component directory slot. Each of the one or two extent dictionaries supplies unit, physical frame, size_code and flags. Accepts the fields of an entry returned by binary.ibmi_component_leaf.
+
+### `binary.ibmi_component_leaf`
+
+`binary.ibmi_component_leaf(source) -> dict`
+
+Reads one 4096-byte RS540 component directory leaf. Returns the owning segment, previous leaf address, occupied slot count and live entries in key order, including the placement descriptors. Extent frame numbers include the reserved area. Inactive slots and storage beyond the declared count are excluded.
+
 ### `binary.ibmi_dasd_index`
 
-`binary.ibmi_dasd_index(source, ranges, maximum_pages=1048576) -> record`
+`binary.ibmi_dasd_index(source, ranges, maximum_pages=1048576, format='virtual') -> record`
 
-Indexes IBM i 4096-byte data/512-byte sidecar envelopes intersecting explicit (offset,size) ranges. Checks ranges and maximum_pages before reading; reconstructs distributed SLS addresses from eight consistent sector headers, including tagged sectors. Returns address_count, scanned_pages, unmapped_pages, page_address(offset) for a physical frame, matches(address) with physical offset, data, headers, sidecar, and the 32-byte pointer_tags bitmap, and file(address,size) for uniquely backed virtual ranges. Missing or duplicate virtual pages fail; omitted ranges are not assumed empty. Nonzero sector controls must agree before displaced data words are restored. Zero-control pages retain stored data. This is a read-only page observation, not an authoritative allocation map, filesystem or authentication result.
+Indexes IBM i DASD envelopes intersecting explicit (offset,size) ranges. The default virtual format has 4096 data bytes and a 512-byte sidecar. Format af520 groups eight physical 520-byte sectors and returns their data and headers in sector order. Checks ranges and maximum_pages before reading; reconstructs distributed SLS addresses from eight consistent sector headers, including tagged sectors. Returns address_count, scanned_pages, unmapped_pages, page_address(offset) for a physical frame, page(offset) for that frame's 4096 data bytes, matches(address) with physical offset, data, headers, the virtual-format sidecar when present, and the 32-byte pointer_tags bitmap, file(address,size) for uniquely backed virtual ranges, pages(start=0, end=None, limit=1048576) for ascending (address, physical offset) pairs, and unmapped(limit=1048576) for scanned frames whose headers name no SLS page. Missing or duplicate virtual pages fail; omitted ranges are not assumed empty. Nonzero sector controls must agree before displaced data words are restored. Zero-control pages retain stored data. This is a read-only page observation, not an authoritative allocation map, filesystem or authentication result.
+
+### `binary.ibmi_document_identity`
+
+`binary.ibmi_document_identity(tod) -> record`
+
+Encodes the system object name and calendar identifier for a V5R4 document filing timestamp.
+
+### `binary.ibmi_document_index`
+
+`binary.ibmi_document_index(name, address, space, owner, library, created, updated, entries) -> record`
+
+Builds a V5R4 QDOC folder, reservation or logical identity index and its associated space from filed paths, segment addresses and calendar identifiers.
+
+### `binary.ibmi_ifs_directory`
+
+`binary.ibmi_ifs_directory(link, entries, owner, journal, vnode, public) -> file`
+
+Constructs directory data and directory index records from the supplied entries.
+
+### `binary.ibmi_ifs_directory_link`
+
+`binary.ibmi_ifs_directory_link(name, address, slot, filesystem, file_number, children, created, changed, modified, accessed, mode=0) -> bytes`
+
+Encodes a directory entry that links a name to its destination object.
+
+### `binary.ibmi_ifs_directory_link_table`
+
+`binary.ibmi_ifs_directory_link_table(directory, parent, entries) -> file`
+
+Encodes the table of directory links from their names and object bindings.
+
+### `binary.ibmi_ifs_root_index`
+
+`binary.ibmi_ifs_root_index(address, owner, library, created, updated, scan, roots) -> file`
+
+Builds the name index for a set of root directories.
+
+### `binary.ibmi_ifs_system_root`
+
+`binary.ibmi_ifs_system_root(address, owner, filesystem, created, entries) -> file`
+
+Builds the root directory from the supplied object addresses and directory entries.
+
+### `binary.ibmi_job_queue`
+
+`binary.ibmi_job_queue(raw_name, public, address, space, owner, library, created, updated) -> record`
+
+Builds an initial RS540 job queue index and its associated space from a catalog entry and installed segment bindings.
+
+### `binary.ibmi_journal_recovery_table`
+
+`binary.ibmi_journal_recovery_table(active_receivers) -> file`
+
+Encodes a recovery table from the supplied journal and receiver segment bindings.
+
+### `binary.ibmi_journal_stream_headers`
+
+`binary.ibmi_journal_stream_headers(headers, written) -> bytes`
+
+Marks each fully written sector of an active V5R4 journal stream page for IPL recovery. Supply eight AF520 headers and the page-relative number of bytes written.
+
+### `binary.ibmi_library_entry`
+
+`binary.ibmi_library_entry(object_type, raw_name, address) -> bytes`
+
+Encodes an RS540 library context record from the object type, 30-byte EBCDIC name and installed segment base.
 
 ### `binary.ibmi_lid_directory`
 
@@ -5392,11 +5482,143 @@ Indexes IBM i 4096-byte data/512-byte sidecar envelopes intersecting explicit (o
 
 Reads a counted big-endian LIDDIR table and END marker at offset, bounded by maximum_entries (at most65536). Returns IDs, sector fields, flags, declared addresses, opaque tails and stored sizes. Rejects duplicate IDs, truncation and malformed framing. Sector numbers remain metadata and are not interpreted as physical extents; source may be an installed SLS directory or an optical file. Does not expand, relocate or execute components.
 
+### `binary.ibmi_machine_context_nodes`
+
+`binary.ibmi_machine_context_nodes(entries, segment_pages) -> file`
+
+Builds the RS540 machine context name index from ordinary library entries, including qualified permanent and temporary libraries.
+
+### `binary.ibmi_new_component_directory`
+
+`binary.ibmi_new_component_directory(segment, index_segment, first_frame, source) -> record`
+
+Builds the RS540 component directory and its radix-3 index from a stream of live 40-byte slots. Returns control, leaves and index file views beginning at virtual pages 8, 16 and 1 respectively.
+
+### `binary.ibmi_new_component_leaf`
+
+`binary.ibmi_new_component_leaf(segment, previous, header_flags, header_count, entries) -> bytes`
+
+Builds one 4096-byte RS540 component directory leaf from sorted live 40-byte slots. The two header fields occupy bytes 1 through 3 and 6 through 7. Unused slots and activity fields are cleared.
+
+### `binary.ibmi_new_free_space_map`
+
+`binary.ibmi_new_free_space_map(unit_frames, segment_pages, allocated=()) -> file`
+
+Builds a v4r05m00 normal-area free space map. The unit spans a whole number of 256-frame blocks. Allocated (first, count) ranges are relative to the normal area. Free blocks are coalesced at each level. Returns the complete zero-padded segment.
+
+### `binary.ibmi_new_library_index`
+
+`binary.ibmi_new_library_index(segment, segment_pages, entries) -> record`
+
+Builds the RS540 library context radix-3 index from name records. Returns the control at primary byte 0x200 and the logical nodes beginning at virtual page 1. The segment page count includes its header and growth space.
+
+### `binary.ibmi_output_queue`
+
+`binary.ibmi_output_queue(raw_name, attributes, address, space, owner, library, created, updated) -> record`
+
+Builds an empty RS540 output queue index and its associated configuration space from saved 0e02 attributes.
+
+### `binary.ibmi_place_normal_extents`
+
+`binary.ibmi_place_normal_extents(unit_frames, sizes, allocated=()) -> list[int]`
+
+Assigns a free starting frame to each requested extent relative to an RS540 normal area. Existing occupied (first, count) ranges are excluded. Runs of 1 to 7 frames may start anywhere. Powers of two from 8 to 256 frames are aligned to their size. Larger extents are placed first, and results are returned in request order. Fails if an extent cannot fit.
+
+### `binary.ibmi_populate_profile_index`
+
+`binary.ibmi_populate_profile_index(empty, growth, records) -> record`
+
+Populates a newly initialized five-page RS540 profile index from 16-byte ownership and authority records. Returns the base and growth files. A multi-block tree binds its growth segment at the supplied address and reserves one spare page pair.
+
 ### `binary.ibmi_procedures`
 
 `binary.ibmi_procedures(source, name, maximum_matches=64, maximum_bytes=67108864) -> list[record]`
 
 Finds exact IBM037 procedure names in observed IBM i kind2 descriptors: aligned record, kind word0200000000000000, 64-bit aligned entry address at+8 and NUL-terminated name at+56. Returns record_offset, entry and name. Bounded by maximum_matches(at most1024) and maximum_bytes(at most256MiB), before source allocation. Unqualified strings, partial names and malformed descriptors are not procedure matches. Does not execute, relocate or infer a load map.
+
+### `binary.ibmi_profile_index_nodes`
+
+`binary.ibmi_profile_index_nodes(records) -> file`
+
+Encodes RS540 profile index records as 8192-byte radix-4 blocks. Place the root at index page two and additional blocks from growth-segment page two.
+
+### `binary.ibmi_profile_insert_buffer`
+
+`binary.ibmi_profile_insert_buffer(profile, entries) -> file`
+
+Builds the RS540 type-001c profile backing page from ordered 16-byte ownership and grantee insert records.
+
+### `binary.ibmi_profile_table`
+
+`binary.ibmi_profile_table(address, space, owner, library, created, updated, records) -> record`
+
+Builds the RS540 QSYUPTBL index and associated space from fixed-length tagged records and installed segment bindings.
+
+### `binary.ibmi_profile_uid_nodes`
+
+`binary.ibmi_profile_uid_nodes(profiles) -> file`
+
+Encodes a radix lookup page from numeric user IDs and their profile segment addresses.
+
+### `binary.ibmi_reserve_permanent_ordinals`
+
+`binary.ibmi_reserve_permanent_ordinals(initial, ordinary, large) -> bytes`
+
+Advances the ordinary and large segment cursors of an RS540 permanent allocation record, preserving its independent counters.
+
+### `binary.ibmi_sql_field_index`
+
+`binary.ibmi_sql_field_index(records) -> record`
+
+Builds SQL field index records from the supplied catalog rows and physical record numbers.
+
+### `binary.ibmi_sql_parameter_rows`
+
+`binary.ibmi_sql_parameter_rows(declarations, storage=0, with_index=False, with_routine_arguments=False) -> record`
+
+Builds the ordered parameter catalog rows for the supplied SQL registrations.
+
+### `binary.ibmi_sql_record_format`
+
+`binary.ibmi_sql_record_format(ddl, name, file, definition_ccsid=65535, format_flags=2) -> file`
+
+Encodes the record format, field descriptions and creation context from a SQL declaration.
+
+### `binary.ibmi_sql_routine_columns`
+
+`binary.ibmi_sql_routine_columns(declarations, definer, sql_path, created) -> list[dict]`
+
+Returns routine catalog columns from registration declarations and their creation context.
+
+### `binary.ibmi_sql_routine_dependencies`
+
+`binary.ibmi_sql_routine_dependencies(declarations) -> list[dict]`
+
+Projects routine registrations into routine dependency rows.
+
+### `binary.ibmi_sql_rowid_columns`
+
+`binary.ibmi_sql_rowid_columns(declaration, definer, defined) -> dict`
+
+Returns the catalog columns describing a SQL ROWID field.
+
+### `binary.ibmi_sql_table_field_columns`
+
+`binary.ibmi_sql_table_field_columns(format, library, table, owner, sql_name='', attribute='TB') -> list[dict]`
+
+Reads a stored record format and returns the SQL field catalog columns for its table.
+
+### `binary.ibmi_sql_trigger_columns`
+
+`binary.ibmi_sql_trigger_columns(space, library, table, sql_name='') -> list[dict]`
+
+Reads external row trigger definitions and returns the trigger catalog columns for the supplied table.
+
+### `binary.ibmi_tagged_headers`
+
+`binary.ibmi_tagged_headers(headers, pointer_offsets) -> bytes`
+
+Encodes the 16-byte pointer fields of a constructed SLS page in its eight AF520 address headers. Offsets are measured in bytes from the start of the page.
 
 ### `binary.irix_executable`
 
@@ -8683,9 +8905,9 @@ Methods and attributes: `address`, `clients`, `close()`, `sync()`, `trace(after=
 
 ### `terminal5250` value
 
-A24x80 IBM037 TN5250 terminal over caller-supplied bytes. feed preserves split Telnet commands and GDS records and returns protocol replies; send those bytes through the real transport. Implements terminal type, binary, EOR and NEW-ENVIRON negotiation; WTD, clear, cursor/address/repeat/transparent orders, simple input fields, actual screen save/restore and RFC1205 Cancel Invite replies. Cancel Invite suppresses key output until a subsequent read command. Unknown commands or field control words fail explicitly. apply accepts one unescaped GDS record. rows hides nondisplay fields; cursor is a1-based row/column pair. fields lists(row,column,length,attribute) tuples; set_field replaces a zero-based field with IBM037 text, and key returns a real GDS AID/modified-fields input record including IAC/EOR. records counts completed GDS records; last_record retains the original bytes. set_lenient(True) makes feed skip a record it cannot apply (each record applies atomically) instead of failing, counting it in skipped with its error in skip_error, for interactive sessions. No host display, sockets or process dependencies.
+A24x80 IBM037 TN5250 terminal over caller-supplied bytes. feed preserves split Telnet commands and GDS records and returns protocol replies; send those bytes through the real transport. Implements terminal type, binary, EOR and NEW-ENVIRON negotiation; WTD, clear, cursor/address/repeat/transparent orders, simple input fields, actual screen save/restore and RFC1205 Cancel Invite replies. Cancel Invite suppresses key output until a subsequent read command. Unknown commands or field control words fail explicitly. apply accepts one unescaped GDS record. rows hides nondisplay fields; cursor is a1-based row/column pair. fields lists(row,column,length,attribute) tuples; set_field replaces a zero-based field with IBM037 text, and key returns a real GDS AID/modified-fields input record including IAC/EOR. records counts completed GDS records; last_record retains the original bytes. set_lenient(True) makes feed skip a record it cannot apply (each record applies atomically) instead of failing, counting it in skipped with its error in skip_error, for interactive sessions. reset() starts a new Telnet session on the same station (negotiation, partial input and screen start over; terminal type, environment, leniency and counters remain), for a client reconnecting after the host ends a session. No host display, sockets or process dependencies.
 
-Methods and attributes: `apply(data)`, `cursor`, `feed(data)`, `fields`, `key(aid)`, `last_record`, `records`, `rows`, `set_field(index, value)`, `set_lenient(enabled)`, `skip_error`, `skipped`.
+Methods and attributes: `apply(data)`, `cursor`, `feed(data)`, `fields`, `input(aid)`, `key(aid)`, `last_record`, `ready_for_input`, `records`, `reset()`, `rows`, `set_cursor(row, column)`, `set_field(index, value)`, `set_lenient(enabled)`, `skip_error`, `skipped`.
 
 ### `unix_filesystem` value
 

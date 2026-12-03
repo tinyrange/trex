@@ -26,6 +26,16 @@ func PointerTags(headers *[HeaderBytes]byte) (tags [32]byte) {
 	return tags
 }
 
+// PutSectorTags stores a nonzero bitmap in one sector header, preserving its
+// address and write-class fields outside the bitmap. A zero bitmap leaves
+// the original sector header in its existing representation.
+func PutSectorTags(header *[8]byte, tags uint32) {
+	if tags != 0 {
+		binary.BigEndian.PutUint32(header[3:7], tags)
+		header[7] |= 8
+	}
+}
+
 func valid(sidecar, headers, page []byte) error {
 	if len(sidecar) != SectorBytes || len(headers) != HeaderBytes || len(page) != PageBytes {
 		return fmt.Errorf("issi: expected 512/64/4096 bytes")

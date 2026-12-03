@@ -75,6 +75,35 @@ func TestGroupsSectionsAndBorrowedBytes(t *testing.T) {
 	}
 }
 
+func TestRS540ExtendedDatabaseDescriptor(t *testing.T) {
+	be := binary.BigEndian
+	for _, kind := range []uint16{0x0b90, 0x0c90} {
+		data := fixture()
+		obj := make([]byte, 3*pageSize)
+		copy(obj, data[:pageSize])
+		be.PutUint16(obj[34:], kind)
+		be.PutUint32(obj[0x52:], 0x41004105)
+		be.PutUint32(obj[0x44:], pageSize+64)
+		be.PutUint32(obj[0xd4:], 8)
+		// Put the section table on the extension page.
+		be.PutUint64(obj[0x108:], 0xf000000000002010)
+		copy(obj[pageSize+16:], obj[0x280:0x290])
+		copy(obj[2*pageSize:], "database section")
+		a, err := Open(&starfile.Bytes{Data: append(data, obj...)}, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := a.Objects[1]
+		if got.Header.Size() != 2*pageSize || got.Data.Size() != pageSize || got.Trailer.Size() != 0 {
+			t.Fatal("extended database descriptor bounds", kind)
+		}
+		var section [16]byte
+		if _, err := got.Sections[0].Data.ReadAt(section[:], 0); err != nil || string(section[:]) != "database section" {
+			t.Fatal("wrong database section start", kind, err)
+		}
+	}
+}
+
 func TestMalformed(t *testing.T) {
 	for name, edit := range map[string]func([]byte){
 		"signature": func(b []byte) { b[0] = 0 },

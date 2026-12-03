@@ -8,7 +8,7 @@ import (
 )
 
 func TestQualifiedDescriptorProfiles(t *testing.T) {
-	for _, pair := range [][2]uint16{{0x4705, 0x3905}, {0x4600, 0x4600}, {0x3400, 0x3400}} {
+	for _, pair := range [][2]uint16{{0x4705, 0x3905}, {0x4600, 0x4600}, {0x4100, 0x4105}, {0x4100, 0x3800}, {0x3400, 0x3400}} {
 		b := fixture()
 		binary.BigEndian.PutUint16(b[0x52:], pair[0])
 		binary.BigEndian.PutUint16(b[0x54:], pair[1])
@@ -37,6 +37,20 @@ func TestQualifiedDescriptorProfiles(t *testing.T) {
 	a, err := OpenProfile(&starfile.Bytes{Data: b}, 10, "boot750")
 	if err != nil || a.CatalogPresent || a.Groups != 1 {
 		t.Fatal(a, err)
+	}
+	if _, err := OpenProfile(&starfile.Bytes{Data: b}, 10, "boot540"); err == nil {
+		t.Fatal("V5R4 boot profile accepted a 7.5 descriptor")
+	}
+	v5r4 := bytes.Clone(b)
+	binary.BigEndian.PutUint32(v5r4[0x52:], 0x41004105)
+	if a, err := OpenProfile(&starfile.Bytes{Data: v5r4}, 10, "boot540"); err != nil || a.CatalogPresent || a.Groups != 1 {
+		t.Fatal("V5R4 QGENESIST", a, err)
+	}
+	if _, err := OpenProfile(&starfile.Bytes{Data: v5r4}, 10, "boot750"); err == nil {
+		t.Fatal("7.5 boot profile accepted a V5R4 descriptor")
+	}
+	if BootProfile(0x4100, 0x4105) != "boot540" || BootProfile(0x4705, 0x4705) != "boot750" || BootProfile(0x4600, 0x4600) != "" {
+		t.Fatal("boot profile selection")
 	}
 	b[4] = 0xc1
 	if _, err := OpenProfile(&starfile.Bytes{Data: b}, 10, "boot750"); err == nil {

@@ -186,3 +186,55 @@ func TestVirtualFilesNeverChooseVersionsOrFillHoles(t *testing.T) {
 		t.Fatal("address overflow accepted")
 	}
 }
+
+func TestAFDiskIndexAndPayload(t *testing.T) {
+	const address = 0xffffffff90011000
+	raw := make([]byte, 3*AFFrameBytes)
+	var payload []byte
+	for page := 0; page < 2; page++ {
+		h := header(address + uint64(page)*PageBytes)
+		for sector := 0; sector < 8; sector++ {
+			data := bytes.Repeat([]byte{byte(1 + 8*page + sector)}, 512)
+			start := (page+1)*AFFrameBytes + sector*520
+			copy(raw[start:], data)
+			copy(raw[start+512:], h[sector*8:sector*8+8])
+			payload = append(payload, data...)
+		}
+	}
+	idx, err := OpenAF(&starfile.Bytes{Data: raw}, []Range{{0, int64(len(raw))}}, 3)
+	if err != nil || idx.Unmapped != 1 || idx.Scanned != 3 {
+		t.Fatal(idx, err)
+	}
+	if got := idx.Pages[address]; len(got) != 1 || got[0] != AFFrameBytes {
+		t.Fatal("resident directory offset", got)
+	}
+	file, err := idx.VirtualFile(address+507, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, file.Size())
+	if _, err := file.ReadAt(got, 0); err != nil || !bytes.Equal(got, payload[507:507+4096]) {
+		t.Fatal("AF payload across physical sectors and pages", err)
+	}
+}
+
+func TestAddressesAreOrderedAndUnmappedFramesListed(t *testing.T) {
+	b := make([]byte, 4*FrameBytes)
+	copy(b[0*FrameBytes+PageBytes+8:], header(0xffffffff70023000))
+	copy(b[2*FrameBytes+PageBytes+8:], header(0xffffffff70022000))
+	copy(b[3*FrameBytes+PageBytes+8:], header(0xffffffff90011000))
+	idx, err := Open(&starfile.Bytes{Data: b}, []Range{{0, int64(len(b))}}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := idx.Addresses(0xffffffff70022000, 0xffffffff70023000)
+	if len(got) != 2 || got[0] != 0xffffffff70022000 || got[1] != 0xffffffff70023000 {
+		t.Fatalf("addresses %x", got)
+	}
+	if all := idx.Addresses(0, ^uint64(0)); len(all) != 3 || all[2] != 0xffffffff90011000 {
+		t.Fatalf("all addresses %x", all)
+	}
+	if len(idx.UnmappedOffsets) != 1 || idx.UnmappedOffsets[0] != FrameBytes || idx.Unmapped != 1 {
+		t.Fatalf("unmapped %v", idx.UnmappedOffsets)
+	}
+}

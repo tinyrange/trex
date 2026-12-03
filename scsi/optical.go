@@ -25,6 +25,7 @@ type Optical struct {
 	sense                     [18]byte
 	stopped, ejected, prevent bool
 	persistentPrevent         bool
+	recoveryParameter         byte
 	reserved                  bool
 	reservationOwner          uint64
 	mediaGeneration           uint64
@@ -80,6 +81,17 @@ func (d *Optical) ChangeMedia(media block.Device) error {
 	d.media = media
 	d.ejected, d.stopped = false, false
 	d.mediaGeneration++
+	return nil
+}
+
+// OpenTray models the operator's eject button. The disc is removed and the
+// drive reports that no medium is present until ChangeMedia loads another.
+// A drive whose removal is prevented ignores the button.
+func (d *Optical) OpenTray() error {
+	if d.prevent || d.persistentPrevent {
+		return fmt.Errorf("scsi: optical medium removal is prevented")
+	}
+	d.media, d.ejected = nil, true
 	return nil
 }
 
@@ -224,9 +236,6 @@ func (d *Optical) ExecuteDataFrom(initiator uint64, cdb, dataOut []byte) (Result
 		copy(b[32:36], "0001")
 		return Result{Data: allocation(b, n)}, nil
 	case 0x15, 0x55:
-		if d.sectorSize == 0 {
-			return d.check(5, 0x20, 0), nil
-		}
 		return d.selectMode(cdb, dataOut), nil
 	case 0x25:
 		if cdb[8]&1 != 0 || binary.BigEndian.Uint32(cdb[2:6]) != 0 {

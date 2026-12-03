@@ -167,7 +167,7 @@ func Apply(t *tn5250.Terminal, in Input) ([]byte, error) {
 			return nil, err
 		}
 	}
-	return t.Key(aid), nil
+	return t.Input(aid), nil
 }
 
 func (s *Server) authorized(r *http.Request) bool {

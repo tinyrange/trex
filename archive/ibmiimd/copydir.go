@@ -99,37 +99,25 @@ func OpenCopyDirectory(source storage.Reader, maximumSegments, maximumLIDs int, 
 			return nil, fmt.Errorf("ibmi copydir: overlapping saved segments")
 		}
 	}
-	// The observed directory is in the first copied segment, not a carved signature.
-	var d [32]byte
-	if c.Segments[0].StoredBytes < 36 {
-		return nil, fmt.Errorf("ibmi copydir: missing directory segment")
-	}
-	if _, err := starfile.ReadFullAt(c.Segments[0].Data, d[:], 0); err != nil {
-		return nil, err
-	}
-	word := be.Uint32(d[:])
-	n := word & 0xffffff
-	directoryBytes := int64(32) + int64(n)*32 + 4
-	if word&0xff000000 != 0x80000000 || !bytes.Equal(d[4:12], directoryMagic) || n == 0 || uint64(n) > uint64(maximumLIDs) || directoryBytes > int64(c.Segments[0].StoredBytes) {
-		return nil, fmt.Errorf("ibmi copydir: invalid LID directory")
-	}
-	table := make([]byte, int(n)*32+4)
-	if _, err := starfile.ReadFullAt(c.Segments[0].Data, table, 32); err != nil {
-		return nil, err
-	}
-	if !bytes.Equal(table[len(table)-4:], endMagic) {
-		return nil, fmt.Errorf("ibmi copydir: directory end marker")
-	}
-	c.Directory = io.NewSectionReader(c.Segments[0].Data, 0, directoryBytes)
-	seen := make(map[uint32]bool, int(n))
-	for i := 0; i < int(n); i++ {
-		row := table[i*32 : (i+1)*32]
-		e := CopyLID{ID: be.Uint32(row), DiskSector: be.Uint32(row[4:]), Sectors: be.Uint32(row[8:]), Flags: be.Uint32(row[12:]), SavedAddress: be.Uint64(row[16:])}
-		copy(e.OpaqueTail[:], row[24:])
-		if seen[e.ID] || e.Sectors == 0 {
-			return nil, fmt.Errorf("ibmi copydir: duplicate or empty LID")
+	// RS540 stores the resident LID directory at 90011000 after the
+	// executable segments. RS750 places the directory in its first segment.
+	directory := c.Segments[0].Data
+	for _, segment := range c.Segments {
+		if segment.CopiedAddress == 0xffffffff90011000 {
+			directory = segment.Data
+			break
 		}
-		seen[e.ID] = true
+	}
+	lids, directoryBytes, err := ReadDirectory(directory, 0, maximumLIDs)
+	if err != nil {
+		return nil, fmt.Errorf("ibmi copydir: %w", err)
+	}
+	c.Directory = io.NewSectionReader(directory, 0, directoryBytes)
+	for _, lid := range lids {
+		e := CopyLID{ID: lid.ID, DiskSector: lid.Sector, Sectors: lid.Sectors, Flags: lid.Flags, SavedAddress: lid.DeclaredAddress, OpaqueTail: lid.OpaqueTail}
+		if e.Sectors == 0 {
+			return nil, fmt.Errorf("ibmi copydir: empty LID")
+		}
 		data, err := c.SavedAt(e.SavedAddress, int64(e.Sectors)*512)
 		if err != nil {
 			e.UnavailableReason = err.Error()

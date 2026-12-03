@@ -21,6 +21,7 @@ type Disk struct {
 	sense             [18]byte
 	stopped, reserved bool
 	owner             uint64
+	mode, savedMode   diskMode
 }
 
 func (d *Disk) Media() block.Device { return d.media }
@@ -154,6 +155,72 @@ func (d *Disk) Execute(cdb, dataOut []byte) (Result, error) {
 	return p.Result(), nil
 }
 
+// PrepareSkip executes the IBM linked SKIP READ/WRITE pair supplied by an
+// adapter. Mask bits select sectors in increasing LBA order, MSB first.
+// A sparse write stages the full affected extent so a rejected request
+// cannot modify an earlier selected sector.
+func (d *Disk) PrepareSkip(initiator uint64, cdb, mask, dataOut []byte) (*DiskCommand, error) {
+	if len(cdb) < 10 || (cdb[0] != 0xe8 && cdb[0] != 0xea) {
+		return nil, fmt.Errorf("scsi: invalid skip command")
+	}
+	maskLength := int(cdb[6])
+	if maskLength == 0 {
+		maskLength = 256
+	}
+	count := int(binary.BigEndian.Uint16(cdb[7:]))
+	check := func(asc byte) (*DiskCommand, error) {
+		p := &DiskCommand{target: d, next: *d, result: CheckCondition(5, asc, 0)}
+		copy(p.next.sense[:], p.result.Sense)
+		return p, nil
+	}
+	if len(mask) != maskLength {
+		return check(0x24)
+	}
+	selected := make([]int, 0, len(mask)*8)
+	for i, octet := range mask {
+		for bit := 0; bit < 8; bit++ {
+			if octet&(0x80>>bit) != 0 {
+				selected = append(selected, i*8+bit)
+			}
+		}
+	}
+	if len(selected) != count {
+		return check(0x24)
+	}
+	sector := int(d.media.Geometry().LogicalBlockSize)
+	if cdb[0] == 0xe8 && len(dataOut) != 0 {
+		return check(0x24)
+	}
+	if cdb[0] == 0xea && uint64(len(dataOut)) != uint64(count)*uint64(sector) {
+		return check(0x1a)
+	}
+	cmd := bytes.Clone(cdb[:10])
+	cmd[0], cmd[6] = cdb[0]&0x3f, 0
+	if count == 0 || selected[count-1]+1 == count {
+		return d.Prepare(initiator, cmd, dataOut)
+	}
+	span := selected[count-1] + 1
+	binary.BigEndian.PutUint16(cmd[7:], uint16(span))
+	readCDB := bytes.Clone(cmd)
+	readCDB[0] = 0x28
+	read, err := d.Prepare(initiator, readCDB, nil)
+	if err != nil || read.result.Status != 0 {
+		return read, err
+	}
+	extent := read.result.Data
+	if cmd[0] == 0x28 {
+		for i, block := range selected {
+			copy(extent[i*sector:(i+1)*sector], extent[block*sector:(block+1)*sector])
+		}
+		read.result.Data = extent[:count*sector]
+		return read, nil
+	}
+	for i, block := range selected {
+		copy(extent[block*sector:(block+1)*sector], dataOut[i*sector:(i+1)*sector])
+	}
+	return d.Prepare(initiator, cmd, extent)
+}
+
 func diskCDBLength(opcode byte) int {
 	switch opcode >> 5 {
 	case 1, 2:
@@ -196,8 +263,14 @@ func (d *Disk) DataOutSize(cdb []byte) (uint32, error) {
 	if len(cdb) == 0 || len(cdb) < diskCDBLength(cdb[0]) {
 		return 0, fmt.Errorf("scsi: truncated disk CDB")
 	}
+	if cdb[0] == 0x15 {
+		return uint32(cdb[4]), nil
+	}
+	if cdb[0] == 0x55 {
+		return uint32(binary.BigEndian.Uint16(cdb[7:])), nil
+	}
 	sector := d.media.Geometry().LogicalBlockSize
-	if cdb[0] == 0x93 && cdb[1]&1 == 0 {
+	if cdb[0] == 0x41 || (cdb[0] == 0x93 && cdb[1]&1 == 0) {
 		return sector, nil
 	}
 	if !diskWriteBlocks(cdb[0]) {
@@ -228,7 +301,7 @@ func (d *Disk) Prepare(initiator uint64, cdb, dataOut []byte) (*DiskCommand, err
 		p.result.Status = 0x18
 		return p, nil
 	}
-	if len(dataOut) > 0 && !diskWriteBlocks(cdb[0]) && cdb[0] != 0x93 {
+	if len(dataOut) > 0 && !diskWriteBlocks(cdb[0]) && cdb[0] != 0x41 && cdb[0] != 0x93 && cdb[0] != 0x15 && cdb[0] != 0x55 {
 		return nil, fmt.Errorf("scsi: unexpected disk data-out for CDB%02x", cdb[0])
 	}
 	g := d.media.Geometry()
@@ -382,15 +455,18 @@ func (d *Disk) Prepare(initiator uint64, cdb, dataOut []byte) (*DiskCommand, err
 				return nil, err
 			}
 		}
-	case 0x93: // WRITE SAME(16): one pattern sector, actual repeated writes.
+	case 0x41, 0x93: // WRITE SAME(10/16)
 		if d.stopped {
 			return check(2, 4)
 		}
-		if cdb[1]&^byte(1) != 0 {
+		if cdb[1]&^byte(1) != 0 || (need == 10 && cdb[1] != 0) {
 			return check(5, 0x24)
 		} // No protection, UNMAP, ANCHOR or obsolete address substitution.
-		lba := binary.BigEndian.Uint64(cdb[2:10])
-		count := uint64(binary.BigEndian.Uint32(cdb[10:14]))
+		lba := uint64(binary.BigEndian.Uint32(cdb[2:6]))
+		if need == 16 {
+			lba = binary.BigEndian.Uint64(cdb[2:10])
+		}
+		count := diskBlockCount(cdb, need)
 		if lba >= blocks || count > blocks-lba {
 			return check(5, 0x21)
 		}
@@ -421,8 +497,26 @@ func (d *Disk) Prepare(initiator uint64, cdb, dataOut []byte) (*DiskCommand, err
 			return nil, fmt.Errorf("scsi: disk flush unsupported by backing")
 		}
 		p.flush = true
+	case 0x15, 0x55:
+		if cdb[1]&^byte(0x11) != 0 || cdb[1]&0x10 == 0 {
+			return check(5, 0x24)
+		}
+		n, _ := d.DataOutSize(cdb)
+		if int(n) != len(dataOut) {
+			return check(5, 0x1a)
+		}
+		if n != 0 {
+			mode, valid := d.selectMode(dataOut, need == 10)
+			if !valid {
+				return check(5, 0x26)
+			}
+			p.next.mode = mode
+			if cdb[1]&1 != 0 {
+				p.next.savedMode = mode
+			}
+		}
 	case 0x1a, 0x5a:
-		if cdb[1]&^byte(8) != 0 || cdb[2]>>6 != 0 || cdb[3] != 0 {
+		if cdb[1]&^byte(8) != 0 || cdb[3] != 0 {
 			return check(5, 0x24)
 		}
 		page := cdb[2] & 63
@@ -438,6 +532,20 @@ func (d *Disk) Prepare(initiator uint64, cdb, dataOut []byte) (*DiskCommand, err
 			b := make([]byte, size)
 			b[0] = id
 			b[1] = byte(size - 2)
+			mode := d.mode
+			switch cdb[2] >> 6 {
+			case 1:
+				mode = diskMode{recovery: 0xc4, queue: 0x12}
+			case 2:
+				mode = diskMode{}
+			case 3:
+				mode = d.savedMode
+			}
+			if id == 1 {
+				b[2] = mode.recovery
+			} else if id == 0x0a {
+				b[3] = mode.queue
+			}
 			pages = append(pages, b...)
 		}
 		if len(pages) == 0 {
@@ -478,6 +586,14 @@ func (d *Disk) Prepare(initiator uint64, cdb, dataOut []byte) (*DiskCommand, err
 			binary.BigEndian.PutUint16(data, uint16(len(data)-2))
 		}
 		p.result.Data = allocation(data, allocationLength)
+	case 0x4d:
+		// LOG SENSE (SPC-3 6.6). The disk keeps no log parameters, so only
+		// the Supported Log Pages page exists; it cannot save parameters,
+		// and other page codes are invalid fields, as on a real drive.
+		if cdb[1]&^byte(3) != 0 || cdb[1]&1 != 0 || cdb[2]&63 != 0 || binary.BigEndian.Uint16(cdb[5:7]) != 0 {
+			return check(5, 0x24)
+		}
+		p.result.Data = allocation([]byte{0, 0, 0, 1, 0}, uint32(binary.BigEndian.Uint16(cdb[7:9])))
 	default:
 		return nil, fmt.Errorf("scsi: unsupported disk CDB%02x", cdb[0])
 	}
@@ -486,4 +602,66 @@ func (d *Disk) Prepare(initiator uint64, cdb, dataOut []byte) (*DiskCommand, err
 func gWritable(media block.Device) bool {
 	_, ok := media.(block.Writer)
 	return ok && media.Capabilities().Writable
+}
+
+// Error recovery and queue policy are reported through standard disk mode
+// pages. Requests execute serially against a write-through block backend.
+type diskMode struct{ recovery, queue byte }
+
+func (d *Disk) selectMode(data []byte, ten bool) (diskMode, bool) {
+	header := 4
+	if ten {
+		header = 8
+	}
+	mode := d.mode
+	if len(data) < header {
+		return mode, false
+	}
+	desc := int(data[3])
+	if ten {
+		desc = int(binary.BigEndian.Uint16(data[6:]))
+	}
+	if desc != 0 {
+		if desc != 8 || len(data) < header+desc {
+			return mode, false
+		}
+		blockSize := binary.BigEndian.Uint32(data[header+4:]) & 0xffffff
+		if blockSize != 0 && blockSize != d.media.Geometry().LogicalBlockSize {
+			return mode, false
+		}
+	}
+	for data = data[header+desc:]; len(data) != 0; {
+		if len(data) < 2 || len(data) < int(data[1])+2 {
+			return mode, false
+		}
+		page := data[:int(data[1])+2]
+		data = data[len(page):]
+		payload := page[2:]
+		switch page[0] {
+		case 1:
+			if len(payload) != 10 || payload[0]&^0xc4 != 0 {
+				return mode, false
+			}
+			mode.recovery = payload[0]
+			payload = payload[1:]
+		case 8:
+			if len(payload) != 18 {
+				return mode, false
+			}
+		case 0x0a:
+			if len(payload) != 10 || payload[0] != 0 || payload[1]&^0x12 != 0 {
+				return mode, false
+			}
+			mode.queue = payload[1]
+			payload = payload[2:]
+		default:
+			return mode, false
+		}
+		for _, value := range payload {
+			if value != 0 {
+				return mode, false
+			}
+		}
+	}
+	return mode, true
 }

@@ -1226,7 +1226,7 @@ func (c *CPU) exec31(w uint32) {
 		c.vectorLoadStore(w, true)
 	case 231, 487, 972, 908, 396, 428: // stvx stvxl stxvd2x stxvw4x stxvx
 		c.vectorLoadStore(w, false)
-	case 535, 567, 599, 631, 663, 695, 727, 759: // lfsx lfsux lfdx lfdux stfsx stfsux stfdx stfdux
+	case 535, 567, 599, 631, 663, 695, 727, 759, 983: // lfsx lfsux lfdx lfdux stfsx stfsux stfdx stfdux stfiwx
 		if !c.fpAvailable() {
 			return
 		}
@@ -1245,6 +1245,9 @@ func (c *CPU) exec31(w uint32) {
 				return
 			}
 			c.FPR[rt] = v
+		case 983: // stfiwx stores the low word without FP conversion.
+			c.Store(ea, 4, uint64(uint32(c.FPR[rt])))
+			return
 		case 663, 695:
 			if !c.Store(ea, 4, uint64(math.Float32bits(float32(math.Float64frombits(c.FPR[rt]))))) {
 				return

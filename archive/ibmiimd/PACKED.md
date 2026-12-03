@@ -71,3 +71,29 @@ Tests include intermediate length widths, distance boundaries 127/128/2047,
 control/stop/fill corruption, mutable-metadata isolation and bounded fuzzing.
 A synthetic BOOT2 -> IMD -> packed -> XCOFF test verifies actual nested reads
 and propagation of a corrupted tail through lazy automatic format detection.
+
+## RS540 LIC language tables
+
+A packed XCOFF32 in QLLDAT24 retains its 20-byte file header and 300-byte
+optional header. A 16-byte envelope gives its stored length including the
+envelope, its expanded length, and two zero words. One byte-aligned LIC
+frame follows. Its expanded data starts with the two XCOFF section headers.
+These single frames can exceed 32 KiB. `OpenPackedXCOFF` checks both length
+fields, the caller's expanded budget, the MI segment limit and the end
+token before exposing the reconstructed file. Auto browsing opens it as
+`expanded.xcoff` and uses the normal XCOFF reader for its sections.
+
+## RS540 saved program payloads
+
+The QSQSYSIBM primary in B2924_01 Q10 has a 48-byte envelope at 0x1620.
+Big-endian words at offsets 8, 12 and 16 contain 16, the offset to the
+frame (48), and the stored frame length. The word at offset 4 varies
+between programs. The frame expands from 0x1109b to 0x37bc0 bytes.
+The result maps at offset 0x1440 in the installed primary. The first
+DBG_INITIALIZECLIENT string at offset 0x2676f in the payload matches the
+installer-produced segment at 0x27baf. `OpenProgramPayload` accepts a
+reader beginning at the envelope and an expansion budget. QSQCCATV uses a
+shorter envelope in its 0022 auxiliary section, with 0 at offset 8 and
+32 at offset 12. Its 0x31fb-byte frame expands to 0xffe0 bytes and holds
+the SQLJ installation procedures. Its automatic
+view exposes the checked payload as `expanded.bin`.

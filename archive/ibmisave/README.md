@@ -86,12 +86,10 @@ receiver layouts match saved internal storage.
 
 ## Implementation provenance
 
-The parser is independently implemented from observed binary layout facts and
-the public semantic references above. No IBM implementation source or proprietary
-payload is included. The native TERSE dictionary implementation was informed
-by the Open Mainframe Project reference algorithm; its Apache-2.0 provenance
-is recorded in `docs/third-party-format-references.md`. Tests construct
-synthetic records in Go; they do not require or redistribute installation media.
+The parser uses the observed record layouts and public semantic references above.
+The native TERSE dictionary implementation draws on the Open Mainframe Project
+reference algorithm. Its Apache-2.0 provenance is recorded in
+`docs/third-party-format-references.md`.
 Character conversion uses the BSD-3-Clause `golang.org/x/text` dependency;
 its notice is retained in the repository's dependency licence notices.
 This is a provenance statement, not a formal clean-room certification or a
@@ -103,5 +101,97 @@ no rights to redistribute the content it reads.
 See [TRANSPORT.md](TRANSPORT.md) for codec-02 LD_TRS, retained opaque LD_LZ1
 tails, release/target qualification, the restricted catalog-free boot750
 profile, saved-address composition and explicit absent-byte errors. Catalog
-profiles 024a and 044a share the independently inspected 112-byte prefix and
+profiles 0144, 0244, 0444, 0b44, 024a and 044a share the independently inspected 112-byte prefix and
 counted 151-byte record table; generation bytes and opaque fields are retained.
+
+For a V5R4 `0201` program object, `relocate_program_auxiliary(section, owner)`
+relocates the owning segment pointer in supported complete `0018` sections,
+including both observed storage-control values, as well as stored-form `0022`
+sections with marker 0x20 at byte 40 and the two-page `00280010039000a4` form. Other bytes retain their saved values. The section index is zero-based. The reader checks
+the release, section length and original owner before changing the pointer.
+
+For an RS540 ordinary program (0201) or service program (0203), `restore_program_primary(installed, library, tod,
+event_unix)` reconstructs its primary segment. Supply all segment bases
+in save order, the library address, the header TOD and the UTC history
+event in Unix seconds. The primary's counted 48-byte descriptors name its
+program segments. Associated 0002 and 0019 spaces follow the core program
+and have separate section entries. The stored representation keeps its
+opaque body. The expanded representation relocates live links while
+retaining saved copies at descriptor byte 24.
+
+`restore_program_auxiliary(section, installed)` restores the section from
+the complete placement. In expanded 0022 linkage, byte 24 points at the
+first body page. Aligned references into saved program segments retain
+their byte offsets. A 0002 space can contain inline data at +0x20 or a
+vector of 16-byte (address, length) ranges into companion 0019 spaces.
+The pointer at +0x18 locates the data following the vector, which may span
+multiple pages. The data itself retains its saved bytes.
+
+`restore_bootstrap_program_primary` uses QFILEIN's QINSTALL bindings for
+the four-section installer programs. For its two-page spaces of type 19c6
+and 19f4, `restore_bootstrap_space(installed, library, tod)` relocates the
+self and space-data references and records the restore state in the primary
+header.
+
+`restore_ipl_program_primary` applies the initial QFILEIPL optical
+program bindings to QINITO. In an ordinary RS540 install,
+`restore_data_space(installed, library, profile, tod)` rebinds the saved
+19xx space to its installed owner and library. A zero saved owner requires
+a zero installed owner. For a 1905 command,
+`restore_command(installed, auxiliary, library, profile, tod)` returns both
+the primary and associated 0028 section with reciprocal installed links.
+
+`restore_index(installed, auxiliary, library, profile, tod)` returns both
+segments of an RS540 0e08 or 0e09 object. MACHINDX node bytes and the
+associated-space data are retained. Header links and the index generation
+are rebound. The last-search cache is cleared. For inline 19c1 and 19da
+spaces, `restore_data_space` places the original data on its own page
+boundary and returns one additional page.
+
+On RS540 streams, `saved_profile_names()` joins a catalog's object type and
+exact 30-byte name to a primary header in the same save group. Its result
+maps saved nonzero profile addresses to the associated catalog name.
+Conflicting bindings are an error. Internal objects without a matching
+catalog row do not contribute a binding.
+
+RS540 QLLDAT objects of type 1906 expose `restore_lic_language(address)`.
+It returns the linked XCOFF data section at the supplied load address,
+applying the section's 64-bit R_POS relocations against its external
+definition. The original LIC save stream supplies both the pointers and
+their addends. The RS540-G smoke checks all 91 linked sections against a
+digest calculated independently from resident disk pages.
+
+On RS540, QLINMTBL in B2924_02 group Q16 supplies the QSYS system entry
+point list. Its `system_entry_table(programs, address, library, owner,
+created, updated)` method produces the QINSEPT logical pages and MI
+pointer tags. Each program binding is an installed segment base paired
+with the original type-0201 primary. The saved byte at +0x105a and the
+entry's mode determine the system pointer. Reserved slots have zero
+data and clear tags.
+
+
+For RS540 library save groups, `database_files()` returns the file description
+and ordered record formats stored inside each database file's catalog entry.
+Each format exposes its name and original bytes. Member data comes from the
+separate 0b90 objects in the same save group. Each member exposes its name, saved descriptor address, attributes and section
+counts. Standalone device-file sections remain available through `objects`.
+Use `restore_member_index` with segment-base bindings to relocate a saved
+0402 member index and its associated space.
+
+For V5R4 library catalogs, `library_description_slots(include_references=True)`
+retains the saved program and file references. Each result contains one or
+more consecutive 512-byte slots. The first four bytes of the reference data
+fit in the initial slot. Additional slots hold a four-byte marker and up to
+508 payload bytes. The index locates the first slot of each object and stores
+the count. Without the argument, the API returns the single-slot service
+description used by existing callers.
+
+RS540 save groups for the integrated file system expose `ifs_entries()`.
+Directories carry their absolute path and a null data field. A stream file
+carries its path, saved object identity and a bounded file view excluding
+the sector padding. The B2924_02 Q00 groups for 5722SS1 and 5722999 use
+this layout for their product manifests and translated agreement documents.
+
+`restore_exit_registry` restores the RS540 registration object and its
+three internal spaces. Its tag offsets address the returned segment from
+byte zero. Only the registry primary has a containing library.

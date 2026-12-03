@@ -24,11 +24,16 @@ func absolute(source storage.Reader, address, size uint64) (uint64, error) {
 }
 
 // ReadBlockList validates the complete chain before returning any DMA targets.
-// The observed header is 0101/u16 context0/u32 used bytes/u64 next.
-// The context's meaning is not established; other values remain unsupported.
+// It reads the partition-zero form of the list.
+func ReadBlockList(source storage.Reader, address uint64, maximumCapacity uint64) (*BlockList, error) {
+	return ReadPartitionBlockList(source, address, maximumCapacity, 0)
+}
+
+// ReadPartitionBlockList validates a list registered by the given partition.
+// The observed header is 0101/u16 partition/u32 used bytes/u64 next.
 // Its used bytes include the16-byte header and up to255 address/length pairs.
 // source is a portable view of real-addressed memory; no memory is modified.
-func ReadBlockList(source storage.Reader, address uint64, maximumCapacity uint64) (*BlockList, error) {
+func ReadPartitionBlockList(source storage.Reader, address uint64, maximumCapacity uint64, partition uint16) (*BlockList, error) {
 	if source == nil || source.Size() < 0 || maximumCapacity == 0 || maximumCapacity > 64<<20 {
 		return nil, fmt.Errorf("RPA block list: invalid source or capacity budget")
 	}
@@ -49,7 +54,7 @@ func ReadBlockList(source storage.Reader, address uint64, maximumCapacity uint64
 			return nil, err
 		}
 		size := uint64(binary.BigEndian.Uint32(header[4:]))
-		if binary.BigEndian.Uint16(header[:]) != 0x0101 || binary.BigEndian.Uint16(header[2:]) != 0 || size < 16 || size > 4096 || size%16 != 0 {
+		if binary.BigEndian.Uint16(header[:]) != 0x0101 || binary.BigEndian.Uint16(header[2:]) != partition || size < 16 || size > 4096 || size%16 != 0 {
 			return nil, fmt.Errorf("RPA block list: unsupported header")
 		}
 		if _, err := absolute(source, address, size); err != nil {

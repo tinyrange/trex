@@ -85,3 +85,17 @@ func TestInvalidBuffersAreAtomic(t *testing.T) {
 		t.Fatal("zero stamp mutated buffers")
 	}
 }
+
+func TestPutSectorTags(t *testing.T) {
+	h := [8]byte{0x9, 0xb9, 0, 0xae, 3, 0, 0x11, 0x10}
+	original := h
+	PutSectorTags(&h, 0)
+	if h != original {
+		t.Fatalf("untagged address changed to %x", h)
+	}
+	PutSectorTags(&h, 0x40000000)
+	want := [8]byte{9, 0xb9, 0, 0x40, 0, 0, 0, 0x18}
+	if h != want {
+		t.Fatalf("tagged sector header %x, want %x", h, want)
+	}
+}
