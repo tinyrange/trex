@@ -374,6 +374,8 @@ var nativeStarlarkSignatures = map[string]string{
 	"archive.szdd":                      "archive.szdd(file, maximum=512MiB) -> file",
 	"archive.sfp":                       "archive.sfp(file, maximum_entries=1M, maximum_metadata=64MiB) -> sfp",
 	"archive.tar":                       "archive.tar(directory, compress='') -> bytes; archive.tar(file, maximum_entries=1M) -> tar",
+	"archive.tar_stream":                "archive.tar_stream(file, maximum_entries=100000) -> auto",
+	"archive.openpgp":                   "archive.openpgp(file, maximum_bytes, passphrase=None) -> file",
 	"archive.rar":                       "archive.rar(file, maximum_entries=100000) -> RAR archive",
 	"archive.zstd":                      "archive.zstd(file) -> file",
 	"archive.omaha_payload":             "archive.omaha_payload(file, maximum_bytes=512MiB, max_dictionary=64MiB) -> file",

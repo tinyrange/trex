@@ -2,6 +2,7 @@ package cc
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"time"
 
@@ -10,6 +11,10 @@ import (
 )
 
 const acpiPMBase = 0x400
+const acpiResetPort = acpiPMBase + 12
+const acpiResetValue = 1
+
+var errACPIReset = errors.New("ACPI reset requested")
 
 // acpiPM implements the fixed ACPI registers against the platform clock.
 // The platform starts in ACPI mode; there is no SMM ownership transition.
@@ -225,9 +230,12 @@ func (p *pc) installACPI() error {
 	fadt[52], fadt[53], fadt[55] = 4, 2, 4
 	binary.LittleEndian.PutUint16(fadt[60:], 0xffff) // No C2/C3.
 	binary.LittleEndian.PutUint16(fadt[62:], 0xffff)
-	fadt[72] = 0x32                                       // CMOS century register.
-	binary.LittleEndian.PutUint16(fadt[73:], 3)           // Legacy devices and 8042 present.
-	binary.LittleEndian.PutUint32(fadt[76:], 1|1<<2|1<<5) // WBINVD, C1, no fixed sleep button.
+	fadt[72] = 0x32                                             // CMOS century register.
+	binary.LittleEndian.PutUint16(fadt[73:], 3)                 // Legacy devices and 8042 present.
+	binary.LittleEndian.PutUint32(fadt[76:], 1|1<<2|1<<5|1<<10) // WBINVD, C1, no fixed sleep button, reset register.
+	fadt[80], fadt[81], fadt[83] = 1, 8, 1                      // System I/O, eight-bit register, byte access.
+	binary.LittleEndian.PutUint64(fadt[84:], acpiResetPort)
+	fadt[92] = acpiResetValue
 	binary.LittleEndian.PutUint64(fadt[96:], uint64(facsAddr))
 	binary.LittleEndian.PutUint64(fadt[104:], uint64(dsdt))
 	fadtAddr, err := table("FACP", 3, fadt)

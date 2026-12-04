@@ -195,10 +195,10 @@ func (d *driver) loop() {
 
 func (d *driver) firmwareTransition(err error) error {
 	var reset *uefi.ResetRequest
-	if !errors.As(err, &reset) {
+	if !errors.As(err, &reset) && !errors.Is(err, errACPIReset) {
 		return err
 	}
-	if reset.Type == 2 {
+	if reset != nil && reset.Type == 2 {
 		if d.pc.acpi == nil {
 			return fmt.Errorf("cc: firmware shutdown requires ACPI")
 		}
