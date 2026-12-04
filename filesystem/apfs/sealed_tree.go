@@ -38,7 +38,7 @@ func (v *Volume) Records() ([]Record, error) {
 	}
 	var records []Record
 	var size uint64
-	err = v.container.walkTreeHash(root, resolver, hashType, rootHash, func(k, b []byte) error {
+	err = v.walkTree(root, resolver, hashType, rootHash, func(k, b []byte) error {
 		size += uint64(len(k) + len(b))
 		if size > 256<<20 {
 			return fmt.Errorf("apfs: metadata records exceed 256 MiB")

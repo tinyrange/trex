@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/tinyrange/trex/archive/macresource"
+	"github.com/tinyrange/trex/compression/lzvn"
 	"github.com/tinyrange/trex/storage"
 	starfile "github.com/tinyrange/trex/storage/star"
 )
@@ -30,16 +31,29 @@ type compressedFork struct {
 	cached   int
 	data     []byte
 	resource bool
+	lzvn     bool
 }
 
 func (f *compressedFork) Size() int64 { return f.size }
-func inflate(source storage.Reader, off, size, wanted int64, resource bool) ([]byte, error) {
+
+// inflate decodes one chunk. LZVN chunks starting with 0x06 (the LZVN end
+// opcode) are stored; zlib chunks starting with 0xff are stored.
+func inflate(source storage.Reader, off, size, wanted int64, resource, lzvnChunk bool) ([]byte, error) {
 	if wanted < 0 || wanted > compressionBlock || size <= 0 || size > compressionBlock+1024 {
 		return nil, fmt.Errorf("decmpfs: invalid decmpfs chunk bounds")
 	}
 	b := make([]byte, size)
 	if _, err := io.ReadFull(io.NewSectionReader(source, off, size), b); err != nil {
 		return nil, err
+	}
+	if lzvnChunk {
+		if b[0] == 0x06 {
+			if int64(len(b)-1) != wanted {
+				return nil, fmt.Errorf("decmpfs: stored LZVN size mismatch")
+			}
+			return b[1:], nil
+		}
+		return lzvn.Decode(b, int(wanted), nil)
 	}
 	if b[0] == 0xff {
 		if int64(len(b)-1) != wanted {
@@ -87,7 +101,7 @@ func (f *compressedFork) ReadAt(p []byte, off int64) (int, error) {
 		index := int(off / compressionBlock)
 		if f.cached != index || f.data == nil {
 			c := f.chunks[index]
-			data, err := inflate(c.source, c.offset, c.size, min(compressionBlock, f.size-int64(index)*compressionBlock), f.resource)
+			data, err := inflate(c.source, c.offset, c.size, min(compressionBlock, f.size-int64(index)*compressionBlock), f.resource, f.lzvn)
 			if err != nil {
 				return done, fmt.Errorf("decmpfs: decmpfs chunk %d: %w", index, err)
 			}
@@ -107,6 +121,8 @@ func (f *compressedFork) ReadAt(p []byte, off int64) (int, error) {
 
 // Open returns the logical bytes described by an fpmc attribute. Types 3/4
 // contain zlib or stored chunks; type 9 stores inline bytes after a 0xcc marker.
+// Types 7/8 contain LZVN chunks, the latter in a resource fork that is a bare
+// table of chunk offsets rather than a resource map.
 func Open(attr, resource storage.Reader) (storage.Reader, uint32, error) {
 	var header [16]byte
 	if attr == nil || attr.Size() < 16 {
@@ -184,6 +200,37 @@ func Open(attr, resource storage.Reader) (storage.Reader, uint32, error) {
 		if previous != data.Size() {
 			return nil, 0, fmt.Errorf("decmpfs: trailing decmpfs resource bytes")
 		}
+	case 7:
+		if size > compressionBlock || attr.Size() <= 16 {
+			return nil, 0, fmt.Errorf("decmpfs: invalid inline LZVN attribute")
+		}
+		f.lzvn = true
+		f.chunks = []compressionChunk{{source: attr, offset: 16, size: attr.Size() - 16}}
+	case 8:
+		if attr.Size() != 16 || resource == nil || size == 0 {
+			return nil, 0, fmt.Errorf("decmpfs: invalid resource LZVN attribute")
+		}
+		f.lzvn, f.resource = true, true
+		count := (int64(size) + compressionBlock - 1) / compressionBlock
+		if count > compressionBlocks || resource.Size() < 4*(count+1) {
+			return nil, 0, fmt.Errorf("decmpfs: invalid LZVN chunk count")
+		}
+		table := make([]byte, 4*(count+1))
+		if _, err := resource.ReadAt(table, 0); err != nil {
+			return nil, 0, err
+		}
+		previous := int64(len(table))
+		if int64(le.Uint32(table)) != previous {
+			return nil, 0, fmt.Errorf("decmpfs: invalid LZVN chunk table")
+		}
+		for i := int64(0); i < count; i++ {
+			end := int64(le.Uint32(table[4*(i+1):]))
+			if end <= previous || end-previous > compressionBlock+1024 || end > resource.Size() {
+				return nil, 0, fmt.Errorf("decmpfs: invalid LZVN chunk extent")
+			}
+			f.chunks = append(f.chunks, compressionChunk{resource, previous, end - previous})
+			previous = end
+		}
 	default:
 		return nil, 0, fmt.Errorf("decmpfs: unsupported decmpfs compression %d", kind)
 	}
@@ -192,7 +239,7 @@ func Open(attr, resource storage.Reader) (storage.Reader, uint32, error) {
 			return nil, 0, fmt.Errorf("decmpfs: empty resource decmpfs")
 		}
 		c := f.chunks[0]
-		if _, err := inflate(c.source, c.offset, c.size, 0, false); err != nil {
+		if _, err := inflate(c.source, c.offset, c.size, 0, false, false); err != nil {
 			return nil, 0, err
 		}
 	}

@@ -38,7 +38,7 @@ func (v *Volume) Snapshots() ([]Snapshot, error) {
 	var result []Snapshot
 	names := map[string]uint64{}
 	ids := map[uint64]bool{}
-	err = v.container.walkTree(pa, func(id uint64) (uint64, error) { return v.rootAddress(id, v.SnapshotTreeType) }, func(k, b []byte) error {
+	err = v.walkTree(pa, func(id uint64) (uint64, error) { return v.rootAddress(id, v.SnapshotTreeType) }, 0, nil, func(k, b []byte) error {
 		if len(k) < 8 {
 			return fmt.Errorf("apfs: truncated snapshot key")
 		}
@@ -100,10 +100,30 @@ func (v *Volume) SnapshotVolume(name string) (*Volume, error) {
 		if e != nil {
 			return nil, e
 		}
-		if le.Uint32(b[24:]) != 0x4000000d || le.Uint64(b[8:]) != s.Superblock || le.Uint64(b[16:]) != s.Transaction || le.Uint64(b[144:]) != s.ExtentReferenceTree || le.Uint32(b[120:]) != s.ExtentReferenceTreeType {
+		// macOS leaves the extent-reference tree in the snapshot metadata
+		// and zeroes it in the snapshot superblock, e.g. Time Machine.
+		if extentRefs := le.Uint64(b[144:]); le.Uint32(b[24:]) != 0x4000000d || le.Uint64(b[8:]) != s.Superblock || le.Uint64(b[16:]) != s.Transaction || (extentRefs != 0 && extentRefs != s.ExtentReferenceTree) || le.Uint32(b[120:]) != s.ExtentReferenceTreeType {
 			return nil, fmt.Errorf("apfs: snapshot superblock identity mismatch")
 		}
-		return v.container.volume(b)
+		if le.Uint64(b[128:]) == 0 {
+			// The snapshot shares the volume object map, read as of the
+			// snapshot transaction.
+			var parent [8]byte
+			if _, err := v.Superblock.ReadAt(parent[:], 128); err != nil {
+				return nil, err
+			}
+			b = append([]byte(nil), b...)
+			copy(b[128:], parent[:])
+		}
+		snapshot, err := v.container.volume(b)
+		if err != nil {
+			return nil, err
+		}
+		// Snapshots share the volume encryption key.
+		if snapshot.UUID == v.UUID {
+			snapshot.key = v.key
+		}
+		return snapshot, nil
 	}
 	return nil, fmt.Errorf("apfs: snapshot %q absent", name)
 }

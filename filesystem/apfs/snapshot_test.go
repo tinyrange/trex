@@ -154,3 +154,63 @@ func TestFixedPhysicalSnapshotTreeUsesEightByteKeys(t *testing.T) {
 		t.Fatal("uint64 physical flags")
 	}
 }
+
+// macOS (e.g. Time Machine) leaves the extent-reference tree in the snapshot
+// metadata and the object map in the volume, zeroing both in the snapshot
+// superblock.
+func TestSnapshotSuperblockWithoutTreesUsesVolumeObjectMap(t *testing.T) {
+	c, err := Open(bytes.NewReader(sealImageFixture()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := c.Volumes[0]
+	rows, err := v.CanonicalRecords(123456789, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := EncodeSealedTree(rows, 4096, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "com.apple.TimeMachine.test"
+	image, err := v.SealImageWithOptions(rows, tree.RootHash, SealImageOptions{SnapshotName: name, SnapshotTime: 123456789})
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk, err := io.ReadAll(io.NewSectionReader(image.File, 0, image.File.Size()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check, err := Open(bytes.NewReader(disk))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snaps, err := check.Volumes[0].Snapshots()
+	if err != nil || len(snaps) != 1 {
+		t.Fatalf("snapshots=%+v err=%v", snaps, err)
+	}
+	sb := disk[snaps[0].Superblock*4096 : (snaps[0].Superblock+1)*4096]
+	le.PutUint64(sb[128:], 0)
+	le.PutUint64(sb[144:], 0)
+	seal(sb)
+	check, err = Open(bytes.NewReader(disk))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := check.Volumes[0].SnapshotVolume(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := old.Entries(false); err != nil || len(entries) != 3 {
+		t.Fatalf("entries=%d err=%v", len(entries), err)
+	}
+	// A nonzero mismatching extent-reference tree is still rejected.
+	le.PutUint64(sb[144:], snaps[0].ExtentReferenceTree+1)
+	seal(sb)
+	if check, err = Open(bytes.NewReader(disk)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := check.Volumes[0].SnapshotVolume(name); err == nil {
+		t.Fatal("accepted mismatched extent-reference tree")
+	}
+}
