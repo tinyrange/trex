@@ -21,12 +21,15 @@ func TestTLSServerIdentity(t *testing.T) {
 			identity := value.(*starlarkstruct.Struct)
 			certificate, _ := identity.Attr("certificate_pem")
 			privateKey, _ := identity.Attr("private_key_pem")
+			root, _ := identity.Attr("root_pem")
 			pair, err := tls.X509KeyPair([]byte(certificate.(starlark.Bytes)), []byte(privateKey.(starlark.Bytes)))
 			if err != nil {
 				t.Fatal(err)
 			}
 			roots := x509.NewCertPool()
-			roots.AddCert(pair.Leaf)
+			if !roots.AppendCertsFromPEM([]byte(root.(starlark.Bytes))) {
+				t.Fatal("invalid root certificate")
+			}
 			if _, err := pair.Leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: name, CurrentTime: time.Unix(now, 0)}); err != nil {
 				t.Fatal(err)
 			}

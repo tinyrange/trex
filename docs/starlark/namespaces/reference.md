@@ -6200,7 +6200,7 @@ Applies the RC4 stream cipher to binary input using a fresh state initialized fr
 
 `crypto.tls_server_identity(name, not_before, not_after) -> struct`
 
-Generates an RSA-2048 private key and a self-signed TLS server certificate with a DNS or IP subject alternative name. Validity is supplied in Unix seconds. Returns certificate_pem and private_key_pem as bytes. It does not install trust or open any connections.
+Generates an RSA-2048 TLS server key and certificate signed by a new single-purpose root. The server certificate has a DNS or IP subject alternative name. Validity is supplied in Unix seconds. Returns certificate_pem, private_key_pem and root_pem as bytes. The root private key is discarded.
 
 ### `crypto.xtea`
 

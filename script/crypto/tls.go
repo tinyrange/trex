@@ -7,7 +7,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
-	"math/big"
 	"net"
 	"strings"
 	"time"
@@ -44,20 +43,38 @@ func cryptoTLSServerIdentityBuiltin(_ *starlark.Thread, _ *starlark.Builtin, arg
 	if err != nil {
 		return nil, err
 	}
-	template.SerialNumber, err = rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 159))
+	issuerKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return nil, err
 	}
-	template.SerialNumber.Add(template.SerialNumber, big.NewInt(1))
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	issuer := &x509.Certificate{
+		Subject:               pkix.Name{CommonName: "TinyRangeX TLS root"},
+		NotBefore:             template.NotBefore,
+		NotAfter:              template.NotAfter,
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		MaxPathLenZero:        true,
+	}
+	issuerDER, err := x509.CreateCertificate(rand.Reader, issuer, issuer, &issuerKey.PublicKey, issuerKey)
+	if err != nil {
+		return nil, err
+	}
+	issuer, err = x509.ParseCertificate(issuerDER)
+	if err != nil {
+		return nil, err
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, issuer, &key.PublicKey, issuerKey)
 	if err != nil {
 		return nil, err
 	}
 	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	root := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuerDER})
 	privateKey := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
 	return starlarkstruct.FromStringDict(starlarkstruct.Default, starlark.StringDict{
 		"certificate_pem": starlark.Bytes(cert),
 		"private_key_pem": starlark.Bytes(privateKey),
+		"root_pem":        starlark.Bytes(root),
 	}), nil
 }
 
