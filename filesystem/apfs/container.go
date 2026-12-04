@@ -21,6 +21,10 @@ type Container struct {
 	BlockSize           uint32
 	Blocks, Transaction uint64
 	Volumes             []*Volume
+	UUID                [16]byte
+	// Flags holds nx_flags; KeybagAddress/KeybagBlocks locate nx_keylocker.
+	Flags                       uint64
+	KeybagAddress, KeybagBlocks uint64
 }
 
 type Volume struct {
@@ -35,6 +39,10 @@ type Volume struct {
 	SnapshotCount, SnapshotTree                    uint64
 	SnapshotTreeType                               uint32
 	omap                                           map[uint64]mapping
+	// encrypted holds the physical addresses of encrypted volume objects;
+	// key is set on volumes returned by Unlock.
+	encrypted map[uint64]bool
+	key       *xtsKey
 }
 
 type mapping struct {
@@ -47,6 +55,10 @@ func (v *Volume) rootAddress(id uint64, kind uint32) (uint64, error) {
 	case 0x40000000:
 		return id, nil
 	case 0:
+		entry, ok := v.omap[id]
+		if ok && entry.flags&omapEncrypted != 0 && entry.flags&1 == 0 && v.Encrypted() {
+			return entry.address, nil
+		}
 		return resolve(v.omap, id)
 	default:
 		return 0, fmt.Errorf("apfs: ephemeral tree unsupported")
@@ -138,6 +150,8 @@ func Open(source storage.Reader) (*Container, error) {
 	}
 	c.Transaction = le.Uint64(super[16:])
 	c.Superblock = bytes.NewReader(super)
+	copy(c.UUID[:], super[72:88])
+	c.Flags, c.KeybagAddress, c.KeybagBlocks = le.Uint64(super[1264:]), le.Uint64(super[1296:]), le.Uint64(super[1304:])
 	omap, err := c.readMap(le.Uint64(super[160:]), c.Transaction)
 	if err != nil {
 		return nil, err
@@ -183,7 +197,21 @@ func (c *Container) volume(b []byte) (*Volume, error) {
 	copy(v.UUID[:], b[240:256])
 	var err error
 	v.omap, err = c.readMap(le.Uint64(b[128:]), v.Transaction)
-	return v, err
+	if err != nil {
+		return v, err
+	}
+	for _, m := range v.omap {
+		if m.flags&omapEncrypted != 0 && m.flags&1 == 0 {
+			if !v.Encrypted() {
+				return v, fmt.Errorf("apfs: encrypted object in plaintext volume %q", v.Name)
+			}
+			if v.encrypted == nil {
+				v.encrypted = map[uint64]bool{}
+			}
+			v.encrypted[m.address] = true
+		}
+	}
+	return v, nil
 }
 
 func resolve(m map[uint64]mapping, id uint64) (uint64, error) {

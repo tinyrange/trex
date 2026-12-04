@@ -34,7 +34,6 @@ func Builtin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 }
 
 func volumeValue(v *Volume) (starlark.Value, error) {
-	c := v.container
 	browse := starlark.NewBuiltin("apfs.browse", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		raw := false
 		if err := starlark.UnpackArgs("browse", args, kwargs, "raw?", &raw); err != nil {
@@ -48,27 +47,10 @@ func volumeValue(v *Volume) (starlark.Value, error) {
 		paths := make([]starlark.Value, 0, len(entries))
 		index := map[string]starlark.Value{}
 		for _, e := range entries {
-			var rawData starlark.Value = starlark.None
-			if e.RawData != nil {
-				rawData = starfile.NewReader(e.Path, e.RawData)
+			row, err := entryValue(e)
+			if err != nil {
+				return nil, err
 			}
-			var data starlark.Value = starlark.None
-			if e.Data != nil {
-				data = starfile.NewReader(e.Path, e.Data)
-			}
-			xattrs := starlark.NewDict(len(e.Xattrs))
-			for name, value := range e.Xattrs {
-				if err := xattrs.SetKey(starlark.String(name), starfile.NewReader(name, value)); err != nil {
-					return nil, err
-				}
-			}
-			streams := starlark.NewDict(len(e.XattrStreams))
-			for name, id := range e.XattrStreams {
-				if err := streams.SetKey(starlark.String(name), starlark.MakeUint64(id)); err != nil {
-					return nil, err
-				}
-			}
-			row := starfile.NewRecord(starlark.StringDict{"path": starlark.String(e.Path), "entry_type": starlark.String(e.Kind), "id": starlark.MakeUint64(e.ID), "private_id": starlark.MakeUint64(e.PrivateID), "size": starlark.MakeUint64(e.Size), "mode": starlark.MakeUint64(uint64(e.Mode)), "uid": starlark.MakeUint64(uint64(e.UID)), "gid": starlark.MakeUint64(uint64(e.GID)), "target": starlark.String(e.Target), "data": data, "raw_data": rawData, "compression_type": starlark.MakeUint64(uint64(e.CompressionType)), "xattrs": xattrs, "xattr_streams": streams})
 			values = append(values, row)
 			paths = append(paths, starlark.String(e.Path))
 			index[e.Path] = row
@@ -85,15 +67,29 @@ func volumeValue(v *Volume) (starlark.Value, error) {
 		})
 		return starfile.NewRecord(starlark.StringDict{"entries": starlark.NewList(values), "files": starlark.NewList(paths), "find": find}), nil
 	})
-	address, err := v.rootAddress(v.RootTree, v.RootTreeType)
-	if err != nil {
-		return nil, err
-	}
-	b, err := c.raw(address)
-	if err != nil {
-		return nil, err
+	// A locked volume's tree root is unreadable; its layout fields are None.
+	var rootLevel, rootFlags, treeFlags starlark.Value = starlark.None, starlark.None, starlark.None
+	if v.Unlocked() {
+		address, err := v.rootAddress(v.RootTree, v.RootTreeType)
+		if err != nil {
+			return nil, err
+		}
+		b, err := v.block(address)
+		if err != nil {
+			return nil, err
+		}
+		if err := verify(b); err != nil {
+			return nil, fmt.Errorf("apfs: volume %q root node: %w", v.Name, err)
+		}
+		rootLevel, rootFlags, treeFlags = starlark.MakeUint64(uint64(le.Uint16(b[34:]))), starlark.MakeUint64(uint64(le.Uint16(b[32:]))), starlark.MakeUint64(uint64(le.Uint32(b[len(b)-40:])))
 	}
 	return starfile.NewRecord(starlark.StringDict{
+		"encrypted":         starlark.Bool(v.Encrypted()),
+		"unlocked":          starlark.Bool(v.Unlocked()),
+		"hint":              hintBuiltin(v),
+		"lookup":            lookupBuiltin(v),
+		"list":              listBuiltin(v),
+		"unlock":            unlockBuiltin(v),
 		"superblock":        starfile.NewReader("APFS volume superblock", v.Superblock),
 		"browse":            browse,
 		"seal_info":         sealInfoBuiltin(v),
@@ -110,8 +106,8 @@ func volumeValue(v *Volume) (starlark.Value, error) {
 		"root_tree": starlark.MakeUint64(v.RootTree), "root_tree_type": starlark.MakeUint64(uint64(v.RootTreeType)),
 		"extent_tree": starlark.MakeUint64(v.ExtentTree), "integrity": starlark.MakeUint64(v.Integrity),
 		"snapshot_count": starlark.MakeUint64(v.SnapshotCount), "snapshot_tree": starlark.MakeUint64(v.SnapshotTree), "snapshot_tree_type": starlark.MakeUint64(uint64(v.SnapshotTreeType)),
-		"root_level": starlark.MakeUint64(uint64(le.Uint16(b[34:]))), "root_flags": starlark.MakeUint64(uint64(le.Uint16(b[32:]))),
-		"tree_flags": starlark.MakeUint64(uint64(le.Uint32(b[len(b)-40:]))),
+		"root_level": rootLevel, "root_flags": rootFlags,
+		"tree_flags": treeFlags,
 	}), nil
 }
 
@@ -238,5 +234,106 @@ func objectBuiltin(v *Volume) *starlark.Builtin {
 		}
 		m := v.omap[id]
 		return starfile.NewRecord(starlark.StringDict{"address": starlark.MakeUint64(address), "transaction": starlark.MakeUint64(m.xid), "flags": starlark.MakeUint64(uint64(m.flags)), "file": starfile.NewReader("APFS object", io.NewSectionReader(v.container.Source, int64(address*uint64(v.container.BlockSize)), int64(m.size)))}), nil
+	})
+}
+
+func hintBuiltin(v *Volume) *starlark.Builtin {
+	return starlark.NewBuiltin("apfs.hint", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		if err := starlark.UnpackArgs("hint", args, kwargs); err != nil {
+			return nil, err
+		}
+		if !v.Encrypted() {
+			return starlark.None, nil
+		}
+		hint, err := v.Hint()
+		if err != nil {
+			return nil, err
+		}
+		return starlark.String(hint), nil
+	})
+}
+
+func unlockBuiltin(v *Volume) *starlark.Builtin {
+	return starlark.NewBuiltin("apfs.unlock", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var value starlark.Value
+		if err := starlark.UnpackArgs("unlock", args, kwargs, "passphrase", &value); err != nil {
+			return nil, err
+		}
+		var passphrase []byte
+		switch p := value.(type) {
+		case starlark.String:
+			passphrase = []byte(p)
+		case starlark.Bytes:
+			passphrase = []byte(p)
+		default:
+			return nil, fmt.Errorf("unlock: passphrase must be a string or bytes, got %s", value.Type())
+		}
+		unlocked, err := v.Unlock(passphrase)
+		if err != nil {
+			return nil, err
+		}
+		return volumeValue(unlocked)
+	})
+}
+
+// entryValue converts an entry and its borrowed data views to a record.
+func entryValue(e Entry) (starlark.Value, error) {
+	var rawData starlark.Value = starlark.None
+	if e.RawData != nil {
+		rawData = starfile.NewReader(e.Path, e.RawData)
+	}
+	var data starlark.Value = starlark.None
+	if e.Data != nil {
+		data = starfile.NewReader(e.Path, e.Data)
+	}
+	xattrs := starlark.NewDict(len(e.Xattrs))
+	for name, value := range e.Xattrs {
+		if err := xattrs.SetKey(starlark.String(name), starfile.NewReader(name, value)); err != nil {
+			return nil, err
+		}
+	}
+	streams := starlark.NewDict(len(e.XattrStreams))
+	for name, id := range e.XattrStreams {
+		if err := streams.SetKey(starlark.String(name), starlark.MakeUint64(id)); err != nil {
+			return nil, err
+		}
+	}
+	row := starfile.NewRecord(starlark.StringDict{"path": starlark.String(e.Path), "entry_type": starlark.String(e.Kind), "id": starlark.MakeUint64(e.ID), "private_id": starlark.MakeUint64(e.PrivateID), "size": starlark.MakeUint64(e.Size), "mode": starlark.MakeUint64(uint64(e.Mode)), "uid": starlark.MakeUint64(uint64(e.UID)), "gid": starlark.MakeUint64(uint64(e.GID)), "target": starlark.String(e.Target), "data": data, "raw_data": rawData, "compression_type": starlark.MakeUint64(uint64(e.CompressionType)), "xattrs": xattrs, "xattr_streams": streams})
+	return row, nil
+}
+
+func lookupBuiltin(v *Volume) *starlark.Builtin {
+	return starlark.NewBuiltin("apfs.lookup", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var path string
+		raw := false
+		if err := starlark.UnpackArgs("lookup", args, kwargs, "path", &path, "raw?", &raw); err != nil {
+			return nil, err
+		}
+		e, err := v.Lookup(path, raw)
+		if err != nil || e == nil {
+			return starlark.None, err
+		}
+		return entryValue(*e)
+	})
+}
+
+func listBuiltin(v *Volume) *starlark.Builtin {
+	return starlark.NewBuiltin("apfs.list", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		path := "/"
+		if err := starlark.UnpackArgs("list", args, kwargs, "path?", &path); err != nil {
+			return nil, err
+		}
+		children, err := v.List(path)
+		if err != nil {
+			return nil, err
+		}
+		if children == nil {
+			return starlark.None, nil
+		}
+		values := make([]starlark.Value, 0, len(children))
+		for _, c := range children {
+			values = append(values, starfile.NewRecord(starlark.StringDict{"name": starlark.String(c.Name), "path": starlark.String(c.Path), "entry_type": starlark.String(c.Kind), "id": starlark.MakeUint64(c.ID)}))
+		}
+		return starlark.NewList(values), nil
 	})
 }

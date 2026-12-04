@@ -22,7 +22,21 @@ func (c *Container) walkTreeHash(root uint64, resolveNode func(uint64) (uint64, 
 // walkTreeNodes additionally exposes authenticated/checksummed node addresses
 // to image construction, so replaced metadata can be accounted for exactly.
 func (c *Container) walkTreeNodes(root uint64, resolveNode func(uint64) (uint64, error), hashType uint32, rootHash []byte, visit func([]byte, []byte) error, visitNode func(uint64, []byte) error) error {
-	rootBlock, err := c.raw(root)
+	return c.walkTreeRead(c.raw, root, resolveNode, hashType, rootHash, visit, visitNode, nil)
+}
+
+// walkTree traverses a volume tree, reading nodes through the volume so that
+// encrypted objects are decrypted before validation.
+func (v *Volume) walkTree(root uint64, resolveNode func(uint64) (uint64, error), hashType uint32, rootHash []byte, visit func([]byte, []byte) error) error {
+	return v.container.walkTreeRead(v.block, root, resolveNode, hashType, rootHash, visit, nil, nil)
+}
+
+// walkTreeRead is walkTreeNodes with an explicit node reader. A non-nil skip
+// prunes index entries: it receives a child's first key and the next
+// sibling's first key (nil for the last child) and returns true when no
+// wanted record can lie in that child.
+func (c *Container) walkTreeRead(read func(uint64) ([]byte, error), root uint64, resolveNode func(uint64) (uint64, error), hashType uint32, rootHash []byte, visit func([]byte, []byte) error, visitNode func(uint64, []byte) error, skip func(key, next []byte) bool) error {
+	rootBlock, err := read(root)
 	if err != nil {
 		return err
 	}
@@ -52,7 +66,7 @@ func (c *Container) walkTreeNodes(root uint64, resolveNode func(uint64) (uint64,
 			return fmt.Errorf("apfs: cyclic or excessive B-tree")
 		}
 		seen[address] = true
-		b, err := c.raw(address)
+		b, err := read(address)
 		if err != nil {
 			return err
 		}
@@ -99,6 +113,8 @@ func (c *Container) walkTreeNodes(root uint64, resolveNode func(uint64) (uint64,
 		}
 		type span struct{ start, end int }
 		spans := make([]span, 0, 2*nkeys)
+		type record struct{ k, v []byte }
+		records := make([]record, 0, nkeys)
 		for i := 0; i < nkeys; i++ {
 			toc := b[table+i*width:]
 			ko, kl, vo, vl := int(le.Uint16(toc)), keySize, 0, valueSize
@@ -119,8 +135,17 @@ func (c *Container) walkTreeNodes(root uint64, resolveNode func(uint64) (uint64,
 			if ko == 65535 || vo == 65535 || kl <= 0 || vl <= 0 || ks < keyBase || ks > end-kl || vs < keyBase || vs > end-vl || ks+kl > vs {
 				return fmt.Errorf("apfs: invalid B-tree key/value extent at %d", address)
 			}
-			k, v := b[ks:ks+kl], b[vs:vs+vl]
 			spans = append(spans, span{ks, ks + kl}, span{vs, vs + vl})
+			records = append(records, record{b[ks : ks+kl], b[vs : vs+vl]})
+		}
+		sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
+		for i := 1; i < len(spans); i++ {
+			if spans[i].start < spans[i-1].end {
+				return fmt.Errorf("apfs: overlapping B-tree records")
+			}
+		}
+		for i, r := range records {
+			k, v := r.k, r.v
 			if level == 0 {
 				count++
 				if count > 1000000 {
@@ -132,6 +157,15 @@ func (c *Container) walkTreeNodes(root uint64, resolveNode func(uint64) (uint64,
 			} else {
 				if len(v) != 8+hashSize && !(hashSize != 0 && len(v) == 72) {
 					return fmt.Errorf("apfs: truncated child reference")
+				}
+				if skip != nil {
+					var next []byte
+					if i+1 < len(records) {
+						next = records[i+1].k
+					}
+					if skip(k, next) {
+						continue
+					}
 				}
 				child := le.Uint64(v)
 				if resolveNode != nil {
@@ -148,12 +182,6 @@ func (c *Container) walkTreeNodes(root uint64, resolveNode func(uint64) (uint64,
 				if err := walk(child, depth+1, level-1, v[8:8+hashSize]); err != nil {
 					return err
 				}
-			}
-		}
-		sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
-		for i := 1; i < len(spans); i++ {
-			if spans[i].start < spans[i-1].end {
-				return fmt.Errorf("apfs: overlapping B-tree records")
 			}
 		}
 		return nil

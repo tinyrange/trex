@@ -143,7 +143,12 @@ func openBuiltin(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tup
 		_ = file.Close()
 		return nil, err
 	}
-	result := &osFile{name: name, file: file, size: info.Size()}
+	size, err := hostFileSize(file, info)
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	result := &osFile{name: name, file: file, size: size}
 	if resources, err := lifecycle.ForThread(thread); err == nil {
 		result.metrics = resources.Metrics()
 		if _, err := resources.Add(result); err != nil {

@@ -73,7 +73,7 @@ func (v *Volume) SealInformation() (*Seal, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.RootNode, err = v.container.raw(s.RootAddress)
+	s.RootNode, err = v.block(s.RootAddress)
 	return s, err
 }
 
@@ -91,7 +91,7 @@ func (v *Volume) VerifySeal(expected []byte) (records, dataHashes uint64, err er
 	if expected != nil && !bytes.Equal(expected, s.RootHash) {
 		return 0, 0, fmt.Errorf("apfs: external root seal mismatch")
 	}
-	err = v.container.walkTreeHash(s.RootAddress, v.sealedResolver(s), s.HashType, s.RootHash, func(k, b []byte) error {
+	err = v.walkTree(s.RootAddress, v.sealedResolver(s), s.HashType, s.RootHash, func(k, b []byte) error {
 		if len(k) < 8 {
 			return fmt.Errorf("apfs: truncated sealed filesystem key")
 		}
