@@ -107,6 +107,15 @@ func (p *pc) handleIO(ex hypervisor.X86Exit) error {
 	if p.acpi != nil && ex.Port >= acpiPMBase && ex.Port < acpiPMBase+12 {
 		return p.acpi.io(ex, p.now())
 	}
+	if p.acpi != nil && ex.Port == acpiResetPort && ex.Size == 1 && ex.Count == 1 {
+		if ex.Write && ex.Data[0] == acpiResetValue {
+			return errACPIReset
+		}
+		if !ex.Write {
+			ex.Data[0] = 0
+		}
+		return nil
+	}
 	if p.smc != nil && ex.Port >= smcBase && ex.Port < smcBase+32 {
 		return p.smc.io(ex)
 	}

@@ -46,6 +46,7 @@ func Builtins() starlark.StringDict {
 		"mod_mul":             starlark.NewBuiltin("mod_mul", cryptoModMulBuiltin),
 		"random":              starlark.NewBuiltin("random", cryptoRandomBuiltin),
 		"rc4":                 starlark.NewBuiltin("rc4", cryptoRC4Builtin),
+		"tls_server_identity": starlark.NewBuiltin("tls_server_identity", cryptoTLSServerIdentityBuiltin),
 		"xtea":                starlark.NewBuiltin("xtea", cryptoXTEABuiltin),
 	}
 }

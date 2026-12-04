@@ -51,6 +51,16 @@ func newStreamView(source storage.Reader, maximum int) *streamView {
 	input := &streamInput{source: source}
 	return &streamView{input: input, reader: tar.NewReader(input), maximum: maximum}
 }
+
+// OpenStream opens an ordered TAR record view without reading its total size.
+// Read each page's payloads before advancing to avoid replaying a decoder.
+func OpenStream(source storage.Reader, maximumEntries int) (auto.PagedView, error) {
+	if source == nil || maximumEntries <= 0 {
+		return nil, fmt.Errorf("tar: expected a source and positive maximum_entries")
+	}
+	return newStreamView(source, maximumEntries), nil
+}
+
 func (v *streamView) next() {
 	h, err := v.reader.Next()
 	if err == io.EOF {

@@ -4948,6 +4948,12 @@ Lists File instructions from the NSIS 2 ANSI non-solid stored/NSIS-DEFLATE metad
 
 Decodes an Omaha metainstaller LZMA/BCJ2 payload resource into a portable file, normally a tar archive. Bounds both expanded stages, validates all four stream extents and complete BCJ2 termination. Does not select PE resources, execute installer code, authenticate publishers or apply installation effects.
 
+### `archive.openpgp`
+
+`archive.openpgp(file, maximum_bytes, passphrase=None) -> file`
+
+Opens the unverified literal of one binary OpenPGP message as a lazy read-only file. maximum_bytes is a required positive output bound. For symmetric encryption supply passphrase as bytes. Signature verification is outside this API. Forward reads reuse the decoder with a 1 MiB window, backward reads outside it replay the source, and size reads to EOF.
+
 ### `archive.pack`
 
 `archive.pack(file, maximum_bytes=2GiB) -> file`
@@ -5055,6 +5061,12 @@ Decodes SZDD and restores a compressed member basename using the mode-A header r
 `archive.tar(directory, compress='') -> bytes; archive.tar(file, maximum_entries=1M) -> tar`
 
 With a directory, serializes its entries into tar bytes, optionally compressed. With a file, parses a tar archive and preserves ordered entries, metadata and duplicate-name occurrences.
+
+### `archive.tar_stream`
+
+`archive.tar_stream(file, maximum_entries=100000) -> auto`
+
+Opens a TAR as a paged record view without measuring the source length. Record nodes have ordinal names, original paths and metadata in summary.attributes, and borrowed file views for regular payloads. Read each page's payloads before advancing to keep reads forward on a compressed source. Duplicate paths retain separate records.
 
 ### `archive.tome`
 
@@ -6183,6 +6195,12 @@ Returns the requested number of bytes from the runtime's cryptographic randomnes
 `crypto.rc4(key, value) -> bytes`
 
 Applies the RC4 stream cipher to binary input using a fresh state initialized from key. Encryption and decryption use the same operation; this unauthenticated legacy primitive is for compatibility.
+
+### `crypto.tls_server_identity`
+
+`crypto.tls_server_identity(name, not_before, not_after) -> struct`
+
+Generates an RSA-2048 private key and a self-signed TLS server certificate with a DNS or IP subject alternative name. Validity is supplied in Unix seconds. Returns certificate_pem and private_key_pem as bytes. It does not install trust or open any connections.
 
 ### `crypto.xtea`
 

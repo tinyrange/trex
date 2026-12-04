@@ -3,6 +3,7 @@ package cc
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -81,6 +82,9 @@ func TestACPIFirmwareTables(t *testing.T) {
 			if binary.LittleEndian.Uint16(fadt[46:]) != 9 || binary.LittleEndian.Uint32(fadt[76:]) != acpiPMBase+8 || fadt[91] != 4 || binary.LittleEndian.Uint16(fadt[109:]) != 3 {
 				t.Fatal("incorrect fixed device description")
 			}
+			if binary.LittleEndian.Uint32(fadt[112:])&(1<<10) == 0 || !bytes.Equal(fadt[116:120], []byte{1, 8, 0, 1}) || binary.LittleEndian.Uint64(fadt[120:]) != acpiResetPort || fadt[128] != acpiResetValue {
+				t.Fatal("incorrect fixed reset register description")
+			}
 			dsdt := get(binary.LittleEndian.Uint64(fadt[140:]), "DSDT")
 			for _, name := range []string{"CPU0", "PCI0", "KBD0", "MOU0", "IDE0", "_S5_"} {
 				if !bytes.Contains(dsdt, []byte(name)) {
@@ -122,6 +126,22 @@ func TestACPIFirmwareTables(t *testing.T) {
 				t.Fatalf("MADT has %d CPUs, want %d", len(ids), count)
 			}
 		})
+	}
+}
+
+func TestACPIResetPort(t *testing.T) {
+	p := &pc{acpi: &acpiPM{}}
+	ex := hypervisor.X86Exit{Port: acpiResetPort, Size: 1, Count: 1, Write: true, Data: []byte{0}}
+	if err := p.handleIO(ex); err != nil {
+		t.Fatalf("other value triggered reset: %v", err)
+	}
+	ex.Data[0] = acpiResetValue
+	if err := p.handleIO(ex); !errors.Is(err, errACPIReset) {
+		t.Fatalf("reset register: %v", err)
+	}
+	ex.Write = false
+	if err := p.handleIO(ex); err != nil || ex.Data[0] != 0 {
+		t.Fatalf("reset register read: %x, %v", ex.Data[0], err)
 	}
 }
 

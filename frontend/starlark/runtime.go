@@ -39,6 +39,7 @@ import (
 	"github.com/tinyrange/trex/archive/lha"
 	"github.com/tinyrange/trex/archive/lzfse"
 	"github.com/tinyrange/trex/archive/macresource"
+	openpgparchive "github.com/tinyrange/trex/archive/openpgp"
 	"github.com/tinyrange/trex/archive/pacman"
 	"github.com/tinyrange/trex/archive/pbze"
 	"github.com/tinyrange/trex/archive/pbzx"
@@ -170,6 +171,7 @@ func predeclared() starlark.StringDict {
 				"sfp":                 starlark.NewBuiltin("sfp", sfp.Builtin),
 				"szdd":                starlark.NewBuiltin("szdd", szdd.Builtin),
 				"tar":                 starlark.NewBuiltin("tar", filesystemapi.TarBuiltin),
+				"tar_stream":          starlark.NewBuiltin("tar_stream", autostar.TarStreamBuiltin),
 				"wim":                 starlark.NewBuiltin("wim", wim.Builtin),
 				"xz":                  starlark.NewBuiltin("xz", xz.Builtin),
 				"lzma":                starlark.NewBuiltin("lzma", compressed.LZMABuiltin),
@@ -184,6 +186,7 @@ func predeclared() starlark.StringDict {
 				"ibmi_save":           starlark.NewBuiltin("ibmi_save", ibmisave.Builtin),
 				"rms_variable":        starlark.NewBuiltin("rms_variable", rms.VariableBuiltin),
 				"gzip":                starlark.NewBuiltin("gzip", gzip.Builtin),
+				"openpgp":             starlark.NewBuiltin("openpgp", openpgparchive.Builtin),
 				"gzip_members":        starlark.NewBuiltin("gzip_members", gzip.MembersBuiltin),
 				"pbzx":                starlark.NewBuiltin("pbzx", pbzx.Builtin),
 				"im4p":                starlark.NewBuiltin("im4p", im4p.Builtin),

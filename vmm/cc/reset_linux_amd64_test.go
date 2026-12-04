@@ -13,6 +13,7 @@ import (
 	blockstar "github.com/tinyrange/trex/block/star"
 	"github.com/tinyrange/trex/emulator/uefi"
 	"github.com/tinyrange/trex/vmm"
+	"j5.nz/cc/hypervisor"
 )
 
 func TestResetReconstructsHardwarePreservesDisk(t *testing.T) {
@@ -24,7 +25,7 @@ func TestResetReconstructsHardwarePreservesDisk(t *testing.T) {
 			data := make([]byte, 2048)
 			copy(data, []byte{0xeb, 0xfe})
 			binary.LittleEndian.PutUint16(data[510:], 0xaa55)
-			b := &Backend{}
+			b := &Backend{ACPI: true}
 			m := vmm.Machine{Architecture: "x86_64", CPUs: cores, Memory: 16 << 20}
 			overlay, err := blockstar.NewOverlayDevice(testBlock(t, data), 1<<20, blockstar.DefaultOverlayChunk)
 			if err != nil {
@@ -45,6 +46,10 @@ func TestResetReconstructsHardwarePreservesDisk(t *testing.T) {
 					d.pc.ram[0x9000] = 99
 					if _, err := d.pc.disk.Device.(block.Writer).WriteAt([]byte{cycle}, 1024); err != nil {
 						return err
+					}
+					if cycle == 1 {
+						exit := hypervisor.X86Exit{Port: acpiResetPort, Size: 1, Count: 1, Write: true, Data: []byte{acpiResetValue}}
+						return d.firmwareTransition(d.pc.handleIO(exit))
 					}
 					return d.firmwareTransition(&uefi.ResetRequest{Type: 1})
 				})
