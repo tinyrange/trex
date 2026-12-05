@@ -6,7 +6,9 @@ import (
 )
 
 // Stanzas reads quoted or unquoted attributes, retaining embedded newlines.
-// Comments precede a stanza or attribute on a line of their own.
+// Comments precede a stanza or attribute on a line of their own. As in
+// odmadd, a quoted value decodes the escapes \n, \t, \\, \" and \ooo, and a
+// backslash ending a line continues the value without a newline.
 func Stanzas(text string) (map[string][]map[string]string, error) {
 	out := map[string][]map[string]string{}
 	var object map[string]string
@@ -32,7 +34,7 @@ func Stanzas(text string) (map[string][]map[string]string, error) {
 			value = value[1:]
 			innerQuote := false
 			for {
-				closed := false
+				closed, continued := false, false
 				for j := 0; j < len(value); j++ {
 					if value[j] == '"' && !innerQuote && strings.TrimSpace(value[j+1:]) == "" {
 						closed = true
@@ -41,8 +43,27 @@ func Stanzas(text string) (map[string][]map[string]string, error) {
 					if value[j] == '"' {
 						innerQuote = !innerQuote
 					}
-					if value[j] == '\\' && j+1 < len(value) && (value[j+1] == '"' || value[j+1] == '\\') {
-						j++
+					if value[j] == '\\' {
+						if j+1 == len(value) {
+							continued = true
+							break
+						}
+						switch c := value[j+1]; {
+						case c == '"' || c == '\\':
+							j++
+						case c == 'n' || c == 't':
+							buf.WriteByte(map[byte]byte{'n': '\n', 't': '\t'}[c])
+							j++
+							continue
+						case c >= '0' && c <= '7':
+							v, k := 0, j+1
+							for ; k < len(value) && k < j+4 && value[k] >= '0' && value[k] <= '7'; k++ {
+								v = v*8 + int(value[k]-'0')
+							}
+							buf.WriteByte(byte(v))
+							j = k - 1
+							continue
+						}
 					}
 					buf.WriteByte(value[j])
 				}
@@ -53,7 +74,9 @@ func Stanzas(text string) (map[string][]map[string]string, error) {
 				if i >= len(lines) {
 					return nil, fmt.Errorf("ODM: unterminated value for %s", key)
 				}
-				buf.WriteByte('\n')
+				if !continued {
+					buf.WriteByte('\n')
+				}
 				value = strings.TrimSuffix(lines[i], "\r")
 			}
 			value = buf.String()

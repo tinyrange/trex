@@ -80,7 +80,8 @@ func runBuiltin(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tupl
 	steps := int64(100000)
 	maximum := 8 << 20
 	timeout := int64(120)
-	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "files", &files, "source", &source, "dir?", &dir, "env?", &env, "args?", &argv, "commands?", &commands, "executable?", &fallback, "stdin?", &input, "name?", &name, "max_steps?", &steps, "maximum_output?", &maximum, "timeout?", &timeout); err != nil {
+	language := ""
+	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "files", &files, "source", &source, "dir?", &dir, "env?", &env, "args?", &argv, "commands?", &commands, "executable?", &fallback, "stdin?", &input, "name?", &name, "max_steps?", &steps, "maximum_output?", &maximum, "timeout?", &timeout, "dialect?", &language); err != nil {
 		return nil, err
 	}
 	if timeout <= 0 || timeout > 3600 || maximum <= 0 || steps <= 0 {
@@ -142,7 +143,7 @@ func runBuiltin(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tupl
 	defer cancel()
 	out := &capture{maximum: maximum}
 	diagnostic := &capture{maximum: maximum}
-	result, err := Run(ctx, script, name, Config{FS: files.MemoryFS, Dir: dir, Args: arguments, Env: environment, Stdin: stdin, Stdout: out, Stderr: diagnostic, Command: Commands(table, executable), MaxSteps: steps})
+	result, err := Run(ctx, script, name, Config{FS: files.MemoryFS, Dir: dir, Args: arguments, Env: environment, Stdin: stdin, Stdout: out, Stderr: diagnostic, Command: Commands(table, executable), MaxSteps: steps, Dialect: language})
 	if err != nil {
 		return nil, fmt.Errorf("shell.run: %w (stderr tail: %s)", err, tailDiagnostic(diagnostic.String()))
 	}

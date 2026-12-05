@@ -198,7 +198,12 @@ func (k *keyboard) io(ex hypervisor.X86Exit) error {
 					continue
 				}
 				if v != 1 && v != 2 {
-					return fmt.Errorf("unsupported PS/2 scan set %d", v)
+					// Like a keyboard without that set, ask the host to
+					// resend; drivers such as OpenBSD's then keep set 2.
+					if err := k.enqueue(false, 0xfe); err != nil {
+						return err
+					}
+					continue
 				}
 				k.scanSet = v
 			}

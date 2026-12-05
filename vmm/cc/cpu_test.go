@@ -46,7 +46,7 @@ func TestPortableCPUIdentity(t *testing.T) {
 				var ecx uint32
 				if longMode {
 					signature = 0x6f3
-					ecx = 1<<0 | 1<<9 | 1<<13 | 1<<19 | 1<<20 | 1<<23
+					ecx = 1<<0 | 1<<9 | 1<<13 | 1<<19 | 1<<20 | 1<<23 | 1<<30
 				}
 				if e.Eax != signature || e.Ecx != ecx || e.Ebx>>16 != 1 || e.Edx>>27 != 0 {
 					t.Fatal("unstable signature or unsupported topology/features")

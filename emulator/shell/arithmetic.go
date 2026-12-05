@@ -100,6 +100,15 @@ func (s *shell) arithmeticValue(expr syntax.ArithmExpr, depth int) (int64, error
 			return 0, fmt.Errorf("shell: invalid arithmetic operand")
 		}
 		value, err := strconv.ParseInt(name, 0, 64)
+		if base, digits, based := strings.Cut(name, "#"); based {
+			// base#digits, as ksh and bash accept: 16#ff, 2#101.
+			var radix int64
+			if radix, err = strconv.ParseInt(base, 10, 64); err == nil && radix >= 2 && radix <= 36 {
+				value, err = strconv.ParseInt(digits, int(radix), 64)
+			} else if err == nil {
+				err = fmt.Errorf("base out of range")
+			}
+		}
 		if err != nil {
 			return 0, fmt.Errorf("shell: invalid arithmetic integer %q", name)
 		}
