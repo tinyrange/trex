@@ -14,7 +14,7 @@ const (
 )
 
 func (p *pc) hasPCI() bool {
-	return p.pciIDE != nil || p.nvme != nil || p.pciDisplay != nil || p.uhci != nil || p.pciNIC != nil
+	return p.pciIDE != nil || p.nvme != nil || p.pciDisplay != nil || p.uhci != nil || p.pciNIC != nil || p.devices.Len() != 0
 }
 
 // Both entry points use the BIOS32 far-call ABI. They remain callable through

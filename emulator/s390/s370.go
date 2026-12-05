@@ -314,6 +314,9 @@ func (c *CPU) takeIO370() bool {
 	if c.ioDelay > 0 {
 		return false
 	}
+	if c.M.p390 != nil {
+		return c.M.p390.takeIO370(c)
+	}
 	for _, x := range c.M.CSS.subs {
 		if x.pciIRQ && c.channelEnabled(x.devno>>8) {
 			// Program-controlled interruption: the channel program is
@@ -354,6 +357,22 @@ func (c *CPU) takeIO370() bool {
 func (c *CPU) stidc(a uint32) {
 	c.privileged()
 	ch := uint16(a) >> 8
+	if c.M.p390 != nil {
+		c.PSW.CC = 3
+		for n := 0; n < 512; n++ {
+			s := c.M.p390.catalogEntry(uint16(n))
+			if s != nil && uint16(s[6]) == ch {
+				id := uint32(0x20000000)
+				if ch == 0 {
+					id = 0x10000000
+				}
+				c.setLowWord(0xa8, id)
+				c.PSW.CC = 0
+				return
+			}
+		}
+		return
+	}
 	for _, x := range c.M.CSS.subs {
 		if x.devno>>8 == ch {
 			id := uint32(0x20000000)

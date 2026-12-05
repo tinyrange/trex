@@ -340,6 +340,10 @@ func (s *ChannelSubsystem) accept370(x *Subchannel) {
 // io370 executes START I/O, TEST I/O, HALT I/O and TEST CHANNEL.
 func (c *CPU) io370(op []byte, a uint32) {
 	c.privileged()
+	if c.M.p390 != nil {
+		c.M.p390.io370(c, op, uint16(a))
+		return
+	}
 	devno := uint16(a)
 	css := c.M.CSS
 	if c.M.TraceIO && !c.M.TraceIOSkip[devno] {
