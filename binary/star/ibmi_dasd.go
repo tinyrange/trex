@@ -529,7 +529,7 @@ func ibmiIFSDirectoryLinkTableBuiltin(_ *starlark.Thread, b *starlark.Builtin, a
 	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "directory", &directory, "parent", &parent, "entries", &entries); err != nil {
 		return nil, err
 	}
-	rows, err := boundedIndexRows(entries, 13, 0x130)
+	rows, err := boundedIndexRows(entries, ibmidasd.MaxIFSDirectoryEntries, 0x130)
 	if err != nil {
 		return nil, err
 	}
@@ -566,24 +566,56 @@ func ibmiIFSRootIndexBuiltin(_ *starlark.Thread, b *starlark.Builtin, args starl
 func ibmiIFSSystemRootBuiltin(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var address, owner, filesystem, created uint64
 	var entries starlark.Indexable
-	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "address", &address, "owner", &owner, "filesystem", &filesystem, "created", &created, "entries", &entries); err != nil {
+	name := "QP0DSystem Root"
+	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "address", &address, "owner", &owner, "filesystem", &filesystem, "created", &created, "entries", &entries, "name?", &name); err != nil {
 		return nil, err
 	}
-	rows, err := boundedIndexRows(entries, 13, 0x130)
+	rows, err := boundedIndexRows(entries, ibmidasd.MaxIFSDirectoryEntries, 0x130)
 	if err != nil {
 		return nil, err
 	}
-	data, err := ibmidasd.NewIFSSystemRoot(address, owner, filesystem, created, rows)
+	build := ibmidasd.NewIFSSystemRoot
+	switch name {
+	case "QP0DSystem Root":
+	case "QOpenSys":
+		build = ibmidasd.NewIFSOpenSysRoot
+	default:
+		return nil, fmt.Errorf("unsupported IBM i filesystem root %q", name)
+	}
+	data, err := build(address, owner, filesystem, created, rows)
 	if err != nil {
 		return nil, err
 	}
 	return starfile.NewReader("IFS system root", data), nil
 }
 
+func ibmiIFSStreamBuiltin(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var p ibmidasd.IFSStreamPlacement
+	var payload starlark.Value
+	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "name", &p.Name, "address", &p.Address, "slot", &p.Slot,
+		"filesystem", &p.Filesystem, "owner", &p.Owner, "created", &p.Created, "file_number", &p.FileNumber,
+		"mode", &p.Mode, "ccsid", &p.CCSID, "data", &payload); err != nil {
+		return nil, err
+	}
+	reader, err := newBinaryByteView(payload)
+	if err != nil {
+		return nil, err
+	}
+	link, data, err := ibmidasd.NewIFSStream(p, reader)
+	if err != nil {
+		return nil, err
+	}
+	return starfile.NewRecord(starlark.StringDict{
+		"link": starlark.Bytes(link),
+		"data": starfile.NewReader("IFS stream", data),
+	}), nil
+}
+
 func ibmiIFSDirectoryLinkBuiltin(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var p ibmidasd.IFSDirectoryPlacement
 	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "name", &p.Name, "address", &p.Address, "slot", &p.Slot, "filesystem", &p.Filesystem, "file_number", &p.FileNumber, "children", &p.Children,
-		"created", &p.Created, "changed", &p.Changed, "modified", &p.Modified, "accessed", &p.Accessed, "mode?", &p.Mode); err != nil {
+		"created", &p.Created, "changed", &p.Changed, "modified", &p.Modified, "accessed", &p.Accessed, "mode?", &p.Mode,
+		"entries?", &p.Entries); err != nil {
 		return nil, err
 	}
 	row, err := ibmidasd.NewIFSDirectoryLink(p)
@@ -601,7 +633,7 @@ func ibmiIFSDirectoryBuiltin(_ *starlark.Thread, b *starlark.Builtin, args starl
 	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "link", &link, "entries", &entries, "owner", &owner, "journal", &journal, "vnode", &vnode, "public", &public); err != nil {
 		return nil, err
 	}
-	rows, err := boundedIndexRows(entries, 13, 0x130)
+	rows, err := boundedIndexRows(entries, ibmidasd.MaxIFSDirectoryEntries, 0x130)
 	if err != nil {
 		return nil, err
 	}

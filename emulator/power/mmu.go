@@ -229,6 +229,7 @@ func (m *Machine) slotVersion(slot uint64) uint32 {
 
 // tlbSize is the number of entries in each direct-mapped translation cache.
 const tlbSize = 1 << tlbBits
+const tlbTagShift = 4
 
 // tlbIndex hashes the whole page number, so pages at equal offsets in
 // different segments (single-level-store objects differ in high effective
@@ -243,16 +244,20 @@ const (
 	tlbHash = 0x9e3779b97f4a7c15
 )
 
-// tlbTag identifies a cached translation: the effective page, MSR[PR]
-// (translation windows check user access) and the access kind, with the low
-// bit set so a zero tag is invalid. Translation does not otherwise depend on
-// the MSR, so relocation and state changes need not flush the caches.
+// tlbTag identifies a cached translation by effective page, MSR[TA], MSR[PR]
+// and access kind. The low bit is set so a zero tag is invalid. The tag
+// distinguishes AS single-level storage translations from untagged SLB
+// translations even if the guest changes mode without flushing the SLB.
 func (c *CPU) tlbTag(ea uint64, instruction bool) uint64 {
-	tag := (ea>>12)<<3 | (c.MSR>>MSRPRShift&1)<<2 | 1
+	tag := (ea>>12)<<tlbTagShift | tlbModeTag(c.MSR)
 	if instruction {
 		tag |= 2
 	}
 	return tag
+}
+
+func tlbModeTag(msr uint64) uint64 {
+	return (msr&MSRTA)>>59 | (msr>>MSRPRShift&1)<<2 | 1
 }
 
 // translate maps ea for an access, raising the architected interrupt on failure.
@@ -549,9 +554,9 @@ func (c *CPU) fetch() (uint32, bool) {
 	return c.fetchSlow(ea)
 }
 
-// fetchKey names an instruction page under MSR[IR] and MSR[PR].
+// fetchKey names an instruction page under MSR[IR], MSR[TA] and MSR[PR].
 func (c *CPU) fetchKey(ea uint64) uint64 {
-	return (ea>>12)<<3 | (c.MSR>>MSRPRShift&1)<<2 | (c.MSR>>MSRIRShift&1)<<1 | 1
+	return c.tlbTag(ea, c.MSR&MSRIR != 0)
 }
 
 // fetchSlow translates a new instruction page. The cache holds only the
@@ -589,13 +594,20 @@ type SegmentRange struct {
 // SetIdentitySegments leaves misses in guest-managed ranges to the guest's
 // segment interrupt handlers. Discard only previously synthesized entries.
 func (m *Machine) SetIdentitySegments(enabled bool, guest []SegmentRange) error {
-	for _, r := range guest {
-		if r.First >= r.End || r.End > 1<<36 {
-			return fmt.Errorf("power: invalid guest segment range [%x,%x)", r.First, r.End)
+	return m.configureIdentitySegments(enabled, guest, nil)
+}
+
+func (m *Machine) configureIdentitySegments(enabled bool, guest, untagged []SegmentRange) error {
+	for _, ranges := range [][]SegmentRange{guest, untagged} {
+		for _, r := range ranges {
+			if r.First >= r.End || r.End > 1<<36 {
+				return fmt.Errorf("power: invalid guest segment range [%x,%x)", r.First, r.End)
+			}
 		}
 	}
 	m.IdentitySegments = enabled
 	m.guestSegments = append([]SegmentRange(nil), guest...)
+	m.untaggedSegments = append([]SegmentRange(nil), untagged...)
 	for _, c := range m.CPUs {
 		for i, e := range c.SLB {
 			if e.implicit {
@@ -608,16 +620,16 @@ func (m *Machine) SetIdentitySegments(enabled bool, guest []SegmentRange) error 
 }
 
 func (m *Machine) useIdentitySegment(ea uint64) bool {
-	if !m.IdentitySegments {
-		return false
-	}
-	esid := ea >> 28
-	for _, r := range m.guestSegments {
+	return m.IdentitySegments && !containsSegment(m.guestSegments, ea>>28)
+}
+
+func containsSegment(ranges []SegmentRange, esid uint64) bool {
+	for _, r := range ranges {
 		if esid >= r.First && esid < r.End {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // segment returns the SLB entry translating ea: a matching SLB entry, else
@@ -629,7 +641,9 @@ func (c *CPU) segment(ea uint64) (SLBEntry, bool) {
 	if e, ok := c.FindSLB(ea); ok {
 		return e, true
 	}
-	if c.m.useIdentitySegment(ea) {
+	// Untagged process ranges can use the guest's segment handler while
+	// the same effective addresses still use the tagged storage policy.
+	if c.m.useIdentitySegment(ea) && (c.MSR&MSRTA != 0 || !containsSegment(c.m.untaggedSegments, ea>>28)) {
 		return SLBEntry{Valid: true, implicit: true, ESID: ea >> 28, VSID: ea >> 28}, true
 	}
 	return SLBEntry{}, false

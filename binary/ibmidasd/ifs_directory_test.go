@@ -1,11 +1,46 @@
 package ibmidasd
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"testing"
 )
+
+func TestColdIFSStreamAndOpenSysRoot(t *testing.T) {
+	const root, file, owner, filesystem = 0x31000000, 0x32000000, 0x33000000, 0xb047a39100000065
+	const created = 0xb047a39100008000
+	payload := bytes.Repeat([]byte{0xa5}, PageBytes+17)
+	link, stream, err := NewIFSStream(IFSStreamPlacement{Name: "stage1", Address: file, Slot: root + 0x1000,
+		Filesystem: filesystem, Owner: owner, Created: created, FileNumber: 0x601, Mode: 0o755, CCSID: 819}, bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := make([]byte, stream.Size())
+	if _, err := stream.ReadAt(image, 0); err != nil {
+		t.Fatal(err)
+	}
+	be := binary.BigEndian
+	if stream.Size() != 3*PageBytes || be.Uint64(image[0xe8:]) != root+0x1000 ||
+		be.Uint32(link[0x9c:]) != 0x81ed || be.Uint32(link[0xcc:]) != 819 ||
+		be.Uint64(image[0x298:]) != uint64(len(payload)) ||
+		!bytes.Equal(image[PageBytes:PageBytes+len(payload)], payload) {
+		t.Fatal("wrong stream metadata or data")
+	}
+	dir, err := NewIFSOpenSysRoot(root, owner, filesystem, created, [][]byte{link})
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := make([]byte, dir.Size())
+	if _, err := dir.ReadAt(header, 0); err != nil {
+		t.Fatal(err)
+	}
+	if be.Uint32(header[0x3e:]) != 0x16 || be.Uint32(header[0xda0+0xf8:]) != 0x88008000 ||
+		!bytes.Equal(header[0x1000:0x1130], link) {
+		t.Fatal("QOpenSys root lost its case-sensitive settings or file link")
+	}
+}
 
 func TestIFSDirectoryLinkTable(t *testing.T) {
 	const directory, parent = 0x14880b89a7000000, 0x04397173a3000000
@@ -70,6 +105,48 @@ func TestNewIFSDirectory(t *testing.T) {
 	be.PutUint64(link[0x120:], slot+304)
 	if _, err := NewIFSDirectory(link, nil, 0x0a2eb57715000000, 0, 0, 0x3810); err == nil {
 		t.Fatal("directory with inconsistent parent link accepted")
+	}
+}
+
+func TestExpandedIFSDirectory(t *testing.T) {
+	const address, parent, owner, filesystem = 0x31000000, 0x32000000, 0x33000000, 0xb047a39100000065
+	const count, size = 182, 16 * PageBytes
+	dir, err := NewIFSDirectoryLink(IFSDirectoryPlacement{Name: "bin", Address: address, Slot: parent + 0x1000,
+		Filesystem: filesystem, FileNumber: 1, Entries: count})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := make([][]byte, 0, count)
+	for i := range count {
+		link, err := NewIFSDirectoryLink(IFSDirectoryPlacement{Name: fmt.Sprintf("entry-%03d", i),
+			Address: uint64(0x300+i) << 24, Slot: address + 0x1000 + uint64(i)*ifsLinkWidth,
+			Filesystem: filesystem, FileNumber: uint32(i + 2)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, link)
+	}
+	image, err := NewIFSDirectory(dir, entries, owner, 0, 0, 0x3810)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := make([]byte, image.Size())
+	if _, err := image.ReadAt(body, 0); err != nil {
+		t.Fatal(err)
+	}
+	be := binary.BigEndian
+	section := body[ifsLinkSectionOffset:]
+	if image.Size() != size || int(be.Uint16(body[2:]))*512 != size ||
+		be.Uint64(dir[0x80:]) != size || be.Uint64(dir[0xd0:]) != size ||
+		be.Uint32(section[0x18:]) != ifsInitialDirectorySize || be.Uint32(section[0x1c:]) != size ||
+		be.Uint32(section[0x30:]) != 203 || be.Uint32(section[0x38:]) != count+2 {
+		t.Fatal("inconsistent expanded directory geometry")
+	}
+	for _, i := range []int{13, count - 1} {
+		slot := 0x1000 + i*ifsLinkWidth
+		if !bytes.Equal(body[slot:slot+ifsLinkWidth], entries[i]) {
+			t.Fatalf("link at %#x does not match", slot)
+		}
 	}
 }
 

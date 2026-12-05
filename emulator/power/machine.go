@@ -71,6 +71,7 @@ type Machine struct {
 	// addresses).
 	IdentitySegments bool
 	guestSegments    []SegmentRange
+	untaggedSegments []SegmentRange
 	cfg              Config
 
 	citrine citrineController
@@ -689,6 +690,7 @@ type Checkpoint struct {
 	as               bool
 	identitySegments bool
 	guestSegments    []SegmentRange
+	untaggedSegments []SegmentRange
 	mem              checkpointMemory
 	tags             []uint64
 	prep             *prepBoard
@@ -710,6 +712,7 @@ func (m *Machine) Checkpoint() *Checkpoint {
 	cp.pvr, cp.mips, cp.as = m.cfg.PVR, m.cfg.MIPS, m.as
 	cp.identitySegments = m.IdentitySegments
 	cp.guestSegments = slices.Clone(m.guestSegments)
+	cp.untaggedSegments = slices.Clone(m.untaggedSegments)
 	cp.citrine = m.citrine
 	cp.tces = cloneTCEs(m.tces)
 	cp.crqs = cloneCRQs(m.crqs)
@@ -747,6 +750,7 @@ func (m *Machine) Restore(cp *Checkpoint) error {
 	}
 	m.IdentitySegments = cp.identitySegments
 	m.guestSegments = slices.Clone(cp.guestSegments)
+	m.untaggedSegments = slices.Clone(cp.untaggedSegments)
 	m.citrine = cp.citrine
 	m.tces = cloneTCEs(cp.tces)
 	m.crqs = cloneCRQs(cp.crqs)

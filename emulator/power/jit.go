@@ -158,6 +158,10 @@ func (m *Machine) jitInit() {
 func (m *Machine) SetJIT(enabled bool) bool {
 	if !enabled {
 		if m.jit != nil {
+			for _, c := range m.CPUs {
+				c.jitCache = nil
+				c.jitInd = nil
+			}
 			m.jit.code.release()
 			m.jit = nil
 		}
