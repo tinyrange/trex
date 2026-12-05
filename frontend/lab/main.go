@@ -7,8 +7,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -133,7 +135,7 @@ func Run(args []string, extension Extension) error {
 	if err != nil {
 		return err
 	}
-	factory := lab.StarFactory{Context: ctx, Recipes: workspace.FS(), Media: media.open, QEMUEthernet: qemuEthernet, Alpine: alpine, VMS: &lab.MediaTemplate{}}
+	factory := lab.StarFactory{Context: ctx, Recipes: recipeFS(workspace), Media: media.open, QEMUEthernet: qemuEthernet, Alpine: alpine, VMS: &lab.MediaTemplate{}}
 	prepared := make(chan struct{})
 	if *prepareIndy {
 		i := slices.IndexFunc(guestRec, func(recipe lab.Recipe) bool { return recipe.ID == "irix-indy" })
@@ -156,6 +158,7 @@ func Run(args []string, extension Extension) error {
 		close(prepared)
 	}
 	manager := lab.NewManager(ctx, draft, guestRec, factory, store, media.check)
+	manager.SetExposure(serviceExposure(externalHost))
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: httpApp{
 		ctx: ctx, manager: manager, media: media, catalog: guestRec, alpine: alpine,
 		templates: append([]lab.Template{}, extension.Templates...),
@@ -243,4 +246,59 @@ func (s jsonStore) Save(d lab.Definition) error {
 		return err
 	}
 	return os.Rename(f.Name(), filename)
+}
+
+// recipeFS resolves recipe modules in the workspace. A workspace that carries
+// Trex as its trex submodule also resolves the modules that Trex's own
+// scripts load ("//scripts/...", "//starlark/...") when the workspace has
+// no module of that name, so its recipes can reuse Trex's image builders.
+func recipeFS(workspace *os.Root) fs.FS {
+	sub, err := workspace.OpenRoot("trex")
+	if err != nil {
+		return workspace.FS()
+	}
+	return fallbackFS{workspace.FS(), sub.FS()}
+}
+
+type fallbackFS struct{ primary, secondary fs.FS }
+
+func (f fallbackFS) Open(name string) (fs.File, error) {
+	file, err := f.primary.Open(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		if second, err2 := f.secondary.Open(name); err2 == nil {
+			return second, nil
+		}
+	}
+	return file, err
+}
+
+// serviceExposure listens for exposed guest ports on this host's own tailnet
+// address when the lab is published on a tailnet, so other tailnet devices
+// can connect; otherwise on loopback. The tailnet name resolves (through
+// MagicDNS) to an address that must belong to a local interface.
+func serviceExposure(tailnetHost string) lab.Exposure {
+	loopback := lab.Exposure{Bind: netip.AddrFrom4([4]byte{127, 0, 0, 1}), Host: "127.0.0.1"}
+	if tailnetHost == "" {
+		return loopback
+	}
+	name := tailnetHost
+	if host, _, err := net.SplitHostPort(tailnetHost); err == nil {
+		name = host
+	}
+	resolved, err := net.DefaultResolver.LookupNetIP(context.Background(), "ip4", name)
+	if err != nil {
+		return loopback
+	}
+	interfaces, err := net.InterfaceAddrs()
+	if err != nil {
+		return loopback
+	}
+	for _, candidate := range resolved {
+		for _, local := range interfaces {
+			if prefix, err := netip.ParsePrefix(local.String()); err == nil && prefix.Addr() == candidate.Unmap() {
+				return lab.Exposure{Bind: candidate.Unmap(), Host: name}
+			}
+		}
+	}
+	return loopback
 }

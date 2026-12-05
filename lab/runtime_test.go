@@ -243,3 +243,41 @@ func TestMultipleSoftwarePackagesAndLegacySelection(t *testing.T) {
 		t.Fatalf("expected an invalid software selection issue: %+v", issues)
 	}
 }
+
+func TestRunSubsetKeepsSavedDefinition(t *testing.T) {
+	f := &observedFactory{}
+	recipes, d := domainFixture()
+	m := NewManager(t.Context(), Blank(), recipes, f, nil, nil)
+	t.Cleanup(m.Shutdown)
+	if _, err := m.Save(d); err != nil {
+		t.Fatal(err)
+	}
+	subset := d.Clone()
+	subset.Nodes, subset.Links = subset.Nodes[:2], subset.Links[:1]
+	if _, err := m.Run(subset); err != nil {
+		t.Fatal(err)
+	}
+	running := waitState(t, m, "running")
+	if len(running.Definition.Nodes) != 3 || running.Applied == nil || len(running.Applied.Nodes) != 2 {
+		t.Fatalf("running a subset must leave the saved lab unchanged: %+v", running)
+	}
+	subset.Nodes, subset.Links = subset.Nodes[:1], nil
+	if _, err := m.Run(subset); err != nil {
+		t.Fatal(err)
+	}
+	stopped := waitState(t, m, "running")
+	if stopped.Nodes["controller"].Phase != "stopped" || len(stopped.Applied.Nodes) != 1 || len(stopped.Definition.Nodes) != 3 {
+		t.Fatalf("stopping one machine must leave the rest running: %+v", stopped)
+	}
+}
+
+func TestMediaActiveForAlternativeValues(t *testing.T) {
+	recipe := Recipe{ID: "guest", Fields: []Field{{Key: "source", Kind: "select", Default: "installed"}},
+		Media: []Media{{Key: "lic", Kind: "file", When: "source", Equals: "system|lic"}}}
+	for value, want := range map[string]bool{"system": true, "lic": true, "installed": false, "": false} {
+		node := Node{ID: "guest", Recipe: "guest", Config: map[string]any{"source": value}}
+		if got := recipe.Media[0].Active(node, recipe); got != want {
+			t.Errorf("source %q: active = %v, want %v", value, got, want)
+		}
+	}
+}

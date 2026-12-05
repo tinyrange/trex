@@ -2,6 +2,8 @@ package labfrontend
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"image/png"
@@ -9,6 +11,7 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/tinyrange/trex/lab"
@@ -59,7 +62,7 @@ func (a httpApp) handler(ui fs.FS) http.Handler {
 			Packages []lab.AlpinePackage `json:"packages"`
 		}{packages})
 	})
-	mux.HandleFunc("GET /api/lab", func(w http.ResponseWriter, r *http.Request) { reply(w, a.manager.View()) })
+	mux.HandleFunc("GET /api/lab", func(w http.ResponseWriter, r *http.Request) { replyIfChanged(w, r, a.manager.View()) })
 	mux.HandleFunc("PUT /api/lab", a.definition(func(w http.ResponseWriter, d lab.Definition) {
 		view, err := a.manager.Save(d)
 		respond(w, view, err)
@@ -67,6 +70,10 @@ func (a httpApp) handler(ui fs.FS) http.Handler {
 	mux.HandleFunc("POST /api/plan", a.definition(func(w http.ResponseWriter, d lab.Definition) { reply(w, a.manager.Plan(d)) }))
 	mux.HandleFunc("POST /api/apply", a.definition(func(w http.ResponseWriter, d lab.Definition) {
 		view, err := a.manager.Apply(d)
+		respond(w, view, err)
+	}))
+	mux.HandleFunc("POST /api/run", a.definition(func(w http.ResponseWriter, d lab.Definition) {
+		view, err := a.manager.Run(d)
 		respond(w, view, err)
 	}))
 	mux.HandleFunc("POST /api/stop", func(w http.ResponseWriter, r *http.Request) { reply(w, a.manager.Stop()) })
@@ -83,6 +90,18 @@ func (a httpApp) handler(ui fs.FS) http.Handler {
 	mux.HandleFunc("GET /api/nodes/{id}/surfaces/{surface}/terminal", a.surface(a.terminal))
 	mux.HandleFunc("GET /api/nodes/{id}/surfaces/{surface}/serial", a.surface(a.serial))
 	mux.HandleFunc("POST /api/nodes/{id}/surfaces/{surface}/input", a.surface(a.input))
+	mux.HandleFunc("PUT /api/nodes/{id}/expose", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Ports []int `json:"ports"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		view, err := a.manager.SetExpose(r.PathValue("id"), body.Ports)
+		respond(w, view, err)
+	})
+	mux.HandleFunc("GET /api/nodes/{id}/surfaces/{surface}/station/screen", a.surface(a.station("/api/screen")))
+	mux.HandleFunc("POST /api/nodes/{id}/surfaces/{surface}/station/input", a.surface(a.station("/api/input")))
 	mux.HandleFunc("GET /api/nodes/{id}/surfaces/{surface}/browse-session", a.surface(a.webSession))
 	mux.HandleFunc("GET /api/nodes/{id}/surfaces/{surface}/browse/{$}", a.surface(a.openWeb))
 	web := http.NewServeMux()
@@ -127,6 +146,24 @@ func (a httpApp) handler(ui fs.FS) http.Handler {
 func reply(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+// replyIfChanged lets a polling editor skip a view it already holds.
+func replyIfChanged(w http.ResponseWriter, r *http.Request, value any) {
+	body, err := json.Marshal(value)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	sum := sha256.Sum256(body)
+	tag := `"` + hex.EncodeToString(sum[:12]) + `"`
+	w.Header().Set("ETag", tag)
+	if r.Header.Get("If-None-Match") == tag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(append(body, '\n'))
 }
 
 func respond(w http.ResponseWriter, value any, err error) {
@@ -228,4 +265,23 @@ func (a httpApp) input(w http.ResponseWriter, r *http.Request, s lab.Surface) {
 
 func validInputSize(input vmm.Input) bool {
 	return len(input.Text) <= 4096 && len(input.Keys) <= 6 && len(input.Key) <= 24 && len(input.Buttons) <= 3
+}
+
+// station forwards one 5250 display station API call to the guest's session.
+// The lab has already authorized the editor, so it supplies the session token
+// and presents the request as same-origin to the session.
+func (a httpApp) station(path string) func(http.ResponseWriter, *http.Request, lab.Surface) {
+	return func(w http.ResponseWriter, r *http.Request, s lab.Surface) {
+		if s.Station == nil {
+			http.NotFound(w, r)
+			return
+		}
+		forward := r.Clone(r.Context())
+		forward.URL = &url.URL{Path: path, RawQuery: r.URL.RawQuery}
+		forward.Host = "station"
+		forward.Header = r.Header.Clone()
+		forward.Header.Set("Authorization", "Bearer "+s.Station.Token)
+		forward.Header.Set("Origin", "http://station")
+		s.Station.ServeHTTP(w, forward)
+	}
 }

@@ -33,6 +33,9 @@ type Node struct {
 	Y             float64           `json:"y"`
 	Config        map[string]any    `json:"config"`
 	Media         map[string]string `json:"media"`
+	// Expose lists guest TCP ports the lab forwards from the host while the
+	// node runs. Changing it never rebuilds the guest.
+	Expose []int `json:"expose,omitempty"`
 }
 
 type End struct {
@@ -69,7 +72,7 @@ type Media struct {
 	Hint    string `json:"hint"`
 	Kind    string `json:"kind"`
 	When    string `json:"when,omitempty"`
-	Equals  string `json:"equals,omitempty"`
+	Equals  string `json:"equals,omitempty"` // One value, or alternatives separated by "|".
 	Default string `json:"default,omitempty"`
 }
 
@@ -80,25 +83,28 @@ type Port struct {
 }
 
 type Recipe struct {
-	ID                string  `json:"id"`
-	Title             string  `json:"title"`
-	ReleaseYear       int     `json:"releaseYear,omitempty"`
-	Family            string  `json:"family"`
-	Group             string  `json:"group"`
-	Description       string  `json:"description"`
-	Fields            []Field `json:"fields"`
-	Media             []Media `json:"media"`
-	Ports             []Port  `json:"ports"`
-	Blocked           string  `json:"blocked,omitempty"`
-	Hint              string  `json:"hint,omitempty"`
-	Function          string  `json:"-"`
-	Module            string  `json:"-"`
-	Backend           string  `json:"-"`
-	AbsolutePointer   bool    `json:"-"`
-	DomainController  string  `json:"domainController,omitempty"`
-	LegacyController  string  `json:"legacyController,omitempty"`
-	ProvidesDomain    bool    `json:"-"`
-	FixedComputerName bool    `json:"-"`
+	ID          string  `json:"id"`
+	Title       string  `json:"title"`
+	ReleaseYear int     `json:"releaseYear,omitempty"`
+	Family      string  `json:"family"`
+	Group       string  `json:"group"`
+	Description string  `json:"description"`
+	Fields      []Field `json:"fields"`
+	Media       []Media `json:"media"`
+	Ports       []Port  `json:"ports"`
+	Blocked     string  `json:"blocked,omitempty"`
+	Hint        string  `json:"hint,omitempty"`
+	// Verified records evidence that the system has worked inside the lab:
+	// the date and what was observed. Empty means not yet proven in the lab.
+	Verified          string `json:"verified,omitempty"`
+	Function          string `json:"-"`
+	Module            string `json:"-"`
+	Backend           string `json:"-"`
+	AbsolutePointer   bool   `json:"-"`
+	DomainController  string `json:"domainController,omitempty"`
+	LegacyController  string `json:"legacyController,omitempty"`
+	ProvidesDomain    bool   `json:"-"`
+	FixedComputerName bool   `json:"-"`
 }
 
 func (r Recipe) UsesQEMU() bool {
@@ -178,6 +184,7 @@ func (d Definition) Clone() Definition {
 	out := Definition{Version: d.Version, Name: d.Name, Nodes: make([]Node, len(d.Nodes)), Links: append([]Link{}, d.Links...)}
 	for i, n := range d.Nodes {
 		out.Nodes[i] = n
+		out.Nodes[i].Expose = slices.Clone(n.Expose)
 		out.Nodes[i].Config = make(map[string]any, len(n.Config))
 		for k, v := range n.Config {
 			switch values := v.(type) {
@@ -204,6 +211,9 @@ func (d Definition) normalized(catalog map[string]Recipe) Definition {
 		n := &out.Nodes[i]
 		if catalog[n.Recipe].Function == "vms" {
 			n.expectedVotes = total[d.Network(n.ID)]
+		}
+		if !validExpose(n.Expose) {
+			n.Expose = nil
 		}
 		if isWebServer(catalog[n.Recipe]) {
 			delete(n.Config, "memoryMiB") // Definitions saved by the earlier VM recipe.
@@ -372,7 +382,7 @@ func (m Media) Active(n Node, r Recipe) bool {
 		choices, _ := softwareChoices(n.Value(r, m.When))
 		return slices.Contains(choices, m.Equals)
 	}
-	return m.When == "" || n.String(r, m.When) == m.Equals
+	return m.When == "" || slices.Contains(strings.Split(m.Equals, "|"), n.String(r, m.When))
 }
 
 func (m Media) Reference(n Node) string {

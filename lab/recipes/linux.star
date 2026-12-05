@@ -119,6 +119,7 @@ $B poweroff -f
     result = _start(kernel["file"], initramfs(entries, init = instruct), "console=ttyS0,115200 rdinit=/init nokaslr nopti panic=0", cfg, lan, mac)
     result["address"] = cfg.get("address", "").split("/")[0] if lan != None else ""
     result["display"] = False
+    result["ready"] = "lab shell"
     return result
 
 def _iso_member(iso, directory, basename):
@@ -144,4 +145,7 @@ def live_linux(kind, cfg, media, lan, mac, trust):
         command = "console=tty0 console=ttyS0,115200 inst.rescue inst.stage2=hd:/dev/sda inst.text"
     # Each initramfs locates the live filesystem on the same unmodified ISO
     # bytes that supplied the kernel. CC presents those bytes on its IDE disk.
-    return _start(_iso_member(iso, directory, "vmlinuz"), _iso_member(iso, directory, initrd), command, cfg, lan, mac, media = source)
+    result = _start(_iso_member(iso, directory, "vmlinuz"), _iso_member(iso, directory, initrd), command, cfg, lan, mac, media = source)
+    if kind != "fedora-rescue":
+        result["ready"] = "login:"
+    return result

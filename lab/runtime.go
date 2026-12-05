@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/tinyrange/trex/network/tn5250/web5250"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/tinyrange/trex/vmm"
 	"github.com/tinyrange/trex/vmm/ethernet"
@@ -22,6 +26,9 @@ type Surface struct {
 	Display  vmm.DisplaySource `json:"-"`
 	Terminal Terminal          `json:"-"`
 	Web      *WebSurface       `json:"-"`
+	// Station is a 5250 display station session (kind "tn5250"). The editor
+	// reaches its screen and input API through the lab, which holds the token.
+	Station *web5250.Server `json:"-"`
 }
 
 // WebSurface grants HTTP only to the selected running guest.
@@ -38,12 +45,21 @@ type Terminal interface {
 }
 
 type NodeView struct {
-	Phase    string    `json:"phase"`
-	Message  string    `json:"message,omitempty"`
+	Phase string `json:"phase"`
+	// Since is when the node entered its current phase.
+	Since   time.Time `json:"since,omitzero"`
+	Message string    `json:"message,omitempty"`
+	// Activity is the latest line on a starting or running guest's serial
+	// console, so the editor can show what the system is doing.
+	Activity string `json:"activity,omitempty"`
+	// Services are the node's exposed guest ports and where they listen.
+	Services []Service `json:"services,omitempty"`
 	Surfaces []Surface `json:"surfaces"`
 	Address  string    `json:"address,omitempty"`
 	Observed bool      `json:"addressObserved,omitempty"`
 	Log      []string  `json:"log,omitempty"`
+	// LogTimes holds when each Log entry was recorded, index for index.
+	LogTimes []time.Time `json:"logTimes,omitempty"`
 }
 
 type View struct {
@@ -99,6 +115,7 @@ type Manager struct {
 	guests    map[string]Guest
 	cancel    context.CancelFunc
 	done      chan struct{}
+	forward   forwards
 }
 
 func NewManager(ctx context.Context, initial Definition, recipes []Recipe, f Factory, store DraftStore, check MediaCheck) *Manager {
@@ -106,9 +123,11 @@ func NewManager(ctx context.Context, initial Definition, recipes []Recipe, f Fac
 	for _, recipe := range recipes {
 		types[recipe.ID] = recipe
 	}
-	return &Manager{ctx: ctx, factory: f, store: store, check: check, recipes: types,
+	m := &Manager{ctx: ctx, factory: f, store: store, check: check, recipes: types,
 		draft: initial.normalized(types), active: Blank(), state: "idle", nodeViews: make(map[string]NodeView),
 		switches: make(map[string]*networkSegment), guests: make(map[string]Guest)}
+	go m.forwardLoop()
+	return m
 }
 
 func (m *Manager) View() View {
@@ -143,6 +162,13 @@ func (m *Manager) view() View {
 	for id := range m.nodeViews {
 		info := m.nodeAddress(id, m.switches[m.active.Network(id)])
 		info.Log = append([]string(nil), info.Log...)
+		info.LogTimes = append([]time.Time(nil), info.LogTimes...)
+		if info.Phase == "running" || info.Phase == "starting" {
+			info.Activity = activity(info.Surfaces)
+		}
+		if n, ok := m.active.Node(id); ok {
+			info.Services = m.services(n)
+		}
 		v.Nodes[id] = info
 	}
 	return v
@@ -210,7 +236,13 @@ func (m *Manager) save(d Definition) error {
 	return nil
 }
 
-func (m *Manager) Apply(d Definition) (View, error) {
+func (m *Manager) Apply(d Definition) (View, error) { return m.start(d, true) }
+
+// Run brings the running lab to d and leaves the saved definition as it is,
+// so a subset of the saved machines can be started or stopped.
+func (m *Manager) Run(d Definition) (View, error) { return m.start(d, false) }
+
+func (m *Manager) start(d Definition, save bool) (View, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.done != nil {
@@ -224,8 +256,10 @@ func (m *Manager) Apply(d Definition) (View, error) {
 	if len(plan.Issues) != 0 {
 		return View{}, fmt.Errorf("%s %s", plan.Issues[0].Node, plan.Issues[0].Message)
 	}
-	if err := m.save(d); err != nil {
-		return View{}, err
+	if save {
+		if err := m.save(d); err != nil {
+			return View{}, err
+		}
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	done := make(chan struct{})
@@ -314,21 +348,82 @@ func (m *Manager) setNode(id, phase, message string, surfaces []Surface) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	info := m.nodeViews[id]
+	if info.Phase != phase || info.Since.IsZero() {
+		info.Since = time.Now()
+	}
 	info.Phase, info.Message, info.Surfaces = phase, message, append([]Surface{}, surfaces...)
 	m.nodeViews[id] = info
 	m.appendLog(id, phase+" — "+message)
 }
+
+// setProgress reports a phase change of a node that may already be running,
+// keeping its surfaces. A stopped or failed node is not revived.
+func (m *Manager) setProgress(id, phase, message string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	info, ok := m.nodeViews[id]
+	if !ok || info.Phase == "stopped" || info.Phase == "failed" {
+		return
+	}
+	if info.Phase == phase && info.Message == message {
+		return
+	}
+	if info.Phase != phase {
+		info.Since = time.Now()
+	}
+	info.Phase, info.Message = phase, message
+	m.nodeViews[id] = info
+	m.appendLog(id, phase+" — "+message)
+}
+
+// activity is the latest non-empty line of a node's serial console.
+func activity(surfaces []Surface) string {
+	for _, s := range surfaces {
+		if s.ID != "serial" || s.Terminal == nil {
+			continue
+		}
+		text := s.Terminal.Text()
+		if len(text) > 8192 {
+			text = text[len(text)-8192:]
+		}
+		lines := strings.Split(ansiSequence.ReplaceAllString(text, ""), "\n")
+		for i := len(lines) - 1; i >= 0; i-- {
+			line := strings.TrimSpace(strings.Map(func(r rune) rune {
+				if r < 0x20 || r == 0x7f {
+					return -1
+				}
+				return r
+			}, lines[i]))
+			if line != "" {
+				if len(line) > 160 {
+					line = line[:160] + "…"
+				}
+				return line
+			}
+		}
+	}
+	return ""
+}
+
+// ansiSequence matches terminal control sequences and OSC strings.
+var ansiSequence = regexp.MustCompile("\x1b(\\[[0-?]*[ -/]*[@-~]|\\][^\x07\x1b]*(\x07|\x1b\\\\)|[@-Z\\\\-_])")
 
 func (m *Manager) appendLog(id, entry string) {
 	info := m.nodeViews[id]
 	if len(entry) > 500 {
 		entry = entry[:500] + "…"
 	}
+	if len(info.LogTimes) != len(info.Log) {
+		info.LogTimes = make([]time.Time, len(info.Log)) // entries recorded before times were kept
+	}
 	if len(info.Log) >= 24 {
 		copy(info.Log, info.Log[1:])
 		info.Log = info.Log[:23]
+		copy(info.LogTimes, info.LogTimes[1:])
+		info.LogTimes = info.LogTimes[:23]
 	}
 	info.Log = append(info.Log, entry)
+	info.LogTimes = append(info.LogTimes, time.Now())
 	m.nodeViews[id] = info
 }
 
@@ -445,7 +540,16 @@ func (m *Manager) apply(ctx context.Context, draft Definition, plan Plan) error 
 						credential = segment.clusterCredential
 					}
 					guest, err = m.factory.Start(ctx, StartRequest{clusterCredential: credential, Node: n, Recipe: r, Switch: switcher, Domain: domain,
-						Phase: func(phase, message string) { m.setNode(n.ID, phase, message, nil) },
+						Phase: func(phase, message string) {
+							m.mu.RLock()
+							_, live := m.guests[n.ID]
+							m.mu.RUnlock()
+							if live {
+								m.setProgress(n.ID, phase, message)
+							} else {
+								m.setNode(n.ID, phase, message, nil)
+							}
+						},
 						Log: func(entry string) {
 							m.mu.Lock()
 							defer m.mu.Unlock()
@@ -478,7 +582,17 @@ func (m *Manager) apply(ctx context.Context, draft Definition, plan Plan) error 
 				if status, ok := guest.(interface{ Message() string }); ok && status.Message() != "" {
 					message = status.Message()
 				}
-				m.setNode(n.ID, "running", message, guest.Surfaces())
+				// A guest that knows its readiness signal stays starting until
+				// the operating system shows it.
+				booting, watched := guest.(interface{ Booting() bool })
+				if watched && booting.Booting() {
+					m.setNode(n.ID, "starting", "Starting the operating system", guest.Surfaces())
+					if !booting.Booting() {
+						m.setProgress(n.ID, "running", message)
+					}
+				} else {
+					m.setNode(n.ID, "running", message, guest.Surfaces())
+				}
 				if source, ok := guest.(interface{ Address() string }); ok && switcher != nil && source.Address() != "" {
 					m.mu.Lock()
 					info := m.nodeViews[n.ID]

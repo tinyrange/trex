@@ -9,109 +9,127 @@
 </head>
 <body>
 <header class="topbar">
-  <div class="brand">
+  <div class="brand" title="Trex Virtual Lab Editor">
     <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3l7 9-7 9h4l5-6.4L18 21h3l-7-9 7-9h-3l-5 6.4L8 3z"/></svg>
-    <span class="brand-name">Virtual Lab Editor</span>
+    <span class="brand-name">trex<span class="brand-dim">/lab</span></span>
   </div>
-  <div class="sep"></div>
-  <div class="lab-picker">
-    <input id="lab-name" class="lab-name" spellcheck="false" aria-label="Lab name" value="Untitled lab">
-    <span id="dirty-dot" class="dirty-dot" title="Unsaved changes" hidden></span>
+  <div class="lab-id">
+    <input id="lab-name" class="lab-name" spellcheck="false" aria-label="Lab name" title="Lab name" value="Untitled lab">
+    <span id="dirty-mark" class="dirty-mark" title="The draft has changes that are not saved on the server" hidden>modified</span>
   </div>
-  <div class="tools" role="toolbar" aria-label="Canvas tools">
-    <button class="tool active" data-tool="select" title="Select / move (V)"><svg viewBox="0 0 24 24"><path d="M5 3l14 8-6 2-2 6z"/></svg></button>
-    <button class="tool" data-tool="pan" title="Pan (H or hold Space)"><svg viewBox="0 0 24 24"><path d="M8 13V5.5a1.5 1.5 0 013 0V12m0-1V4.5a1.5 1.5 0 013 0V12m0-1V6.5a1.5 1.5 0 013 0V15a6 6 0 01-6 6h-1a6 6 0 01-5-2.7L3.5 14a1.5 1.5 0 012.5-1.7L8 15"/></svg></button>
-    <button class="tool" data-tool="connect" title="Connect ports (C)"><svg viewBox="0 0 24 24"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M8 16L16 8"/></svg></button>
-    <button class="tool" id="fit-btn" title="Fit to view (F)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
-  </div>
-  <button class="btn ghost" id="library-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="library-back" title="Software library — search titles and the systems they run on (L)"><svg viewBox="0 0 24 24"><path d="M4 5.5A1.5 1.5 0 015.5 4H9v16H5.5A1.5 1.5 0 014 18.5z"/><path d="M9 4h4v16H9z"/><path d="M15.2 5.4l3.1-.8 2.6 14-3.1.8z"/></svg><span>Software</span></button>
-  <button class="btn ghost" id="logs-btn" title="Runtime logs — startup diagnostics reported by each node"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 11h7M9 14h7M9 17h5"/></svg><span>Logs</span><span class="logs-count" id="logs-count" hidden></span></button>
+  <nav class="views" role="tablist" aria-label="View">
+    <button class="view-tab" role="tab" data-view="machines" title="Machine list (1)">Machines<kbd>1</kbd></button>
+    <button class="view-tab" role="tab" data-view="topology" title="Network topology (2)">Topology<kbd>2</kbd></button>
+    <button class="view-tab" role="tab" data-view="console" title="Displays and consoles of running machines (3)">Console<kbd>3</kbd></button>
+  </nav>
+  <button class="cmd-btn" id="palette-btn" title="Search machines, systems and commands (Ctrl+K)">
+    <span class="cmd-text">Go to machine, add a system, run a command…</span><kbd>Ctrl K</kbd>
+  </button>
   <div class="spacer"></div>
-  <div class="run-state" id="run-state" title="Running vs draft">
-    <span class="pill" id="run-pill">Stopped</span>
-    <span class="pill drift" id="drift-pill" hidden>Draft differs</span>
-  </div>
-  <button class="btn primary" id="apply-btn"><svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg><span>Run Lab</span></button>
-  <button class="btn" id="stop-btn" hidden>Stop</button>
-  <button class="btn" id="save-btn">Save</button>
-  <span class="pill" id="saved-pill" hidden>Saved</span>
+  <button class="lab-state" id="lab-state" title=""><span class="dot"></span><span id="lab-state-text">idle</span></button>
+  <button class="btn primary" id="apply-btn"><span>Start lab</span></button>
+  <button class="btn" id="stop-btn" hidden>Stop all</button>
+  <button class="btn" id="save-btn" title="Save the lab definition on the server (Ctrl+S)">Save</button>
   <div class="menu-wrap">
-    <button class="icon-btn" id="menu-btn" aria-haspopup="true" title="More"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
+    <button class="btn" id="menu-btn" aria-haspopup="true" title="Lab file actions">Lab ▾</button>
     <div class="menu" id="main-menu" hidden>
       <button data-act="new">New blank lab</button>
-      <button data-act="reload">Reset draft to saved lab</button>
+      <button data-act="template">Start from template…<kbd>T</kbd></button>
+      <hr>
       <button data-act="import">Import definition…</button>
       <button data-act="export">Export definition</button>
       <hr>
-      <button data-act="revert">Revert draft to running</button>
+      <button data-act="reload">Reset draft to saved lab</button>
+      <button data-act="revert">Reset draft to running lab</button>
     </div>
   </div>
   <input type="file" id="import-file" accept=".json,application/json" hidden>
 </header>
 
-<div class="main">
-  <aside class="sidebar" id="sidebar">
-    <div class="tabs" role="tablist">
-      <button class="tab active" data-pane="nodes" role="tab" aria-selected="true" aria-controls="pane-nodes" id="tab-nodes">Nodes</button>
-      <button class="tab" data-pane="templates" role="tab" aria-selected="false" aria-controls="pane-templates" id="tab-templates">Templates</button>
-    </div>
-    <div class="pane" id="pane-nodes" role="tabpanel" aria-labelledby="tab-nodes">
-      <label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg><input id="palette-search" placeholder="Search nodes…" spellcheck="false"></label>
-      <div class="palette" id="palette"><div class="empty-note">Loading catalog…</div></div>
-    </div>
-    <div class="pane" id="pane-templates" role="tabpanel" aria-labelledby="tab-templates" hidden>
-      <div class="palette" id="templates"><div class="empty-note">Loading templates…</div></div>
-    </div>
-  </aside>
+<div class="work" id="work">
+  <div class="main-col">
+    <section class="view" id="view-machines">
+      <div class="toolbar">
+        <button class="btn small primary-ghost" data-cmd="new-machine" title="Add a machine by operating system (N)">+ Machine<kbd>N</kbd></button>
+        <button class="btn small" data-cmd="templates" title="Start from a template (T)">Templates<kbd>T</kbd></button>
+        <button class="btn small" id="library-btn" data-cmd="software" aria-haspopup="dialog" aria-expanded="false" aria-controls="library-back" title="Software library (S)">Software<kbd>S</kbd></button>
+        <label class="filter"><input id="machine-filter" type="search" placeholder="Filter machines  /" spellcheck="false" autocomplete="off" aria-label="Filter machines"></label>
+        <div class="spacer"></div>
+        <span class="tool-note" id="machine-count"></span>
+      </div>
+      <div class="table-wrap" id="machines" tabindex="0" aria-label="Machines"></div>
+    </section>
 
-  <section class="stage" id="stage" tabindex="0">
-    <div class="world" id="world">
-      <svg class="edges" id="edges"><g id="edge-layer"></g><path id="ghost-edge" class="edge ghost" d=""/></svg>
-      <div class="nodes" id="nodes"></div>
-    </div>
-    <div class="blank-hint" id="blank-hint">
-      <div class="blank-title">Blank canvas</div>
-      <div>Drag a node from the palette, double-click one, or start from a template.</div>
-    </div>
-    <div class="windows" id="windows"></div>
-    <div class="toasts" id="toasts"></div>
-  </section>
+    <section class="view" id="view-topology" hidden>
+      <div class="toolbar">
+        <button class="btn small primary-ghost" data-cmd="new-machine" title="Add a machine by operating system (N)">+ Machine<kbd>N</kbd></button>
+        <div class="seg tools" role="toolbar" aria-label="Canvas tools">
+          <button class="seg-btn tool active" data-tool="select" title="Select and move (V)">Select<kbd>V</kbd></button>
+          <button class="seg-btn tool" data-tool="pan" title="Pan (H or hold Space)">Pan<kbd>H</kbd></button>
+          <button class="seg-btn tool" data-tool="connect" title="Connect ports (C)">Connect<kbd>C</kbd></button>
+        </div>
+        <button class="btn small" id="fit-btn" title="Fit to view (F)">Fit<kbd>F</kbd></button>
+        <button class="btn small" id="tidy-btn" title="Arrange machines under their switches">Tidy</button>
+        <div class="spacer"></div>
+        <div class="zoom">
+          <button class="btn small" id="zoom-out" title="Zoom out">−</button>
+          <button class="btn small zoom-val" id="zoom-val" title="Reset zoom">100%</button>
+          <button class="btn small" id="zoom-in" title="Zoom in">+</button>
+        </div>
+      </div>
+      <section class="stage" id="stage" tabindex="0" aria-label="Network topology">
+        <div class="world" id="world">
+          <svg class="edges" id="edges"><g id="edge-layer"></g><path id="ghost-edge" class="edge ghost" d=""/></svg>
+          <div class="nodes" id="nodes"></div>
+        </div>
+        <div class="blank" id="blank-hint"></div>
+      </section>
+    </section>
+
+    <section class="view" id="view-console" hidden>
+      <div class="console">
+        <nav class="con-rail" id="con-rail" aria-label="Machines with a display or console"></nav>
+        <div class="con-main">
+          <div class="con-bar" id="con-bar"></div>
+          <div class="con-banner" id="con-banner" hidden></div>
+          <div class="con-body" id="console-body"><div class="lib-state con-empty" id="con-empty"></div></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="logs-dock" id="logs-dock" aria-label="Runtime logs" hidden>
+      <div class="dock-head">
+        <span class="dock-title" id="logs-title">Logs</span>
+        <div class="spacer"></div>
+        <button class="btn small" id="logs-close" title="Close logs (L)">Close</button>
+      </div>
+      <div class="logs-body" id="logs-body"></div>
+    </section>
+  </div>
+
+  <aside class="detail" id="detail" aria-label="Machine details" hidden></aside>
 </div>
 
-<footer class="bottombar">
-  <div class="zoom">
-    <button class="icon-btn small" id="zoom-out" title="Zoom out">−</button>
-    <button class="zoom-val" id="zoom-val" title="Reset zoom">100%</button>
-    <button class="icon-btn small" id="zoom-in" title="Zoom in">+</button>
-  </div>
-  <div class="hist">
-    <button class="icon-btn small" id="undo-btn" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12h-3"/></svg></button>
-    <button class="icon-btn small" id="redo-btn" title="Redo (Ctrl+Shift+Z)"><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 000 12h3"/></svg></button>
-  </div>
+<footer class="statusbar">
+  <div class="conn" id="conn"><span class="dot"></span><span id="conn-text">connecting</span></div>
   <div class="status" id="status"></div>
-  <button class="btn small danger" id="failure-btn" hidden>Inspect failure</button>
+  <button class="sb-btn danger" id="failure-btn" hidden>Inspect failure</button>
   <div class="spacer"></div>
-  <div class="conn" id="conn"><span class="dot"></span><span id="conn-text">Connecting…</span></div>
+  <button class="sb-btn" id="undo-btn" title="Undo (Ctrl+Z)">undo</button>
+  <button class="sb-btn" id="redo-btn" title="Redo (Ctrl+Shift+Z)">redo</button>
+  <button class="sb-btn" id="logs-btn" title="Runtime logs (L)">logs<span class="logs-count" id="logs-count" hidden></span></button>
+  <button class="sb-btn" id="keys-btn" title="Keyboard shortcuts (?)">keys ?</button>
 </footer>
 
-<template id="tpl-window">
-  <div class="win">
-    <div class="win-head">
-      <span class="win-icon"></span>
-      <span class="win-title"></span>
-      <span class="win-actions">
-        <button class="icon-btn small win-min" title="Minimise">—</button>
-        <button class="icon-btn small win-max" title="Maximise">▢</button>
-        <button class="icon-btn small win-close" title="Close">✕</button>
-      </span>
-    </div>
-    <div class="win-body"></div>
-    <div class="win-resize"></div>
-  </div>
-</template>
+<div class="toasts" id="toasts"></div>
+
 
 <div class="menu ctx-menu" id="node-menu" role="menu" hidden></div>
 <div class="modal-back" id="modal-back" hidden><div class="modal" id="modal"></div></div>
+
+<div class="overlay-back" id="picker-back" hidden>
+  <div class="picker" id="picker" role="dialog" aria-modal="true" aria-label="Picker"></div>
+</div>
 
 <div class="lib-back" id="library-back" hidden>
   <div class="lib" id="library" role="dialog" aria-modal="true" aria-labelledby="lib-title" aria-describedby="lib-sub">
@@ -123,7 +141,7 @@
       <button class="icon-btn small" id="lib-close" title="Close (Esc)" aria-label="Close software library">✕</button>
     </div>
     <div class="lib-controls">
-      <label class="search lib-search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg><input id="lib-q" type="search" placeholder="Search titles or systems, e.g. “Office” or “Windows 95”" spellcheck="false" autocomplete="off" aria-label="Search software titles or operating systems" aria-controls="lib-results"></label>
+      <label class="search lib-search"><input id="lib-q" type="search" placeholder="Search titles or systems, e.g. “Office” or “Windows 95”" spellcheck="false" autocomplete="off" aria-label="Search software titles or operating systems" aria-controls="lib-results"></label>
       <div class="seg" role="radiogroup" aria-label="Show targets">
         <button class="seg-btn active" role="radio" aria-checked="true" data-filter="lab">Add software</button>
         <button class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-filter="all">Compatibility</button>
