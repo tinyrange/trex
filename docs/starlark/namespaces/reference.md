@@ -6056,7 +6056,7 @@ Creates two connected, bounded byte channels entirely in memory, without host so
 
 `channel.serve_tn5250(terminal, address='127.0.0.1:0', public=False, notes='') -> web_tn5250`
 
-Native-only web display station for a channel.tn5250 terminal: serves a browser page and a token-authenticated JSON API on a host TCP address (loopback unless public=True). The script keeps owning the terminal; call sync() from its machine loop to publish the screen and apply queued browser input, then write the returned bytes to the host connection. url includes the session token in its fragment. notes is plain text (at most 16 KiB, such as sign-on instructions) shown above the display; it reaches the page only through the authenticated API. Operators edit fields locally and send Enter, PF1-PF24, Roll Up/Down, Help, Print, Clear, System Request or Attention; input typed for a screen the host has since replaced is discarded. Plain HTTP: use it on trusted networks.
+Native-only web display station for a channel.tn5250 terminal: serves a browser page and a token-authenticated JSON API on a host TCP address (loopback unless public=True). The script keeps owning the terminal; call sync() from its machine loop to publish the screen and apply queued browser input, then write the returned bytes to the host connection. url includes the session token in its fragment. An empty address serves nothing: an embedding frontend (the Virtual Lab) serves the session itself and url is empty. notes is plain text (at most 16 KiB, such as sign-on instructions) shown above the display; it reaches the page only through the authenticated API. Operators edit fields locally and send Enter, PF1-PF24, Roll Up/Down, Help, Print, Clear, System Request or Attention; input typed for a screen the host has since replaced is discarded. Plain HTTP: use it on trusted networks.
 
 ### `channel.serve_tn5250_telnet`
 
@@ -6647,6 +6647,12 @@ Reads Files-11 ODS-2 version1 home blocks, index headers and versioned directory
 `filesystem.ods2_restore_image(saveset, sectors, tracks, cylinders, fixed_files=[]) -> file`
 
 Restores a bootable, single-volume Files-11 level 2 BACKUP image saveset into a fresh cluster-size-one disk. Preserves directory records and file IDs, rebuilds the index, free-space bitmap and boot-file pointer, and provisions working storage for omitted NOBACKUP page and swap files. Each optional fixed_files tuple (parent BACKUP directory name, filename, record size, data) adds a version-one protected RMS file. Record sizes must divide 512. Returns an in-memory disk file.
+
+### `filesystem.openbsd_disklabel`
+
+`filesystem.openbsd_disklabel(sectors, bound_start, bound_end, partitions, uid='') -> bytes`
+
+Builds a little-endian version-1 OpenBSD disklabel (404 bytes: header and 16 slots) for a disk of sectors 512-byte sectors. partitions are (letter, start_sector, sectors, type) tuples with absolute sector addresses; type 7 is FFS and 1 is swap. Slot c covers the whole disk unless given. bound_start and bound_end delimit the OpenBSD area, such as a GPT OpenBSD partition. FFS slots leave block geometry unspecified because the superblock defines it. uid is an optional 16-hex-digit disklabel UID. Write the result one sector into the OpenBSD partition.
 
 ### `filesystem.openbsd_label`
 

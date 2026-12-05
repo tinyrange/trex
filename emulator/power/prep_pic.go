@@ -114,6 +114,7 @@ func (n *prepBoard) updateIRQ(m *Machine) {
 	irq := s.reg[0xc]&s.reg[0x39] != 0 || s.reg[0x42]&s.reg[0x40] != 0 || s.reg[0x43]&s.reg[0x41] != 0
 	n.pic[0].set(4, n.serial.IRQ)
 	n.pic[1].set(5, irq)
+	n.pic[1].set(7, n.net != nil && n.net.chip.Interrupt()) // PCI slot INTA, IRQ15
 	n.pic[0].set(2, n.pic[1].pending() < 8)
 	m.CPUs[0].SetExternalInterrupt(n.pic[0].pending() < 8)
 }

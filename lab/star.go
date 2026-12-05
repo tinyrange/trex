@@ -1,19 +1,23 @@
 package lab
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/tinyrange/trex/network/tn5250/web5250"
 	"io"
 	"io/fs"
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tinyrange/trex/channel"
+	"github.com/tinyrange/trex/emulator/s390"
 	starfrontend "github.com/tinyrange/trex/frontend/starlark"
 	starfile "github.com/tinyrange/trex/storage/star"
 	"github.com/tinyrange/trex/vmm"
@@ -61,7 +65,11 @@ type starGuest struct {
 	accounts map[string]*machineTrust
 	sequence int
 	err      error // Read only after done closes.
+	// booting is set while a guest with readiness text has not shown it yet.
+	booting atomic.Bool
 }
+
+func (g *starGuest) Booting() bool { return g.booting.Load() }
 
 func (g *starGuest) Surfaces() []Surface   { return g.surfaces }
 func (g *starGuest) Message() string       { return g.message }
@@ -406,6 +414,33 @@ func (f StarFactory) run(life, apply context.Context, req StartRequest, guest *s
 			guest.surfaces = append(guest.surfaces, surface)
 			go serial.read()
 			defer serial.link.Close()
+			if patterns := readyPatterns(value(info, "ready")); len(patterns) != 0 {
+				message, _ := starlark.AsString(value(info, "message"))
+				if message == "" {
+					message = "Operating system ready"
+				}
+				guest.booting.Store(true)
+				go func() {
+					if serial.await(life, patterns) {
+						guest.booting.Store(false)
+						if req.Phase != nil {
+							req.Phase("running", message)
+						}
+					}
+				}()
+			}
+		}
+		if station, ok := value(info, "tn5250").(interface {
+			Session() (*web5250.Server, string)
+		}); ok {
+			server, _ := station.Session()
+			guest.surfaces = append([]Surface{{ID: "5250", Name: "5250 console", Kind: "tn5250", Columns: 80, Rows: 24, Station: server}}, guest.surfaces...)
+		}
+		if terminals, ok := value(info, "terminals").(*s390.WebTerminals); ok {
+			// An ESA/390 machine runs on its own between console slices; its
+			// display stations and line consoles become lab terminals.
+			guest.surfaces = append(guest.surfaces, s390Surfaces(terminals)...)
+			go func() { _ = terminals.Live.Run(life) }()
 		}
 		guest.message, _ = starlark.AsString(value(info, "message"))
 		guest.address, _ = starlark.AsString(value(info, "address"))
@@ -539,6 +574,50 @@ func (s *serialConsole) Output(ctx context.Context, after uint64) ([]byte, uint6
 		case <-changed:
 		case <-ctx.Done():
 			return nil, after, ctx.Err()
+		}
+	}
+}
+
+// readyPatterns reads a recipe's readiness text: a string or a list of strings.
+func readyPatterns(v starlark.Value) []string {
+	switch v := v.(type) {
+	case starlark.String:
+		return []string{string(v)}
+	case *starlark.List:
+		var out []string
+		for i := 0; i < v.Len(); i++ {
+			if text, ok := starlark.AsString(v.Index(i)); ok && text != "" {
+				out = append(out, text)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// await reports whether the console printed one of the patterns before ctx
+// ended. It searches output as it arrives, keeping enough to span chunks.
+func (s *serialConsole) await(ctx context.Context, patterns []string) bool {
+	longest := 0
+	for _, p := range patterns {
+		longest = max(longest, len(p))
+	}
+	var after uint64
+	var tail []byte
+	for {
+		data, next, err := s.Output(ctx, after)
+		if err != nil {
+			return false
+		}
+		after = next
+		tail = append(tail, data...)
+		for _, p := range patterns {
+			if bytes.Contains(tail, []byte(p)) {
+				return true
+			}
+		}
+		if keep := longest - 1; len(tail) > keep {
+			tail = append(tail[:0], tail[len(tail)-keep:]...)
 		}
 	}
 }

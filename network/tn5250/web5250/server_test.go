@@ -180,3 +180,21 @@ func pageMentions(r *http.Response, text string) bool {
 	b, _ := io.ReadAll(r.Body)
 	return strings.Contains(string(b), text)
 }
+
+func TestApplyNegativeNumericField(t *testing.T) {
+	term := signOn(t)
+	if _, err := Apply(term, Input{Records: term.Records, Fields: map[int]string{0: "125"}, Negative: []int{0}, Key: "ENTER"}); err != nil {
+		t.Fatal(err)
+	}
+	f := term.Fields[0]
+	if got := term.Screen().Fields[0].Text; !strings.HasPrefix(got, "12") {
+		t.Fatalf("field text %q", got)
+	}
+	if !f.Modified {
+		t.Fatal("negative field not modified")
+	}
+	other := signOn(t)
+	if _, err := Apply(other, Input{Records: other.Records, Fields: map[int]string{0: "ABC"}, Negative: []int{0}, Key: "ENTER"}); err == nil {
+		t.Fatal("Field Minus accepted a field without a final digit")
+	}
+}

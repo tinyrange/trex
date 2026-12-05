@@ -5,17 +5,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
+	"unsafe"
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/syntax"
 )
 
 const (
-	starlarkConsoleKey  = "trex.runtime.console"
-	starlarkREPLActive  = "trex.runtime.repl.active"
-	maxREPLLineSize     = 1 << 20
-	maxREPLCompoundSize = 8 << 20
+	starlarkConsoleKey = "trex.runtime.console"
+	starlarkREPLActive = "trex.runtime.repl.active"
+	// starlarkProgramCancelledKey holds a func() error reporting the
+	// program's own cancellation, distinct from a REPL interrupt.
+	starlarkProgramCancelledKey = "trex.runtime.program.cancelled"
+	maxREPLLineSize             = 1 << 20
+	maxREPLCompoundSize         = 8 << 20
 )
 
 // starlarkConsole is the portable line-oriented boundary used by the REPL.
@@ -130,11 +135,30 @@ func replCallerScope(thread *starlark.Thread) (starlark.StringDict, error) {
 	}
 	for index := 0; index < frame.NumLocals(); index++ {
 		binding, value := frame.Local(index)
-		if value != nil {
+		if value = cellValue(value); value != nil {
 			globals[binding.Name] = value
 		}
 	}
 	return globals, nil
+}
+
+// cellValue returns the current value of a local captured by a nested
+// function. DebugFrame.Local exposes such locals as the interpreter's
+// unexported cell, whose only field is the bound value.
+func cellValue(value starlark.Value) starlark.Value {
+	if value == nil || value.Type() != "cell" {
+		return value
+	}
+	cell := reflect.ValueOf(value)
+	if cell.Kind() != reflect.Pointer || cell.Elem().Kind() != reflect.Struct || cell.Elem().NumField() != 1 {
+		return value
+	}
+	field := cell.Elem().Field(0)
+	bound, ok := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem().Interface().(starlark.Value)
+	if !ok {
+		return value
+	}
+	return bound
 }
 
 func executeREPLChunk(options *syntax.FileOptions, thread *starlark.Thread, globals starlark.StringDict, console starlarkConsole) error {
@@ -172,8 +196,10 @@ func executeREPLChunk(options *syntax.FileOptions, thread *starlark.Thread, glob
 		}
 		return writeREPLError(console, err)
 	}
+	stop := interruptREPLEvaluation(thread)
 	if expression := replSoleExpression(file); expression != nil {
 		value, err := starlark.EvalExprOptions(file.Options, thread, expression, globals)
+		stop()
 		if err != nil {
 			return writeREPLError(console, err)
 		}
@@ -183,10 +209,56 @@ func executeREPLChunk(options *syntax.FileOptions, thread *starlark.Thread, glob
 		}
 		return nil
 	}
-	if err := starlark.ExecREPLChunk(file, thread, globals); err != nil {
+	err = starlark.ExecREPLChunk(file, thread, globals)
+	stop()
+	if err != nil {
 		return writeREPLError(console, err)
 	}
 	return nil
+}
+
+// replInterrupts, when set by a host backend, returns a channel that receives
+// an interactive interrupt (Ctrl-C) and a function that stops delivery.
+var replInterrupts func() (<-chan struct{}, func())
+
+const replInterruptReason = "interrupted"
+
+// interruptREPLEvaluation lets an interactive interrupt abandon the current
+// statement while the program and its retained state continue. The returned
+// function must be called once evaluation finishes.
+func interruptREPLEvaluation(thread *starlark.Thread) func() {
+	if replInterrupts == nil {
+		return func() {}
+	}
+	interrupts, release := replInterrupts()
+	done := make(chan struct{})
+	finished := make(chan bool)
+	go func() {
+		select {
+		case <-interrupts:
+			thread.Cancel(replInterruptReason)
+			<-done
+			finished <- true
+		case <-done:
+			finished <- false
+		}
+	}()
+	return func() {
+		close(done)
+		interrupted := <-finished
+		release()
+		if !interrupted {
+			return
+		}
+		// Only this statement's interrupt is withdrawn. A program-level
+		// cancellation that raced with it still stops the program.
+		thread.Uncancel()
+		if cancelled, ok := thread.Local(starlarkProgramCancelledKey).(func() error); ok {
+			if err := cancelled(); err != nil {
+				thread.Cancel(err.Error())
+			}
+		}
+	}
 }
 
 func replSoleExpression(file *syntax.File) syntax.Expr {

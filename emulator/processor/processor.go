@@ -5,7 +5,9 @@ package processor
 import (
 	"bytes"
 	"fmt"
+	"github.com/tinyrange/trex/vmm/ethernet"
 	"io"
+	"net"
 	"strings"
 
 	blockstar "github.com/tinyrange/trex/block/star"
@@ -54,10 +56,18 @@ type serialObserver interface {
 	SerialRegisters() (a, b [16]byte, master, pending byte)
 }
 
+// serialInput is a board whose console serial port accepts typed characters.
+type serialInput interface {
+	SerialInput([]byte)
+}
+
 func (v *value) AttrNames() []string {
 	names := []string{"architecture", "plugin", "stdout", "stderr", "map", "memory_ranges", "read", "write", "get_register", "set_register", "run", "close"}
 	if _, ok := v.bus.(serialObserver); ok {
 		names = append(names, "serial_registers")
+	}
+	if _, ok := v.bus.(serialInput); ok {
+		names = append(names, "serial_write")
 	}
 	return names
 }
@@ -107,6 +117,17 @@ func (v *value) call(_ *starlark.Thread, builtin *starlark.Builtin, args starlar
 		return nil, fmt.Errorf("processor: context is closed")
 	}
 	switch name {
+	case "serial_write":
+		var data starlark.Bytes
+		if err := starlark.UnpackArgs(name, args, kwargs, "data", &data); err != nil {
+			return nil, err
+		}
+		board, ok := v.bus.(serialInput)
+		if !ok {
+			return nil, fmt.Errorf("processor: this board has no console serial input")
+		}
+		board.SerialInput([]byte(data))
+		return starlark.None, nil
 	case "map":
 		var address uint64
 		var size int
@@ -295,8 +316,10 @@ func Builtin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 	memory := uint64(64 << 20)
 	var linuxBreak uint64
 	var disk, disk3, disk4 starlark.Value
+	var lan starlark.Value
+	mac := ""
 	controller := ""
-	if err := starlark.UnpackArgs("processor", args, kwargs, "architecture?", &architecture, "memory?", &memory, "linux_brk?", &linuxBreak, "sun2_disk?", &disk, "sun3_disk?", &disk3, "sun4_disk?", &disk4, "sun4_scsi?", &controller); err != nil {
+	if err := starlark.UnpackArgs("processor", args, kwargs, "architecture?", &architecture, "memory?", &memory, "linux_brk?", &linuxBreak, "sun2_disk?", &disk, "sun3_disk?", &disk3, "sun4_disk?", &disk4, "sun4_scsi?", &controller, "sun4_switch?", &lan, "sun4_mac?", &mac); err != nil {
 		return nil, err
 	}
 	if memory == 0 || memory > 1<<30 {
@@ -345,10 +368,24 @@ func Builtin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 		if err != nil {
 			return nil, err
 		}
-		v.bus, err = sun4.NewBus(v.memory, device, &v.stdout, controller)
+		bus, err := sun4.NewBus(v.memory, device, &v.stdout, controller)
 		if err != nil {
 			return nil, err
 		}
+		if lan != nil && lan != starlark.None {
+			switcher, ok := lan.(interface{ ConnectEthernet() ethernet.Endpoint })
+			if !ok {
+				return nil, fmt.Errorf("processor: sun4_switch must be an Ethernet switch")
+			}
+			address, err := net.ParseMAC(mac)
+			if err != nil || len(address) != 6 || address[0]&1 != 0 {
+				return nil, fmt.Errorf("processor: sun4_mac must be a unicast Ethernet address")
+			}
+			bus.AttachEthernet(switcher.ConnectEthernet(), [6]byte(address))
+		} else if mac != "" {
+			return nil, fmt.Errorf("processor: sun4_mac requires sun4_switch")
+		}
+		v.bus = bus
 	}
 	if linuxBreak != 0 {
 		if architecture != "amd64" {

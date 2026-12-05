@@ -326,6 +326,7 @@ var nativeStarlarkSignatures = map[string]string{
 	"filesystem.ckd_igw_attributes":     "filesystem.ckd_igw_attributes(data, max_cells=100000) -> list",
 	"filesystem.ckd_attribute_page":     "filesystem.ckd_attribute_page(data) -> record",
 	"filesystem.openbsd_label":          "filesystem.openbsd_label(file, label_offset=512) -> record",
+	"filesystem.openbsd_disklabel":      "filesystem.openbsd_disklabel(sectors, bound_start, bound_end, partitions, uid='') -> bytes",
 	"filesystem.xfs_lookup":             "filesystem.xfs_lookup(file, path, maximum_entries=1M, realtime_file=None) -> record or None",
 	"filesystem.xfs_build":              "filesystem.xfs_build(entries, size, uuid, label='') -> file",
 	"filesystem.xfs":                    "filesystem.xfs(file, maximum_entries=1M, realtime_file=None, path=\"/\") -> record",

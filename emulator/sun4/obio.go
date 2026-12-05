@@ -38,15 +38,29 @@ func (b *Bus) obio(pa uint64, n int, data []byte, off int, access cpu.Access, ch
 	case pa >= 0xf4000000 && pa < 0xf4000008:
 		reg = b.memerr[pa-0xf4000000:]
 	case pa == 0xf6000000 && n == 1:
+		// On-board Ethernet control: 0x80 not reset, 0x40 not loopback,
+		// 0x20 channel attention, 0x10 interrupt enable, 0x01 interrupt.
 		if !check {
 			if write {
 				value := data[off] & 0xf0
-				if value&0xa0 == 0xa0 && b.ethernetControl&0x20 == 0 {
-					return fmt.Errorf("sun4: unimplemented 82586 channel attention")
-				}
+				previous := b.ethernetControl
 				b.ethernetControl = value
+				if b.ethernet == nil {
+					if value&0xa0 == 0xa0 && previous&0x20 == 0 {
+						return fmt.Errorf("sun4: channel attention to an unconnected 82586")
+					}
+					return nil
+				}
+				if value&0x80 == 0 {
+					b.ethernet.Reset()
+				} else if value&0x20 != 0 && previous&0x20 == 0 {
+					return b.ethernet.Attention()
+				}
 			} else {
 				data[off] = b.ethernetControl
+				if b.ethernet != nil && b.ethernet.Interrupt() {
+					data[off] |= 1
+				}
 			}
 		}
 		return nil
@@ -79,6 +93,13 @@ func (b *Bus) obio(pa uint64, n int, data []byte, off int, access cpu.Access, ch
 
 func (b *Bus) InstructionBoundary() uint8 {
 	b.clock.Advance()
+	if b.ethernet != nil {
+		if b.ethernetPolls++; b.ethernetPolls&1023 == 0 {
+			if err := b.ethernet.Poll(); err != nil {
+				b.ethernet.Reset() // a bad descriptor stops the chip, not the machine
+			}
+		}
+	}
 	if b.interrupt&1 == 0 {
 		return 0
 	}
@@ -91,6 +112,10 @@ func (b *Bus) InstructionBoundary() uint8 {
 		return 10
 	case b.interrupt&8 != 0:
 		return 6
+	case b.ethernet != nil && b.ethernetControl&0x10 != 0 && b.ethernet.Interrupt():
+		// The on-board 82586 interrupts at level 6; SunOS's "pri 3" is its
+		// software priority.
+		return 6
 	case b.interrupt&4 != 0:
 		return 4
 	case b.adapter.Interrupt():
@@ -100,3 +125,6 @@ func (b *Bus) InstructionBoundary() uint8 {
 	}
 	return 0
 }
+
+// SerialInput queues characters typed on ttya, the console (SCC 1 channel A).
+func (b *Bus) SerialInput(data []byte) { b.serial[1].Receive(data) }

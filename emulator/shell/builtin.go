@@ -29,6 +29,11 @@ func (s *shell) builtin(args []string, tested bool) (bool, error) {
 		return true, unsupported("builtin " + name)
 	case ":", "true":
 		return true, nil
+	case "let":
+		if s.lang != syntax.LangMirBSDKorn {
+			return true, unsupported("builtin let outside the mksh dialect")
+		}
+		return true, s.let(argv)
 	case "false":
 		s.status = 1
 		return true, nil
@@ -286,7 +291,7 @@ func (s *shell) evaluate(text, name string, tested bool) error {
 	if s.depth >= s.cfg.MaxDepth {
 		return fmt.Errorf("shell: nesting budget exceeded")
 	}
-	file, err := syntax.NewParser(syntax.Variant(syntax.LangPOSIX)).Parse(strings.NewReader(text), name)
+	file, err := syntax.NewParser(syntax.Variant(s.lang)).Parse(strings.NewReader(text), name)
 	if err != nil {
 		return err
 	}
@@ -382,6 +387,12 @@ func (s *shell) setBuiltin(argv []string) error {
 			}
 		}
 		return nil
+	}
+	if argv[0] == "-A" && s.lang == syntax.LangMirBSDKorn {
+		if len(argv) < 2 {
+			return fmt.Errorf("set -A: array name required")
+		}
+		return s.Set(argv[1], expand.Variable{Set: true, Kind: expand.Indexed, List: append([]string{}, argv[2:]...)})
 	}
 	for len(argv) > 0 {
 		arg := argv[0]

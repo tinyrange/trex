@@ -31,12 +31,14 @@ func ServeTN5250Builtin(thread *starlark.Thread, _ *starlark.Builtin, args starl
 	if !ok {
 		return nil, fmt.Errorf("serve_tn5250: terminal must be a channel.tn5250 value")
 	}
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		return nil, fmt.Errorf("serve_tn5250: address: %w", err)
-	}
-	if ip := net.ParseIP(host); !public && (ip == nil || !ip.IsLoopback()) {
-		return nil, fmt.Errorf("serve_tn5250: %s is not a loopback address; pass public=True to serve other hosts", address)
+	if address != "" {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, fmt.Errorf("serve_tn5250: address: %w", err)
+		}
+		if ip := net.ParseIP(host); !public && (ip == nil || !ip.IsLoopback()) {
+			return nil, fmt.Errorf("serve_tn5250: %s is not a loopback address; pass public=True to serve other hosts", address)
+		}
 	}
 	resources, err := lifecycle.ForThread(thread)
 	if err != nil {
@@ -50,16 +52,21 @@ func ServeTN5250Builtin(thread *starlark.Thread, _ *starlark.Builtin, args starl
 		return nil, fmt.Errorf("serve_tn5250: notes exceed 16 KiB")
 	}
 	server.Notes = notes
-	listener, err := net.Listen("tcp", address)
-	if err != nil {
-		return nil, fmt.Errorf("serve_tn5250: %w", err)
-	}
-	w := &webTerminal{terminal: term, server: server, listener: listener, http: &http.Server{Handler: server, ReadHeaderTimeout: 10 * time.Second}}
-	go func() {
-		if err := w.http.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			w.err.Store(&err)
+	w := &webTerminal{terminal: term, server: server}
+	// An empty address keeps the session unserved: an embedding frontend
+	// reaches it through Session instead.
+	if address != "" {
+		listener, err := net.Listen("tcp", address)
+		if err != nil {
+			return nil, fmt.Errorf("serve_tn5250: %w", err)
 		}
-	}()
+		w.listener, w.http = listener, &http.Server{Handler: server, ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			if err := w.http.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				w.err.Store(&err)
+			}
+		}()
+	}
 	unregister, err := resources.Add(w)
 	if err != nil {
 		w.Close()
@@ -79,12 +86,19 @@ type webTerminal struct {
 	closed     bool
 }
 
+// Session is the display station's HTTP handler and API token, for a
+// frontend that serves it itself.
+func (w *webTerminal) Session() (*web5250.Server, string) { return w.server, w.server.Token }
+
 // Close stops serving; open viewers see the connection end.
 func (w *webTerminal) Close() error {
 	if w.closed {
 		return nil
 	}
 	w.closed = true
+	if w.http == nil {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_ = w.http.Shutdown(ctx)
@@ -92,10 +106,18 @@ func (w *webTerminal) Close() error {
 }
 
 func (w *webTerminal) url() string {
+	if w.listener == nil {
+		return ""
+	}
 	return fmt.Sprintf("http://%s/#%s", w.listener.Addr(), w.server.Token)
 }
 
-func (w *webTerminal) String() string        { return fmt.Sprintf("<web_tn5250 %s>", w.listener.Addr()) }
+func (w *webTerminal) String() string {
+	if w.listener == nil {
+		return "<web_tn5250 embedded>"
+	}
+	return fmt.Sprintf("<web_tn5250 %s>", w.listener.Addr())
+}
 func (w *webTerminal) Type() string          { return "web_tn5250" }
 func (w *webTerminal) Freeze()               {}
 func (w *webTerminal) Truth() starlark.Bool  { return starlark.True }

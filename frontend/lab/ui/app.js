@@ -17,11 +17,21 @@ const el = (tag, attrs = {}, ...kids) => {
   for (const kid of kids.flat()) if (kid != null && kid !== false) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
   return n;
 };
+// A refresh must not wipe text the user is selecting: while a selection
+// lies inside a container, its periodic re-render waits.
+const holdsSelection = (node) => {
+  const sel = window.getSelection?.();
+  return !!sel && !sel.isCollapsed && sel.rangeCount > 0 && node.contains(sel.getRangeAt(0).commonAncestorContainer);
+};
+const fill = (parent, ...kids) => {
+  if (holdsSelection(parent)) return;
+  parent.replaceChildren(...kids.flat().filter((k) => k != null && k !== false));
+};
 const appendAll = (parent, ...kids) => parent.append(...kids.flat().filter((k) => k != null && k !== false));
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-const NODE_W = 232, NODE_H = 94;
-const DRAFT_KEY = "tinyrangex.lab.draft";
+const NODE_W = 176, NODE_H = 48;
+const DRAFT_KEY = "tinyrangex.lab.draft", UI_KEY = "tinyrangex.lab.ui";
 
 // ---------------------------------------------------------------- API
 async function api(method, path, body) {
@@ -54,6 +64,9 @@ const S = {
   undo: [], redo: [],
   connecting: null,     // {node, port}
   polling: false,
+  ui: { view: "machines", filter: "" },
+  chain: null,          // machines to start once the current stop finishes
+  fitPending: false,
 };
 
 function emptyDefinition() { return { version: 1, name: "Untitled lab", nodes: [], links: [] }; }
@@ -72,6 +85,7 @@ function normalizeDefinition(d) {
         x: Number.isFinite(+n.x) ? +n.x : 0, y: Number.isFinite(+n.y) ? +n.y : 0,
         config: normalizeNodeConfig(server ? { ...config, role: "domain-controller" } : config),
         media: n.media && typeof n.media === "object" ? n.media : {},
+        ...(exposedPorts(n.expose).length ? { expose: exposedPorts(n.expose) } : {}),
       };
     }) : [],
     links: Array.isArray(def.links) ? def.links.filter((l) => l && l.a && l.b).map((l) => ({
@@ -94,6 +108,10 @@ function normalizeDefinition(d) {
     }
   }
   return normalized;
+}
+// Guest TCP ports published on the lab host: unique, in range, ascending.
+function exposedPorts(value) {
+  return [...new Set((Array.isArray(value) ? value : []).map(Number).filter((p) => Number.isInteger(p) && p > 0 && p < 65536))].sort((a, b) => a - b);
 }
 function softwareSelection(value) {
   if (typeof value === "string") return value ? [value] : [];
@@ -127,7 +145,6 @@ function mutate(fn, { history = true } = {}) {
 function draftChanged() {
   try { localStorage.setItem(DRAFT_KEY, JSON.stringify(S.draft)); } catch (_) {}
   renderAll();
-  refreshInspectors();
 }
 function undo() {
   if (!S.undo.length) return;
@@ -198,6 +215,148 @@ function iconFor(r) {
   return ICONS.box;
 }
 
+// ---------------------------------------------------------------- operating-system identity
+// Machines are identified by the system they run. Everything here is derived
+// from a recipe's group, family and title, so new catalog entries need no
+// editor change: a rule gives a lineage its place and colour, and anything
+// unrecognised sorts after the known lineages with a colour of its own.
+// Each rule: pattern, sort position, badge colour, and the section the picker files the group under.
+const LINEAGES = [
+  [/ms-?dos|\bdos\b|cp\/?m/i, 10, "#9aa4b2", "DOS"],
+  [/windows\s*[123]\b|win16|windows for workgroups/i, 20, "#4fc1b0", "Windows"],
+  [/windows\s*(9[x\d]|me\b|millennium|nashville)/i, 30, "#5aa9f0", "Windows"],
+  [/\bnt\s*3/i, 40, "#7c8cf8", "Windows"], [/\bnt\s*4/i, 41, "#a78bfa", "Windows"], [/windows\s*2000/i, 42, "#d08cf0", "Windows"],
+  [/windows\s*xp|server\s*2003/i, 43, "#8fce5a", "Windows"], [/vista|windows\s*7\b|server\s*2008/i, 44, "#4fd1c5", "Windows"],
+  [/windows\s*(8|10|11)\b/i, 46, "#38bdf8", "Windows"], [/windows\s*server/i, 48, "#94a3b8", "Windows"],
+  [/reactos/i, 49.5, "#f0a35e", "Windows"], [/windows/i, 49, "#a78bfa", "Windows"],
+  [/mac\s?os|os\s?x\b|macintosh|apple|nextstep|darwin/i, 55, "#c9d1d9", "Apple"],
+  [/mainframe|z\/os|z\/vm|\bmvs\b|vm\/370|s\/?3[679]0|esa\/390/i, 50, "#6ea8fe", "IBM"],
+  [/ibm\s*i\b|as\/?400|os\/400|i5\/os/i, 51, "#56d4dd", "IBM"], [/\baix\b/i, 52, "#7ee0a8", "IBM"], [/os\/2|warp/i, 53, "#f0883e", "IBM"],
+  [/linux/i, 60, "#e3b341", "Linux"],
+  [/bsd/i, 65, "#f47067", "Unix"], [/\bsun\b|sunos|solaris/i, 70, "#f2a65a", "Unix"], [/helios|illumos/i, 71, "#f7768e", "Unix"],
+  [/sgi|irix/i, 72, "#e879b9", "Unix"], [/hp-?ux|ultrix|tru64|unix/i, 73, "#d4a5ff", "Unix"],
+  [/vms|\bvax\b|\bdec\b/i, 75, "#c084fc", "DEC"], [/\bibm\b/i, 54, "#6ea8fe", "IBM"],
+  [/network/i, 90, "#7d8794", "Lab"], [/service|infrastructure/i, 91, "#7d8794", "Lab"],
+];
+const lineageCache = new Map();
+function lineage(r) {
+  if (!r) return { rank: 80, color: "#9aa4b2", section: "Other" };
+  let hit = lineageCache.get(r.id);
+  if (hit) return hit;
+  for (const text of [r.group || "", r.family || "", r.title || ""]) {
+    const rule = text && LINEAGES.find(([re]) => re.test(text));
+    if (rule) { hit = { rank: rule[1], color: rule[2], section: rule[3] }; break; }
+  }
+  if (!hit) {
+    // A lineage the rules do not know: after the known ones, under its own family, in a stable colour.
+    let h = 0;
+    for (const ch of r.family || r.group || r.id) h = (h * 31 + ch.charCodeAt(0)) % 360;
+    hit = { rank: 80, color: `hsl(${h} 42% 68%)`, section: r.family || r.group || "Other" };
+  }
+  lineageCache.set(r.id, hit);
+  return hit;
+}
+const isInfra = (r) => !!r && (r.family === "Infrastructure" || lineage(r).rank >= 90);
+const ID_BADGES = [[/^switch$/, "SW"], [/^router$/, "RTR"], [/^web-server$/, "WEB"]];
+const TITLE_BADGES = [
+  [/ms-?dos/i, "DOS"], [/workgroups/i, "WfW"], [/windows nt\s*(\d)/i, (m) => `NT${m[1]}`],
+  [/windows\s*(95|98)/i, (m) => m[1]], [/windows\s*(me\b|millennium)/i, "ME"], [/windows\s*2000/i, "2K"], [/windows\s*xp/i, "XP"],
+  [/windows\s*vista/i, "VIS"], [/server\s*(\d{4})/i, (m) => `S${m[1].slice(2)}`],
+  [/windows\s*(\d+)/i, (m) => `W${m[1]}`], [/windows\s+(\w+)/i, (m) => m[1].slice(0, 3).toUpperCase()],
+  [/reactos/i, "ROS"], [/os\/2/i, "OS2"], [/z\/os/i, "zOS"], [/z\/vm/i, "zVM"], [/vm\/370/i, "VM"], [/\bmvs\b/i, "MVS"],
+  [/ibm\s*i\b|i5\/os|os\/400/i, "IBMi"], [/sunos/i, "SUN"], [/helios/i, "HEL"], [/solaris/i, "SOL"], [/mac\s?os/i, "MAC"],
+  [/(free|net|open|dragonfly)bsd/i, (m) => `${m[1][0].toUpperCase()}BSD`], [/vms/i, "VMS"], [/irix/i, "IRIX"],
+];
+function osBadge(r) {
+  if (!r) return { code: "?", color: "#9aa4b2" };
+  const { color } = lineage(r);
+  for (const [re, code] of ID_BADGES) if (re.test(r.id)) return { code, color };
+  for (const [re, code] of TITLE_BADGES) {
+    const m = re.exec(r.title || "");
+    if (m) return { code: typeof code === "function" ? code(m) : code, color };
+  }
+  // First word of the title: "Alpine Linux 3.22" is ALP, "AIX 4.1.5" is AIX.
+  const word = String(r.title || r.id).split(/[^A-Za-z0-9]+/).find((w) => /[A-Za-z]/.test(w)) || r.id || "?";
+  return { code: word.slice(0, word.length === 4 ? 4 : 3).toUpperCase(), color };
+}
+// Evidence that a system has worked inside the lab, when its recipe records some.
+const PROVEN_ICON = '<svg viewBox="0 0 24 24"><path d="M12 2.5l2.4 1.9 3-.4 1.200 2.800 2.800 1.200-.4 3 1.900 2.400-1.900 2.400.4 3-2.800 1.200-1.200 2.800-3-.4L12 22.500l-2.400-1.900-3 .4-1.200-2.800-2.800-1.200.4-3L1.100 12 3 9.600l-.4-3 2.800-1.200 1.200-2.800 3 .4z"/><path d="M8.300 12.200l2.500 2.500 4.900-5.200"/></svg>';
+function provenEl(r) {
+  if (!r?.verified) return null;
+  return el("span", { class: "proven", role: "img", "aria-label": `Proven in the lab: ${r.verified}`, title: `Proven in the lab\n${r.verified}`, html: PROVEN_ICON });
+}
+function badgeEl(r, extra = "") {
+  const b = osBadge(r);
+  return el("span", { class: `os-badge ${extra}`, style: `--tone:${b.color}`, "aria-hidden": "true", text: b.code });
+}
+function formatRAM(mib) {
+  if (!Number.isFinite(+mib) || +mib <= 0) return "";
+  return +mib >= 1024 ? `${+(+mib / 1024).toFixed(1)}G` : `${+mib}M`;
+}
+// Facts that tell one system from another before it is added.
+function recipeFacts(r) {
+  const field = (key) => (r.fields || []).find((f) => f.key === key);
+  const slots = (r.media || []).filter((m) => mediaVisible(m, r, {}));
+  const software = field("software");
+  return {
+    ram: formatRAM(field("memoryMiB")?.default),
+    net: (r.ports || []).length > 0,
+    slots, bound: slots.filter((m) => m.default).length,
+    apps: software?.options?.length || 0,
+    packages: (r.fields || []).some((f) => f.kind === "alpine-packages"),
+    controller: (field("role")?.options || []).some((o) => o.value === "domain-controller"),
+    member: !!field("domain"),
+    blocked: r.blocked ? (typeof r.blocked === "string" ? r.blocked : "Unavailable on this host") : "",
+  };
+}
+// Catalog grouped as the recipes declare, ordered by lineage, then by each group's earliest release.
+function catalogGroups(filter = () => true) {
+  const groups = new Map();
+  for (const r of S.catalog.recipes) {
+    if (!filter(r)) continue;
+    const name = r.group || r.family || "Other";
+    const l = lineage(r);
+    if (!groups.has(name)) groups.set(name, { name, rank: l.rank, color: l.color, section: l.section, year: Infinity, items: [] });
+    const g = groups.get(name);
+    g.items.push(r);
+    g.year = Math.min(g.year, releaseYear(r) ?? Infinity);
+  }
+  const out = [...groups.values()].sort((a, b) => a.rank - b.rank || a.year - b.year || natural(a.name, b.name));
+  for (const g of out) g.items = orderReleases(g.items);
+  return out;
+}
+// Groups under their sections ("Windows", "IBM", "Unix"), sections in the order of their first group.
+function catalogSections(groups) {
+  const sections = [];
+  for (const g of groups) {
+    let sec = sections.find((x) => x.name === g.section);
+    if (!sec) sections.push(sec = { name: g.section, groups: [] });
+    sec.groups.push(g);
+  }
+  return sections;
+}
+// A group's name inside its section: "Windows NT 4.0" under Windows reads "NT 4.0".
+function shortGroupName(g) {
+  const short = g.name.replace(new RegExp(`^${g.section.replace(/[^\w ]/g, "")}\\s+`, "i"), "");
+  return short.length >= 3 && short !== g.name ? short : g.name;
+}
+const versionOf = (title) => /^(\D*?)(\d+(?:\.\d+)*)/.exec(title || "");
+function compareVersions(a, b) {
+  const x = a.split(".").map(Number), y = b.split(".").map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? -1) !== (y[i] ?? -1)) return (x[i] ?? -1) - (y[i] ?? -1);
+  return 0;
+}
+// One product line ("MS-DOS 3.30" … "MS-DOS 6.22") sorts by version, with the year breaking ties.
+// A mixed group sorts by year when every entry is dated, and by title otherwise.
+function orderReleases(items) {
+  const rows = items.map((r, i) => ({ r, i, v: versionOf(r.title), y: releaseYear(r) }));
+  if (items.length > 1 && rows.every((x) => x.v && x.v[1] === rows[0].v[1])) {
+    return rows.sort((a, b) => compareVersions(a.v[2], b.v[2]) || (a.y ?? Infinity) - (b.y ?? Infinity) || a.i - b.i).map((x) => x.r);
+  }
+  if (rows.every((x) => x.y !== null)) return rows.sort((a, b) => a.y - b.y || a.i - b.i).map((x) => x.r);
+  return rows.sort((a, b) => natural(a.r.title, b.r.title)).map((x) => x.r);
+}
+
 // ---------------------------------------------------------------- toasts / status / modal
 function toast(msg, kind = "") {
   const t = el("div", { class: `toast ${kind}`, text: msg });
@@ -206,26 +365,31 @@ function toast(msg, kind = "") {
 }
 function setStatus(msg) { $("#status").textContent = msg || ""; }
 
-function modal({ title, body, buttons = [] }) {
+function modal({ title, body, buttons = [], wide = false }) {
   return new Promise((resolve) => {
     const back = $("#modal-back"), box = $("#modal");
+    const opener = document.activeElement;
+    box.classList.toggle("wide", wide);
     box.replaceChildren(el("h2", { text: title }), el("div", { class: "m-body" }, body),
       el("div", { class: "m-foot" }, buttons.map((b) => el("button", {
-        class: `btn ${b.primary ? "primary" : ""} ${b.danger ? "danger" : ""}`, text: b.label,
+        class: `btn ${b.primary ? "primary" : ""} ${b.danger ? "danger" : ""}`, text: b.label, disabled: !!b.disabled,
         onclick: () => close(b.value),
       }))));
     back.hidden = false;
-    const onKey = (e) => { if (e.key === "Escape") close(undefined); };
-    function close(v) { back.hidden = true; box.replaceChildren(); document.removeEventListener("keydown", onKey, true); resolve(v); }
+    const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(undefined); } };
+    function close(v) {
+      back.hidden = true; box.replaceChildren(); box._close = null; document.removeEventListener("keydown", onKey, true);
+      if (opener?.isConnected) opener.focus?.({ preventScroll: true });
+      resolve(v);
+    }
     back.onclick = (e) => { if (e.target === back) close(undefined); };
     document.addEventListener("keydown", onKey, true);
     box._close = close;
+    (box.querySelector(".m-foot .btn.primary:not(:disabled)") || box.querySelector(".m-foot .btn"))?.focus();
   });
 }
 function closeModal(v) { const box = $("#modal"); if (box._close) box._close(v); }
 
-// ---------------------------------------------------------------- palette
-const paletteGroup = (recipe) => recipe.group || recipe.family || "Other";
 const releaseYear = (recipe) => (Number.isInteger(recipe?.releaseYear) && recipe.releaseYear > 0 ? recipe.releaseYear : null);
 // Order dated recipes oldest first within the slots they already occupy, so
 // undated entries and equal years keep their catalog placement.
@@ -237,77 +401,14 @@ function sortByReleaseYear(items) {
   slots.forEach((i, k) => { out[i] = dated[k]; });
   return out;
 }
-function renderPalette() {
-  const q = $("#palette-search").value.trim().toLowerCase();
-  const fams = new Map();
-  for (const r of S.catalog.recipes) {
-    const f = paletteGroup(r);
-    const hay = `${r.title} ${r.id} ${r.family} ${f} ${releaseYear(r) ?? ""} ${r.description || ""}`.toLowerCase();
-    if (q && !q.split(/\s+/).every((w) => hay.includes(w))) continue;
-    if (!fams.has(f)) fams.set(f, []);
-    fams.get(f).push(r);
-  }
-  const root = $("#palette");
-  root.replaceChildren();
-  if (!fams.size) { root.append(el("div", { class: "empty-note", text: S.catalog.recipes.length ? "No nodes match." : "Catalog is empty." })); return; }
-  const collapsed = loadCollapsed();
-  for (const [fam, items] of fams) {
-    const sec = el("div", { class: `fam ${collapsed.has(fam) && !q ? "collapsed" : ""}` });
-    const head = el("button", { class: "fam-head", "aria-expanded": String(!sec.classList.contains("collapsed")), onclick: () => {
-      const closed = sec.classList.toggle("collapsed");
-      head.setAttribute("aria-expanded", String(!closed));
-      if (!q) {
-        if (closed) collapsed.add(fam); else collapsed.delete(fam);
-        saveCollapsed(collapsed);
-      }
-    } }, el("span", { text: fam }), el("span", { html: ICONS.chev }));
-    const list = el("div", { class: "fam-items" });
-    for (const r of sortByReleaseYear(items)) {
-      const year = releaseYear(r);
-      const blocked = r.blocked ? (typeof r.blocked === "string" ? r.blocked : "Unavailable") : "";
-      const item = el("div", {
-        class: "pal-item", draggable: blocked ? null : "true",
-        title: blocked ? `Blocked: ${blocked}` : (r.description || r.title),
-        style: blocked ? "opacity:.45;cursor:not-allowed" : null,
-        ondragstart: (e) => { e.dataTransfer.setData("application/x-lab-recipe", r.id); e.dataTransfer.effectAllowed = "copy"; },
-        ondblclick: () => { if (!blocked) addNodeAtCenter(r.id); },
-      }, el("span", { class: "ico", html: iconFor(r) }), el("span", { class: "lbl", text: r.title }),
-         year !== null ? el("span", { class: "sub", title: `Released ${year}`, text: String(year) }) : null,
-         blocked ? el("span", { class: "sub", text: "blocked" }) : null);
-      list.append(item);
-    }
-    sec.append(head, list);
-    root.append(sec);
-  }
-}
-function loadCollapsed() {
-  try {
-    const saved = JSON.parse(localStorage.getItem("tinyrangex.lab.collapsedGroups"));
-    if (Array.isArray(saved)) return new Set(saved);
-  } catch (_) {}
-  return new Set(S.catalog.recipes.map(paletteGroup).filter((group) => group !== "Networking" && group !== "Windows 1.x–3.x"));
-}
-function saveCollapsed(s) { try { localStorage.setItem("tinyrangex.lab.collapsedGroups", JSON.stringify([...s])); } catch (_) {} }
-
-function renderTemplates() {
-  const root = $("#templates");
-  root.replaceChildren();
-  if (!S.catalog.templates.length) { root.append(el("div", { class: "empty-note", text: "No templates available." })); return; }
-  for (const t of S.catalog.templates) {
-    const n = (t.definition?.nodes || []).length;
-    root.append(el("button", { class: "tpl-item", onclick: () => useTemplate(t) },
-      el("div", { class: "t", text: t.title }),
-      el("div", { class: "d", text: `${t.description || ""}${t.description ? " · " : ""}${n} node${n === 1 ? "" : "s"}` })));
-  }
-}
 
 async function useTemplate(t) {
   let mode = "replace";
   if (S.draft.nodes.length) {
     mode = await modal({
       title: `Use template “${t.title}”`,
-      body: el("div", { text: "The canvas already has nodes. Replace the draft with this template, or add the template's nodes beside the existing ones?" }),
-      buttons: [{ label: "Cancel", value: undefined }, { label: "Add to canvas", value: "merge" }, { label: "Replace draft", value: "replace", primary: true }],
+      body: el("div", { text: "The draft already has machines. Replace it with this template, or add the template's machines beside the existing ones?" }),
+      buttons: [{ label: "Cancel", value: undefined }, { label: "Add beside", value: "merge" }, { label: "Replace draft", value: "replace", primary: true }],
     });
     if (!mode) return;
   }
@@ -343,51 +444,74 @@ function uniqueId(base, def = S.draft, extra = new Map()) {
   if (!taken.has(b)) return b;
   for (let i = 2; ; i++) if (!taken.has(`${b}-${i}`)) return `${b}-${i}`;
 }
-function uniqueName(base) {
-  const taken = new Set(S.draft.nodes.map((n) => n.name));
+function uniqueName(base, def = S.draft) {
+  const taken = new Set(def.nodes.map((n) => n.name));
   if (!taken.has(base)) return base;
   for (let i = 2; ; i++) if (!taken.has(`${base} ${i}`)) return `${base} ${i}`;
 }
-function addNode(recipeId, x, y, config = {}) {
+function makeNode(recipeId, config = {}, def = S.draft) {
   const r = S.recipes.get(recipeId);
-  if (!r) return;
-  if (r.blocked) { toast(`${r.title} is blocked: ${typeof r.blocked === "string" ? r.blocked : "unavailable"}`, "err"); return; }
-  const id = uniqueId(r.id);
-  const node = { id, name: uniqueName(r.title), recipe: r.id, x: Math.round(x - NODE_W / 2), y: Math.round(y - NODE_H / 2), config: {}, media: {} };
+  if (!r) return null;
+  if (r.blocked) { toast(`${r.title} is unavailable: ${typeof r.blocked === "string" ? r.blocked : "blocked"}`, "err"); return null; }
+  const node = { id: uniqueId(r.id, def), name: uniqueName(r.title, def), recipe: r.id, x: 0, y: 0, config: {}, media: {} };
   for (const f of r.fields || []) if (f.default !== undefined && f.key !== "software") node.config[f.key] = clone(f.default);
-  if (recipeId === "vax-vms55") {
-    const members = S.draft.nodes.filter(n => n.recipe === recipeId);
-    const ids = new Set(members.map(n => n.config?.scsID ?? 1025));
-    const names = new Set(members.map(n => n.config?.member ?? "VAXA"));
-    let id = 1025;
-    while (ids.has(id) || names.has("V" + id)) id++;
-    node.config.scsID = id;
-    node.name = node.config.member = "V" + id;
-  }
   Object.assign(node.config, config);
-  const clusterPeer = recipeId === "vax-vms55" && S.draft.nodes.find(n => n.recipe === recipeId && n.config?.boot === "cluster");
-  let cable;
-  if (clusterPeer) {
-    const link = S.draft.links.find(l => l.a.node === clusterPeer.id || l.b.node === clusterPeer.id);
-    const sw = link && nodeById(link.a.node === clusterPeer.id ? link.b.node : link.a.node);
-    const port = sw && portLayout(sw).find(p => linkFor(sw.id, p.id) < 0);
-    if (port) {
-      node.config.boot = "cluster";
-      node.media = clone(clusterPeer.media || {});
-      cable = { a: { node: sw.id, port: port.id }, b: { node: id, port: "lan" } };
-    }
+  if (recipeId === "vax-vms55") {
+    // Cluster members need distinct SCS IDs and node names.
+    const members = def.nodes.filter((n) => n.recipe === recipeId);
+    const ids = new Set(members.map((n) => n.config?.scsID ?? 1025));
+    const names = new Set(members.map((n) => n.config?.member ?? "VAXA"));
+    let scs = 1025;
+    while (ids.has(scs) || names.has(`V${scs}`)) scs++;
+    node.config.scsID = scs;
+    node.name = node.config.member = `V${scs}`;
   }
-  mutate((d) => { d.nodes.push(node); if (cable) d.links.push(cable); });
-  S.sel.nodes = new Set([id]); S.sel.link = -1;
-  renderAll();
   return node;
 }
-function addNodeAtCenter(recipeId, config) {
-  const rect = $("#stage").getBoundingClientRect();
-  const p = toWorld(rect.left + rect.width / 2, rect.top + rect.height / 2);
-  const jitter = (S.draft.nodes.length % 5) * 24;
-  return addNode(recipeId, p.x + jitter, p.y + jitter, config);
+// A new VMS machine joins an existing cluster: same switch, same media, cluster boot.
+function clusterPeerSwitch(node, def) {
+  if (node.recipe !== "vax-vms55") return null;
+  const peer = def.nodes.find((n) => n.recipe === node.recipe && n.config?.boot === "cluster");
+  const link = peer && def.links.find((l) => l.a.node === peer.id || l.b.node === peer.id);
+  const sw = link && nodeById(link.a.node === peer.id ? link.b.node : link.a.node, def);
+  if (!sw || sw.recipe !== "switch" || !freeSwitchPort(sw, def)) return null;
+  node.config.boot = "cluster";
+  node.media = clone(peer.media || {});
+  return sw;
 }
+// Topology position for a machine created outside the canvas: under its switch, or the next free cell.
+function freeSlot(def, from = null) {
+  const GX = NODE_W + 28, GY = NODE_H + 40;
+  const taken = (x, y) => def.nodes.some((n) => x < n.x + nodeWidth(n) + 12 && x + NODE_W + 12 > n.x && y < n.y + NODE_H + 12 && y + NODE_H + 12 > n.y);
+  if (from) {
+    const y = from.y + NODE_H + 64;
+    for (let i = 0; i < 64; i++) if (!taken(from.x + i * GX, y)) return { x: from.x + i * GX, y };
+  }
+  const bb = bbox(def.nodes);
+  const ox = bb ? bb.x1 : 0, oy = bb ? bb.y1 : 0;
+  for (let row = 0; ; row++) for (let col = 0; col < 5; col++) if (!taken(ox + col * GX, oy + row * GY)) return { x: ox + col * GX, y: oy + row * GY };
+}
+// Add a machine to the draft. attach: "" none, a switch ID, or "+new" for a switch of its own.
+function addMachine(recipeId, { config = {}, attach = "" } = {}) {
+  const node = makeNode(recipeId, config);
+  if (!node) return;
+  mutate((d) => {
+    let sw = clusterPeerSwitch(node, d) || (attach && attach !== "+new" ? nodeById(attach, d) : null);
+    if (!sw && attach === "+new") {
+      sw = makeNode("switch", {}, d);
+      if (sw) { Object.assign(sw, freeSlot(d)); d.nodes.push(sw); }
+    }
+    Object.assign(node, freeSlot(d, sw));
+    d.nodes.push(node);
+    const port = S.recipes.get(recipeId)?.ports?.[0]?.id;
+    const free = sw && port && freeSwitchPort(sw, d);
+    if (free) d.links.push({ a: { node: node.id, port }, b: { node: sw.id, port: free } });
+  });
+  S.fitPending = S.ui.view !== "topology";
+  focusMachine(node.id);
+  return nodeById(node.id);
+}
+function addNodeAtCenter(recipeId, config) { return addMachine(recipeId, { config }); }
 
 function removeSelection() {
   if (S.sel.link >= 0) {
@@ -402,7 +526,6 @@ function removeSelection() {
     d.links = d.links.filter((l) => !ids.has(l.a.node) && !ids.has(l.b.node));
     for (const n of d.nodes) if (typeof n.config?.domain === "string" && ids.has(n.config.domain)) delete n.config.domain;
   });
-  for (const id of ids) WM.close(`inspect:${id}`);
   S.sel.nodes.clear(); renderAll();
 }
 
@@ -434,10 +557,11 @@ function bbox(nodes) {
 }
 function fitView() {
   const r = stage.getBoundingClientRect();
+  if (!r.width || !r.height) { S.fitPending = true; return; }
   const bb = bbox(S.draft.nodes);
   if (!bb) { S.cam = { x: r.width / 2, y: r.height / 2, k: 1 }; applyCam(); return; }
   const pad = 80;
-  const k = clamp(Math.min((r.width - pad * 2) / (bb.x2 - bb.x1), (r.height - pad * 2) / (bb.y2 - bb.y1)), 0.3, 1.25);
+  const k = clamp(Math.min((r.width - pad * 2) / (bb.x2 - bb.x1), (r.height - pad * 2) / (bb.y2 - bb.y1)), 0.3, 1);
   S.cam = { k, x: r.width / 2 - ((bb.x1 + bb.x2) / 2) * k, y: r.height / 2 - ((bb.y1 + bb.y2) / 2) * k };
   applyCam();
 }
@@ -454,12 +578,12 @@ function visiblePorts(node) {
   return ports.filter((p) => p === next || used.has(p.id));
 }
 function nodeWidth(node) {
-  return Math.max(NODE_W, 62 * (visiblePorts(node).length + 1));
+  return Math.max(NODE_W, 26 * (visiblePorts(node).length + 1));
 }
 function portLayout(node) {
   const ports = visiblePorts(node);
   if (node.recipe !== "switch") return ports.map((p) => ({ ...p, dx: NODE_W / 2, dy: 0, side: -1 }));
-  const width = Math.max(NODE_W, 62 * (ports.length + 1));
+  const width = Math.max(NODE_W, 26 * (ports.length + 1));
   return ports.map((p, i) => ({ ...p, dx: width * (i + 1) / (ports.length + 1), dy: NODE_H, side: 1 }));
 }
 function portPos(nodeId, portId) {
@@ -496,69 +620,353 @@ function computeDrift() {
   }
   const dm = new Set(S.draft.nodes.map((n) => n.id));
   res.removed = ap.nodes.filter((n) => !dm.has(n.id));
-  const al = new Set(ap.links.map(linkSig)), dl = new Set(S.draft.links.map(linkSig));
+  // A cable to a machine that is off is part of that machine being off, not a separate change.
+  const al = new Set(ap.links.map(linkSig)), dl = new Set(S.draft.links.filter((l) => am.has(l.a.node) && am.has(l.b.node)).map(linkSig));
   for (const s of al) if (!dl.has(s)) res.links++;
   for (const s of dl) if (!al.has(s)) res.links++;
   res.any = res.nodes.size > 0 || res.removed.length > 0 || res.links > 0;
   return res;
 }
 
+// ---------------------------------------------------------------- machine facts
+const PHASE_LABEL = {
+  stopped: "off", preparing: "preparing", starting: "starting", booting: "booting",
+  provisioning: "provisioning", running: "running", stopping: "stopping", failed: "failed",
+};
+const isLive = (id) => !!S.applied?.nodes?.some((n) => n.id === id);
+const labBusy = () => S.view?.state === "applying" || S.view?.state === "stopping";
+function machineState(n, drift) {
+  const rt = S.view?.nodes?.[n.id];
+  const live = isLive(n.id);
+  const phase = rt?.phase && (live || rt.phase !== "running") ? rt.phase : "stopped";
+  const tone = phase === "failed" ? "err" : phase === "running" ? "ok" : phase === "stopped" ? "off" : "busy";
+  const pending = live ? drift.nodes.get(n.id) === "changed" : false;
+  const busy = STARTUP.has(phase);
+  return { rt, live, phase, tone, pending, busy, label: PHASE_LABEL[phase] || phase, since: phase === "stopped" ? "" : rt?.since || "",
+    activity: phase === "stopped" ? "" : rt?.activity || LAST_ACTIVITY.get(n.id) || "" };
+}
+
+// ---------------------------------------------------------------- startup progress
+// A machine comes up in four stages. The lab reports the phase, when it began, a message and the
+// latest console line; the editor keeps the order and times of the phases it has watched.
+const STARTUP = new Set(["preparing", "booting", "provisioning", "starting"]);
+const STAGES = [["preparing", "Prepare", "Build the disk from its media"], ["booting", "Boot", "Start the virtual machine"],
+  ["starting", "Start OS", "The operating system is coming up"], ["running", "Ready", "The machine is up"]];
+const stageOf = (phase) => (phase === "preparing" ? 0 : phase === "booting" ? 1 : phase === "starting" || phase === "provisioning" ? 2 : phase === "running" ? 3 : -1);
+const LAST_ACTIVITY = new Map(); // node ID → last console line seen, kept for a failed machine
+function recordActivity(v) {
+  const nodes = v?.nodes || {};
+  for (const id of [...LAST_ACTIVITY.keys()]) if (!nodes[id] || nodes[id].phase === "preparing") LAST_ACTIVITY.delete(id);
+  for (const [id, nv] of Object.entries(nodes)) if (nv.activity) LAST_ACTIVITY.set(id, nv.activity);
+}
+// The steps of a machine's current run, read from its log ("phase — message") and the time of each entry.
+function historyOf(id) {
+  const rt = S.view?.nodes?.[id];
+  const steps = [];
+  (rt?.log || []).forEach((entry, i) => {
+    const m = /^(preparing|booting|provisioning|starting|running|stopping|stopped|failed) — (.*)$/s.exec(entry);
+    if (!m) return;
+    const at = Date.parse(rt.logTimes?.[i] || "");
+    steps.push({ phase: m[1], message: m[2], at: Number.isFinite(at) && at > 86400000 ? at : null });
+  });
+  // Only the latest run: from the last time the machine began preparing.
+  const start = steps.findLastIndex((x, i) => x.phase === "preparing" && steps[i - 1]?.phase !== "preparing");
+  return start > 0 ? steps.slice(start) : steps;
+}
+function formatElapsed(ms) {
+  const t = Math.max(0, Math.floor(ms / 1000));
+  if (t < 60) return `${t}s`;
+  const m = Math.floor(t / 60) % 60, sec = String(t % 60).padStart(2, "0"), h = Math.floor(t / 3600);
+  return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+}
+// Elapsed time since an instant; one timer keeps every such element current between polls.
+function elapsedEl(since, cls = "") {
+  const at = Date.parse(since);
+  if (!since || !Number.isFinite(at)) return null;
+  return el("span", { class: `elapsed ${cls}`, dataset: { since: String(at) }, title: `Since ${new Date(at).toLocaleTimeString()}`, text: formatElapsed(Date.now() - at) });
+}
+setInterval(() => {
+  if (document.hidden) return;
+  for (const node of document.querySelectorAll("[data-since]")) node.textContent = formatElapsed(Date.now() - +node.dataset.since);
+}, 1000);
+// The stage track: done, current and still to come. A failed machine marks the stage it reached.
+function stageTrack(id, st, { labels = false } = {}) {
+  let at = stageOf(st.phase);
+  const failed = st.phase === "failed";
+  if (failed) at = Math.max(0, ...historyOf(id).map((h) => stageOf(h.phase)));
+  if (at < 0) return null;
+  return el("div", { class: `stages ${labels ? "labelled" : ""}`, role: "img", "aria-label": `Stage ${at + 1} of ${STAGES.length}: ${STAGES[at][1]}${failed ? ", failed" : ""}` },
+    STAGES.map(([, name, hint], i) => el("span", { class: `stg ${i < at || (i === at && st.phase === "running") ? "done" : i === at ? (failed ? "err" : "now") : ""}`, title: `${name}: ${hint}` },
+      labels ? el("span", { class: "stg-name", text: name }) : null)));
+}
+// The latest console line, updated in place as new views arrive.
+function activityEl(id, st, cls = "") {
+  if (!st.activity) return el("span", { class: `activity ${cls}`, dataset: { activity: id }, hidden: true });
+  return el("span", { class: `activity ${cls}`, dataset: { activity: id }, title: st.activity, text: st.activity });
+}
+function refreshActivity() {
+  for (const node of document.querySelectorAll("[data-activity]")) {
+    const text = S.view?.nodes?.[node.dataset.activity]?.activity || LAST_ACTIVITY.get(node.dataset.activity) || "";
+    if (!text) continue;
+    node.hidden = false;
+    if (node.textContent !== text) { node.textContent = text; node.title = text; }
+  }
+}
+function historyList(id, limit = 12) {
+  const list = historyOf(id).slice(-limit);
+  if (!list.length) return null;
+  return el("ol", { class: "history" }, list.map((h, i) => {
+    const next = list[i + 1];
+    const tone = h.phase === "failed" ? "err" : h.phase === "running" ? "ok" : h.phase === "stopped" ? "off" : "busy";
+    return el("li", { class: `tone-${tone}` },
+      el("span", { class: "h-time mono", text: h.at ? new Date(h.at).toLocaleTimeString([], { hour12: false }) : "" }),
+      el("span", { class: "h-phase mono", text: PHASE_LABEL[h.phase] || h.phase }),
+      el("span", { class: "h-msg", text: h.message }),
+      el("span", { class: "h-took mono", text: h.at && next?.at ? formatElapsed(next.at - h.at) : "" }));
+  }));
+}
+// A small live picture of a machine's display, so a black screen while it boots reads as booting.
+function displayThumb(id) {
+  const s = surfacesOf(id).find((x) => !isWeb(x) && !isTerminal(x) && !isStation(x));
+  if (!s) return null;
+  const img = el("img", { class: "thumb", alt: "", draggable: "false", dataset: { frame: `${surfacePath(id, s)}/frame` } });
+  img.onerror = () => { img.classList.add("blank"); };
+  img.onload = () => { img.classList.remove("blank"); };
+  img.src = `${img.dataset.frame}?t=${Date.now()}`;
+  return el("button", { class: "thumb-box", title: "Open the display", onclick: () => openSurface(id, s) }, img);
+}
+setInterval(() => {
+  if (document.hidden) return;
+  for (const img of document.querySelectorAll("img[data-frame]")) if (img.offsetParent && img.complete) img.src = `${img.dataset.frame}?t=${Date.now()}`;
+}, 2500);
+function networkOf(n) {
+  if (n.recipe === "switch") {
+    const members = S.draft.links.filter((l) => l.a.node === n.id || l.b.node === n.id)
+      .map((l) => (l.a.node === n.id ? { port: l.a.port, other: l.b } : { port: l.b.port, other: l.a }))
+      .sort((a, b) => natural(a.port, b.port));
+    return { kind: "switch", members };
+  }
+  const ports = recipeOf(n)?.ports || [];
+  if (!ports.length) return { kind: "none" };
+  const link = S.draft.links.find((l) => l.a.node === n.id || l.b.node === n.id);
+  if (!link) return { kind: "free" };
+  const far = link.a.node === n.id ? link.b : link.a;
+  return { kind: "linked", link, far, peer: nodeById(far.node) };
+}
+const portNumber = (port) => String(port).replace(/^port/, "");
+function softwareSummary(n) {
+  const r = recipeOf(n);
+  const out = [];
+  if (n.config.role === "domain-controller") out.push("domain controller");
+  if (typeof n.config.domain === "string" && n.config.domain) out.push(`member of ${nodeById(n.config.domain)?.name || n.config.domain}`);
+  const field = (r?.fields || []).find((f) => f.key === "software");
+  for (const id of softwareSelection(n.config.software)) out.push(field?.options?.find((o) => o.value === id)?.label || id);
+  for (const f of r?.fields || []) {
+    if (f.kind === "alpine-packages" && Array.isArray(n.config[f.key]) && n.config[f.key].length) out.push(`${n.config[f.key].length} pkg${n.config[f.key].length === 1 ? "" : "s"}`);
+  }
+  return out;
+}
+function primarySurface(id) {
+  const list = S.view?.nodes?.[id]?.surfaces || [];
+  return list.find((s) => !isWeb(s) && !isTerminal(s) && !isStation(s)) || list.find(isStation) || list.find(isTerminal) || list[0] || null;
+}
+const surfaceShort = (s) => (isWeb(s) ? "Browser" : isStation(s) ? "5250" : isTerminal(s) ? (/serial/i.test(`${s.id} ${s.name || ""}`) ? "Serial" : "Terminal") : "Display");
+
 // ---------------------------------------------------------------- render
 function renderAll() {
-  renderNodes(); renderEdges(); renderChrome(); refreshLogs();
+  renderMachines(); renderNodes(); renderEdges(); renderChrome(); renderDetail(); syncConsole(); refreshLogs();
 }
+function refreshInspectors() {}
+
+function surfaceButtons(n, st, cls = "act") {
+  return (st.rt?.surfaces || []).map((s) => el("button", {
+    class: cls, title: `Open ${surfaceLabel(s).toLowerCase()} · ${s.name || s.id}`,
+    onclick: (e) => { e.stopPropagation(); openSurface(n.id, s); },
+  }, surfaceShort(s)));
+}
+function powerButton(n, st, cls = "act") {
+  const busy = labBusy();
+  if (st.live) return el("button", { class: `${cls} power`, disabled: busy, title: `Stop ${n.name}`, onclick: (e) => { e.stopPropagation(); power("stop", [n.id]); } }, "Stop");
+  return el("button", { class: `${cls} power`, disabled: busy || !recipeOf(n) || !!recipeOf(n).blocked, title: `Start ${n.name}`, onclick: (e) => { e.stopPropagation(); power("start", [n.id]); } }, "Start");
+}
+
+function renderMachines() {
+  const root = $("#machines");
+  const count = $("#machine-count");
+  if (!S.draft.nodes.length) {
+    count.textContent = "";
+    root.replaceChildren(emptyState());
+    return;
+  }
+  const drift = computeDrift();
+  const q = S.ui.filter.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = { machines: [], infra: [] };
+  let shown = 0;
+  for (const n of S.draft.nodes) {
+    const r = recipeOf(n);
+    const st = machineState(n, drift);
+    const net = networkOf(n);
+    const sw = softwareSummary(n);
+    const missing = missingMedia(n);
+    const slots = (r?.media || []).filter((m) => mediaVisible(m, r, n.config || {}));
+    const address = st.rt?.address || (typeof n.config.address === "string" ? n.config.address : "") || (n.recipe === "router" ? effective((r?.fields || []).find((f) => f.key === "routerAddress") || {}, n.config) || "" : "");
+    const netText = net.kind === "linked" ? `${net.peer?.name || net.far.node}:${portNumber(net.far.port)}`
+      : net.kind === "switch" ? `${net.members.length} linked` : net.kind === "free" ? "unlinked" : "no NIC";
+    const hay = `${n.name} ${n.id} ${r?.title || n.recipe} ${r?.group || ""} ${st.label} ${address} ${netText} ${sw.join(" ")}`.toLowerCase();
+    if (q.length && !q.every((w) => hay.includes(w))) continue;
+    shown++;
+    const ram = formatRAM(n.config.memoryMiB ?? (r?.fields || []).find((f) => f.key === "memoryMiB")?.default);
+    const stateCell = el("td", { class: `c-state tone-${st.tone}`, title: [st.label, st.rt?.message, st.pending ? "The draft differs from the running machine. Apply changes to update it." : ""].filter(Boolean).join("\n") },
+      el("span", { class: "dot" }), el("span", { class: "st-label", text: st.label }),
+      st.busy ? elapsedEl(st.since) : null,
+      st.busy ? (st.activity ? activityEl(n.id, st, "st-msg") : el("span", { class: "st-msg", text: st.rt?.message || "" })) : null,
+      st.phase === "failed" && st.rt?.message ? el("span", { class: "st-msg", text: st.rt.message }) : null,
+      st.pending ? el("span", { class: "tag warn", text: "changed" }) : null,
+      st.busy ? stageTrack(n.id, st) : null);
+    if (st.busy) stateCell.title = [`${st.label}: ${st.rt?.message || ""}`, st.activity].filter(Boolean).join("\n");
+    if (st.phase === "failed") { stateCell.classList.add("clickable"); stateCell.onclick = (e) => { e.stopPropagation(); inspectFailure(n.id); }; }
+    const mediaCell = el("td", { class: "c-media" });
+    if (missing.length) {
+      mediaCell.append(el("button", { class: "tag err", title: `Missing media: ${missing.map((m) => m.label || m.key).join(", ")}`,
+        text: `${missing.length} missing`, onclick: (e) => { e.stopPropagation(); openInspector(n.id, "Media"); } }));
+    } else if (slots.length) mediaCell.append(el("span", { class: "dim", title: slots.map((m) => `${m.label || m.key}: ${mediaReference(m, n.media)}`).join("\n"), text: `${slots.length}/${slots.length}` }));
+    const tr = el("tr", {
+      class: `${S.sel.nodes.has(n.id) ? "selected" : ""} ${st.live ? "live" : ""}`, dataset: { id: n.id },
+    },
+      el("td", { class: "c-name", title: n.name }, el("div", { class: "cell" }, badgeEl(r), el("span", { class: "nm", text: n.name }))),
+      el("td", { class: "c-os", title: r?.description || "" }, r ? r.title : el("span", { class: "tag err", text: `unknown system ${n.recipe}` }),
+        provenEl(r), releaseYear(r) !== null ? el("span", { class: "dim yr", text: String(releaseYear(r)) }) : null),
+      stateCell,
+      el("td", { class: `c-net mono ${net.kind === "linked" || (net.kind === "switch" && net.members.length) ? "" : "dim"}`,
+        title: [net.kind === "switch" ? net.members.map((m) => `port ${portNumber(m.port)}: ${nodeById(m.other.node)?.name || m.other.node}`).join("\n") : netText,
+          address ? `${address} (${st.rt?.address ? (st.rt.addressObserved ? "observed on the switch" : "reported by the guest") : "configured in the draft"})` : ""].filter(Boolean).join("\n") },
+        el("span", { class: "net-text", text: netText }), address ? el("span", { class: `addr ${st.rt?.address ? "" : "dim"}`, text: address }) : null, servicesTag(n)),
+      el("td", { class: "c-ram mono", text: ram }),
+      el("td", { class: "c-sw", title: sw.join(", "), text: sw.join(", ") }),
+      mediaCell,
+      el("td", { class: "c-acts" }, isInfra(r) && n.recipe === "switch" ? null : surfaceButtons(n, st),
+        st.busy && !surfacesOf(n.id).length ? el("button", { class: "act", title: `Watch ${n.name} start`, onclick: (e) => { e.stopPropagation(); watchMachine(n.id); } }, "Watch") : null,
+        st.rt?.log?.length ? el("button", { class: "act", title: `Logs from ${n.name}`, onclick: (e) => { e.stopPropagation(); openLogs(n.id); } }, "Logs") : null,
+        powerButton(n, st),
+        el("button", { class: "act more", title: "More actions", "aria-label": `More actions for ${n.name}`, onclick: (e) => {
+          e.stopPropagation();
+          const b = e.currentTarget.getBoundingClientRect();
+          openNodeMenu(n.id, b.right - 4, b.bottom + 2);
+        } }, "⋯")));
+    (isInfra(r) ? rows.infra : rows.machines).push(tr);
+  }
+  count.textContent = q.length ? `${shown} of ${S.draft.nodes.length}` : "";
+  const head = el("thead", {}, el("tr", {},
+    ["Name", "System", "State", "Network · address", "RAM", "Role · software", "Media", ""].map((h, i) =>
+      el("th", { class: ["c-name", "c-os", "c-state", "c-net", "c-ram", "c-sw", "c-media", "c-acts"][i], text: h }))));
+  const section = (label, list) => (list.length ? [el("tr", { class: "sect" }, el("td", { colspan: "8" }, label, el("span", { class: "n", text: String(list.length) }))), ...list] : []);
+  const body = el("tbody", {}, section("Machines", rows.machines), section("Network and services", rows.infra));
+  const scroll = root.querySelector(".table-scroll")?.scrollTop || 0;
+  const wrap = el("div", { class: "table-scroll" }, el("table", { class: "machines" }, head, body),
+    shown ? null : el("div", { class: "empty-note", text: "No machines match the filter." }));
+  root.replaceChildren(wrap);
+  wrap.scrollTop = scroll;
+}
+function emptyState() {
+  const groups = catalogGroups();
+  return el("div", { class: "empty" },
+    el("div", { class: "empty-main" },
+      el("h2", { text: "No machines yet" }),
+      el("p", { text: "A lab is a set of machines, each built from an operating system. Pick a system to create the first one." }),
+      el("div", { class: "empty-groups" }, groups.map((g) => el("button", { class: "group-chip", title: g.items.map((r) => r.title).join("\n"),
+        onclick: () => openPicker("os", { group: g.name }) },
+        badgeEl(g.items[0]), el("span", { class: "g-name", text: g.name }), el("span", { class: "n", text: String(g.items.length) })))),
+      el("div", { class: "empty-keys" }, el("kbd", { text: "N" }), " new machine", el("kbd", { text: "T" }), " template", el("kbd", { text: "Ctrl K" }), " search everything")),
+    S.catalog.templates.length ? el("div", { class: "empty-side" },
+      el("h3", { text: "Or start from a template" }),
+      S.catalog.templates.map((t) => templateCard(t))) : null);
+}
+function templateCard(t, attrs = {}) {
+  const def = normalizeDefinition(t.definition);
+  const counts = new Map();
+  for (const n of def.nodes) { const title = S.recipes.get(n.recipe)?.title || n.recipe; counts.set(title, (counts.get(title) || 0) + 1); }
+  return el("button", { class: "tpl-card", onclick: () => { closePicker(); useTemplate(t); }, ...attrs },
+    el("div", { class: "tpl-preview", html: topologyPreview(def) }),
+    el("div", { class: "tpl-text" },
+      el("div", { class: "t", text: t.title }),
+      t.description ? el("div", { class: "d", text: t.description }) : null,
+      el("div", { class: "m" }, [...counts].map(([title, n]) => el("span", { text: `${n}× ${title}` })))));
+}
+// Small static drawing of a definition: switches as bars, machines as tiles in their lineage colour.
+function topologyPreview(def, w = 232, h = 104) {
+  let pos = new Map(def.nodes.map((n) => [n.id, { x: n.x, y: n.y }]));
+  const xs = [...pos.values()].map((p) => p.x), ys = [...pos.values()].map((p) => p.y);
+  if (def.nodes.length > 1 && Math.max(...xs) - Math.min(...xs) < 20 && Math.max(...ys) - Math.min(...ys) < 20) pos = tidyPositions(def);
+  const pts = [...pos.values()];
+  if (!pts.length) return "";
+  const x1 = Math.min(...pts.map((p) => p.x)), x2 = Math.max(...pts.map((p) => p.x));
+  const y1 = Math.min(...pts.map((p) => p.y)), y2 = Math.max(...pts.map((p) => p.y));
+  const bw = 40, bh = 18, pad = 8;
+  const sx = x2 > x1 ? (w - pad * 2 - bw) / (x2 - x1) : 0, sy = y2 > y1 ? (h - pad * 2 - bh) / (y2 - y1) : 0;
+  const at = (id) => { const p = pos.get(id); return p && { x: x2 > x1 ? pad + (p.x - x1) * sx : (w - bw) / 2, y: y2 > y1 ? pad + (p.y - y1) * sy : (h - bh) / 2 }; };
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  let out = `<svg class="preview" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true">`;
+  for (const l of def.links) {
+    const a = at(l.a.node), b = at(l.b.node);
+    if (a && b) out += `<line x1="${a.x + bw / 2}" y1="${a.y + bh / 2}" x2="${b.x + bw / 2}" y2="${b.y + bh / 2}" class="pv-link"/>`;
+  }
+  for (const n of def.nodes) {
+    const p = at(n.id), b = osBadge(S.recipes.get(n.recipe)), color = b.color;
+    out += `<g><title>${esc(n.name)}</title><rect x="${p.x}" y="${p.y}" width="${bw}" height="${bh}" rx="2" class="pv-node" style="stroke:${color}"/>` +
+      `<text x="${p.x + bw / 2}" y="${p.y + bh / 2 + 3.5}" class="pv-text" style="fill:${color}">${esc(b.code)}</text></g>`;
+  }
+  return out + "</svg>";
+}
+// Switches in a column, each with its machines in a row beneath; unlinked machines last.
+function tidyPositions(def) {
+  const pos = new Map();
+  const GX = NODE_W + 28, GY = NODE_H + 64;
+  let y = 0;
+  const placed = new Set();
+  for (const s of def.nodes.filter((n) => n.recipe === "switch")) {
+    const members = def.links.filter((l) => l.a.node === s.id || l.b.node === s.id)
+      .map((l) => (l.a.node === s.id ? { port: l.a.port, id: l.b.node } : { port: l.b.port, id: l.a.node }))
+      .sort((a, b) => natural(a.port, b.port)).map((m) => m.id).filter((id) => !placed.has(id) && def.nodes.some((n) => n.id === id));
+    const sw = Math.max(NODE_W, 26 * (members.length + 2));
+    const row = Math.max(sw, members.length * GX - 28);
+    pos.set(s.id, { x: Math.round((row - sw) / 2), y });
+    placed.add(s.id);
+    members.forEach((id, i) => { pos.set(id, { x: Math.round((row - (members.length * GX - 28)) / 2) + i * GX, y: y + GY }); placed.add(id); });
+    y += members.length ? GY * 2 + 24 : GY;
+  }
+  def.nodes.filter((n) => !placed.has(n.id)).forEach((n, i) => pos.set(n.id, { x: (i % 5) * GX, y: y + Math.floor(i / 5) * (NODE_H + 28) }));
+  return pos;
+}
+function tidy() {
+  if (!S.draft.nodes.length) return;
+  const pos = tidyPositions(S.draft);
+  mutate((d) => { for (const n of d.nodes) { const p = pos.get(n.id); if (p) { n.x = p.x; n.y = p.y; } } });
+  fitView();
+}
+
 function renderNodes() {
   const drift = computeDrift();
   const layer = $("#nodes");
   layer.replaceChildren();
   for (const n of S.draft.nodes) {
     const r = recipeOf(n);
-    const rt = S.view?.nodes?.[n.id];
-    const phase = rt?.phase || "stopped";
-    const phaseLabel = {
-      stopped: "Stopped", preparing: "Preparing", starting: "Starting", booting: "Booting",
-      provisioning: "Provisioning", running: "Running", stopping: "Stopping", failed: "Failed",
-    }[phase] || phase;
-    const d = drift.nodes.get(n.id);
-    const memory = n.config.memoryMiB ?? r?.fields.find((f) => f.key === "memoryMiB")?.default;
-    const system = r?.title !== n.name ? r?.title : "";
-    const subtitle = [
-      rt?.address, system,
-      !rt?.address && memory ? `${memory} MiB RAM` : "",
-      r && !r.ports.length ? "No Ethernet" : "",
-    ].filter(Boolean).join(" · ");
+    const st = machineState(n, drift);
+    const net = networkOf(n);
+    const system = r && r.title !== n.name ? r.title : r ? (r.group || "") : n.recipe;
+    const sub = st.busy ? null : [n.recipe === "switch" ? `${net.members.length} linked` : system, st.rt?.address].filter(Boolean).join(" · ");
     const missing = missingMedia(n);
     const box = el("div", {
-      class: `node ${S.sel.nodes.has(n.id) ? "selected" : ""} ${d ? `draft-${d}` : ""}`,
+      class: `node tone-${st.tone} ${S.sel.nodes.has(n.id) ? "selected" : ""} ${S.applied && !st.live ? "draft-new" : ""} ${st.pending ? "draft-changed" : ""} ${isInfra(r) ? "infra" : ""}`,
       style: `left:${n.x}px;top:${n.y}px;width:${nodeWidth(n)}px;height:${NODE_H}px`,
       dataset: { id: n.id },
-      title: [n.name, subtitle, phaseLabel, d === "new" ? "Ready to start" : d === "changed" ? "Draft changes" : "", rt?.message,
+      title: [n.name, r?.title, st.phase === "stopped" ? "" : st.label, st.rt?.message, st.busy ? st.activity : "", st.pending ? "Draft differs from the running machine" : "",
         missing.length ? `Missing media: ${missing.map((m) => m.label || m.key).join(", ")}` : ""].filter(Boolean).join("\n"),
     },
-      el("div", { class: "n-head" },
-        el("div", { class: "n-ico", html: iconFor(r) }),
-        el("div", { class: "n-txt" }, el("div", { class: "n-name", text: n.name }),
-          subtitle ? el("div", { class: "n-sub", text: subtitle }) : null)));
-    const acts = el("div", { class: "n-acts" });
-    if (phase === "failed") {
-      acts.append(el("button", { text: "Inspect failure", onclick: (e) => {
-        e.stopPropagation();
-        openInspector(n.id, "Runtime");
-      } }));
-    }
-    for (const s of rt?.surfaces || []) {
-      const label = `Open ${surfaceLabel(s).toLowerCase()} · ${s.name || s.id}`;
-      acts.append(el("button", {
-        title: label, "aria-label": label,
-        onclick: (e) => { e.stopPropagation(); openSurface(n.id, s); },
-      }, el("span", { class: "n-action-icon", html: surfaceIcon(s) }),
-      isWeb(s) ? "Browser" : isTerminal(s) ? "Serial" : "Display"));
-    }
-    acts.append(el("button", { text: "Edit", title: "Edit node", "aria-label": "Edit node",
-      onclick: (e) => { e.stopPropagation(); openInspector(n.id); },
-    }));
-    const state = el("span", { class: `n-status ${phase}` }, el("span", { class: "n-state" }), phaseLabel);
-    box.append(el("div", { class: "n-foot" }, state, acts));
+      badgeEl(r),
+      el("div", { class: "n-txt" }, el("div", { class: "n-name", text: n.name }),
+        st.busy ? el("div", { class: "n-sub busy" }, st.label, " ", elapsedEl(st.since)) : sub ? el("div", { class: "n-sub", text: sub }) : null),
+      st.busy ? stageTrack(n.id, st) : null,
+      st.phase !== "stopped" ? el("span", { class: "n-state", title: st.label }) : missing.length ? el("span", { class: "n-warn", text: "!" }) : null);
     for (const p of portLayout(n)) {
       const used = linkFor(n.id, p.id) >= 0;
       const armed = S.connecting && S.connecting.node === n.id && S.connecting.port === p.id;
@@ -566,13 +974,16 @@ function renderNodes() {
       box.append(el("div", {
         class: `port ${used ? "used" : ""} ${armed ? "armed" : ""} ${compatible ? "compatible" : ""}`,
         style: `left:${p.dx}px;top:${p.dy}px`, dataset: { node: n.id, port: p.id },
-        title: `${p.label || p.id} (${p.kind})${used ? " · Connected" : " · Available"}`,
+        title: `${p.label || p.id}${used ? " · connected" : " · free"}`,
       }));
-      box.append(el("div", { class: `port-label ${p.side < 0 ? "above" : "below"}`, style: `left:${p.dx}px;top:${p.dy}px`, text: p.label || p.id }));
+      if (used && n.recipe === "switch") box.append(el("div", { class: "port-num", style: `left:${p.dx}px;top:${p.dy}px`, text: portNumber(p.id) }));
     }
     layer.append(box);
   }
-  $("#blank-hint").hidden = S.draft.nodes.length > 0;
+  const blank = $("#blank-hint");
+  blank.hidden = S.draft.nodes.length > 0;
+  if (!blank.hidden && !blank.childElementCount) blank.replaceChildren(emptyState());
+  else if (blank.hidden) blank.replaceChildren();
 }
 function portSpec(ref) {
   const n = ref && nodeById(ref.node);
@@ -607,53 +1018,154 @@ function renderEdges() {
     g.append(grp);
   });
 }
+function driftSummary(drift) {
+  const kinds = [...drift.nodes.values()];
+  const off = kinds.filter((v) => v === "new").length, changed = kinds.filter((v) => v === "changed").length;
+  const parts = [];
+  if (off) parts.push(`${off} off`);
+  if (changed) parts.push(`${changed} changed`);
+  if (drift.removed.length) parts.push(`${drift.removed.length} removed`);
+  if (drift.links) parts.push(`${drift.links} link${drift.links === 1 ? "" : "s"}`);
+  return parts.join(", ");
+}
 function renderChrome() {
   const dirty = isDirty();
-  $("#dirty-dot").hidden = !dirty;
-  $("#save-btn").hidden = !dirty;
-  $("#saved-pill").hidden = dirty;
+  $("#dirty-mark").hidden = !dirty;
+  const saveBtn = $("#save-btn");
+  saveBtn.disabled = !dirty;
+  saveBtn.title = dirty ? "Save the lab definition on the server (Ctrl+S)" : "The saved lab matches this draft";
   const name = $("#lab-name");
   if (document.activeElement !== name) name.value = S.draft.name;
+  name.style.width = `${clamp(name.value.length + 3, 10, 48)}ch`;
   document.title = `${S.draft.name} — Virtual Lab Editor`;
   $("#undo-btn").disabled = !S.undo.length;
   $("#redo-btn").disabled = !S.redo.length;
+  document.querySelectorAll(".view-tab").forEach((b) => {
+    const on = b.dataset.view === S.ui.view;
+    b.classList.toggle("active", on); b.setAttribute("aria-selected", String(on));
+  });
 
   const st = S.view?.state || "idle";
-  const pill = $("#run-pill");
-  const label = { idle: "Stopped", applying: "Applying…", running: "Running", stopping: "Stopping…", failed: "Failed" }[st] || st;
-  pill.textContent = label;
-  pill.className = `pill ${st === "running" ? "running" : st === "failed" ? "error" : st === "applying" || st === "stopping" ? "busy" : ""}`;
-  pill.title = S.view?.error || "";
+  const busy = st === "applying" || st === "stopping";
+  const hasApplied = !!S.applied;
+  const drift = computeDrift();
+  const total = S.draft.nodes.length;
+  const up = S.draft.nodes.filter((n) => isLive(n.id) && S.view?.nodes?.[n.id]?.phase === "running").length;
   const failedNode = S.draft.nodes.find((node) => S.view?.nodes?.[node.id]?.phase === "failed");
+  const chip = $("#lab-state");
+  const ops = S.view?.operation || [];
+  let text, tone = "off", title = "";
+  // Machines still coming up, counted by phase in startup order.
+  const coming = ["starting", "provisioning", "booting", "preparing"].map((p) => [p, S.draft.nodes.filter((n) => S.view?.nodes?.[n.id]?.phase === p).length]).filter(([, n]) => n)
+    .map(([p, n]) => `${p} ${n}`).join(" · ");
+  if (busy) {
+    text = st === "applying" ? `${up}/${total} up${coming ? ` · ${coming}` : " · applying"}` : "stopping"; tone = "busy";
+    title = [ops.map((o) => `${logNodeName(o.node)}: ${o.action}`).join("\n"),
+      S.draft.nodes.map((n) => [n, S.view?.nodes?.[n.id]]).filter(([, rt]) => STARTUP.has(rt?.phase)).map(([n, rt]) => `${n.name}: ${rt.phase} — ${rt.message || ""}`).join("\n")].filter(Boolean).join("\n\n");
+  }
+  else if (st === "failed" || failedNode) { text = failedNode ? `failed · ${failedNode.name}` : "failed"; tone = "err"; title = S.view?.error || "Inspect the failure"; }
+  else if (hasApplied) {
+    const pending = driftSummary(drift);
+    text = `running ${up}/${total}${coming ? ` · ${coming}` : pending ? ` · ${pending}` : ""}`; tone = coming ? "busy" : pending ? "warn" : "ok";
+    title = pending ? "The draft differs from the running lab. Review the plan." : "The running lab matches the draft";
+  } else { text = total ? "not running" : "empty"; title = total ? "Nothing is running. Start the lab or start single machines." : ""; }
+  $("#lab-state-text").textContent = text;
+  chip.className = `lab-state tone-${tone}`;
+  chip.title = title;
+  chip.onclick = failedNode ? () => inspectFailure(failedNode.id) : (hasApplied ? drift.any : total) ? planAndApply : null;
+  chip.disabled = !chip.onclick;
+
   const failureButton = $("#failure-btn");
   failureButton.hidden = !failedNode;
-  failureButton.onclick = failedNode ? () => openInspector(failedNode.id, "Runtime") : null;
-  const drift = computeDrift();
-  const driftPill = $("#drift-pill");
-  const hasApplied = !!S.applied;
-  driftPill.hidden = !(hasApplied && drift.any);
-  if (drift.any) {
-    const parts = [];
-    const nn = [...drift.nodes.values()];
-    if (nn.filter((v) => v === "new").length) parts.push(`${nn.filter((v) => v === "new").length} new`);
-    if (nn.filter((v) => v === "changed").length) parts.push(`${nn.filter((v) => v === "changed").length} changed`);
-    if (drift.removed.length) parts.push(`${drift.removed.length} removed`);
-    if (drift.links) parts.push(`${drift.links} link change${drift.links === 1 ? "" : "s"}`);
-    driftPill.textContent = `Draft differs · ${parts.join(", ")}`;
-    driftPill.title = drift.removed.length ? `Running but removed from draft: ${drift.removed.map((n) => n.name).join(", ")}` : "Click to review the plan";
-  }
-  const busy = st === "applying" || st === "stopping";
+  failureButton.onclick = failedNode ? () => inspectFailure(failedNode.id) : null;
   const applyBtn = $("#apply-btn");
-  applyBtn.querySelector("span").textContent = hasApplied && st !== "idle" ? (drift.any ? "Apply Changes" : "Re-plan") : "Run Lab";
-  applyBtn.disabled = busy;
-  $("#stop-btn").hidden = !(st === "running" || st === "applying" || st === "failed");
-  $("#stop-btn").disabled = st === "stopping";
-  const ops = S.view?.operation || [];
-  if (busy && ops.length) setStatus(ops.map((o) => `${o.node}: ${o.action}${o.detail ? ` (${o.detail})` : ""}`).join(" · "));
-  else if (failedNode) setStatus(`${failedNode.name} failed`);
-  else if (S.view?.error) setStatus(`Error: ${S.view.error}`);
-  else setStatus(`${S.draft.nodes.length} node${S.draft.nodes.length === 1 ? "" : "s"}, ${S.draft.links.length} link${S.draft.links.length === 1 ? "" : "s"}`);
+  const label = !hasApplied ? "Start lab" : drift.any ? "Apply changes" : "In sync";
+  applyBtn.querySelector("span").textContent = label;
+  applyBtn.disabled = busy || !total && !hasApplied || (hasApplied && !drift.any);
+  applyBtn.title = !hasApplied ? "Review the plan and start every machine (A)" : drift.any ? "Review the plan for the pending changes (A)" : "The running lab matches the draft";
+  const stopBtn = $("#stop-btn");
+  stopBtn.hidden = !(hasApplied || st === "running" || st === "applying" || st === "failed");
+  stopBtn.disabled = st === "stopping";
+  const comingUp = S.draft.nodes.map((n) => [n, S.view?.nodes?.[n.id]]).filter(([, rt]) => STARTUP.has(rt?.phase));
+  if (comingUp.length) setStatus(comingUp.map(([n, rt]) => `${n.name}: ${rt.message || rt.phase}`).join(" · "));
+  else if (busy && ops.length) setStatus(ops.map((o) => `${logNodeName(o.node)}: ${o.action}`).join(" · "));
+  else if (failedNode) setStatus(`${failedNode.name} failed: ${S.view?.nodes?.[failedNode.id]?.message || ""}`);
+  else if (S.view?.error) setStatus(`error: ${S.view.error}`);
+  else {
+    const machines = S.draft.nodes.filter((n) => !isInfra(recipeOf(n))).length;
+    setStatus(`${machines} machine${machines === 1 ? "" : "s"} · ${total - machines} network/service · ${S.draft.links.length} link${S.draft.links.length === 1 ? "" : "s"}`);
+  }
 }
+function setView(view) {
+  if (view !== "machines" && view !== "topology" && view !== "console") return;
+  if (S.ui.view === "console" && view !== "console") leaveConsole();
+  S.ui.view = view;
+  saveUI();
+  $("#view-machines").hidden = view !== "machines";
+  $("#view-topology").hidden = view !== "topology";
+  $("#view-console").hidden = view !== "console";
+  $("#work").classList.toggle("in-console", view === "console");
+  if (view !== "topology") cancelConnect();
+  else if (S.fitPending) { S.fitPending = false; fitView(); } else applyCam();
+  if (view === "console") syncConsole();
+  renderChrome();
+}
+function saveUI() { try { if (S.ui.view !== "console") localStorage.setItem(UI_KEY, JSON.stringify({ view: S.ui.view })); } catch (_) {} }
+// Select one machine and bring it into view in whichever view is showing.
+function focusMachine(id) {
+  if (!nodeById(id)) return;
+  S.sel.nodes = new Set([id]); S.sel.link = -1;
+  renderAll();
+  if (S.ui.view === "machines") document.querySelector(`#machines tr[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
+  else {
+    const n = nodeById(id), r = stage.getBoundingClientRect();
+    const cx = (n.x + nodeWidth(n) / 2) * S.cam.k + S.cam.x, cy = (n.y + NODE_H / 2) * S.cam.k + S.cam.y;
+    if (cx < 40 || cy < 40 || cx > r.width - 40 || cy > r.height - 40) { S.cam.x += r.width / 2 - cx; S.cam.y += r.height / 2 - cy; applyCam(); }
+  }
+}
+function inspectFailure(id) { openInspector(id, "Runtime"); }
+// Double-click or O: use the machine if it is up, otherwise edit it.
+function activateMachine(id) {
+  const s = primarySurface(id);
+  if (s) openSurface(id, s);
+  else if (STARTUP.has(S.view?.nodes?.[id]?.phase)) watchMachine(id);
+  else openInspector(id, null, { focusName: true });
+}
+// Follow a machine in the console view before it has a display or terminal.
+function watchMachine(id) {
+  CON.node = id; CON.surface = CON.last[id] || "";
+  if (S.ui.view !== "console") setView("console"); else syncConsole();
+}
+function moveSelection(delta) {
+  const rows = [...document.querySelectorAll("#machines tr[data-id]")].map((tr) => tr.dataset.id);
+  if (!rows.length) return;
+  const current = S.sel.nodes.size === 1 ? rows.indexOf([...S.sel.nodes][0]) : -1;
+  const next = delta === "first" ? 0 : delta === "last" ? rows.length - 1 : current < 0 ? (delta > 0 ? 0 : rows.length - 1) : clamp(current + delta, 0, rows.length - 1);
+  focusMachine(rows[next]);
+}
+$("#machines").addEventListener("click", (e) => {
+  const tr = e.target.closest("tr[data-id]");
+  if (!tr) { if (!e.target.closest("button, a, input")) { S.sel.nodes.clear(); renderAll(); } return; }
+  const id = tr.dataset.id;
+  if (e.ctrlKey || e.metaKey) { if (S.sel.nodes.has(id)) S.sel.nodes.delete(id); else S.sel.nodes.add(id); }
+  else if (e.shiftKey && S.sel.nodes.size) {
+    const rows = [...document.querySelectorAll("#machines tr[data-id]")].map((row) => row.dataset.id);
+    const a = rows.indexOf([...S.sel.nodes].at(-1)), b = rows.indexOf(id);
+    for (let i = Math.min(a, b); i <= Math.max(a, b); i++) if (i >= 0) S.sel.nodes.add(rows[i]);
+  } else S.sel.nodes = new Set([id]);
+  S.sel.link = -1;
+  renderAll();
+});
+$("#machines").addEventListener("dblclick", (e) => {
+  const tr = e.target.closest("tr[data-id]");
+  if (tr && !e.target.closest("button")) activateMachine(tr.dataset.id);
+});
+$("#machines").addEventListener("contextmenu", (e) => {
+  const tr = e.target.closest("tr[data-id]");
+  if (!tr) return;
+  e.preventDefault();
+  openNodeMenu(tr.dataset.id, e.clientX, e.clientY);
+});
 
 // ---------------------------------------------------------------- canvas interaction
 const ghost = $("#ghost-edge");
@@ -684,7 +1196,7 @@ function tryConnect(target) {
 }
 
 stage.addEventListener("pointerdown", (e) => {
-  if (e.target.closest(".win") || e.button === 2) return;
+  if (e.target.closest(".win, .blank") || e.button === 2) return;
   stage.focus({ preventScroll: true });
   const portEl = e.target.closest(".port");
   const nodeEl = e.target.closest(".node");
@@ -774,7 +1286,7 @@ function endDrag(e) {
     S.undo.push(d.snapshot); S.redo.length = 0;
     draftChanged();
   } else if (d.kind === "nodes" && d.dbl && e.type === "pointerup") {
-    openInspector(d.id);
+    activateMachine(d.id);
   } else if (d.kind === "connect" && d.moved) {
     const target = document.elementFromPoint(e.clientX, e.clientY)?.closest(".port");
     if (target) tryConnect({ node: target.dataset.node, port: target.dataset.port });
@@ -789,9 +1301,9 @@ function endDrag(e) {
 stage.addEventListener("pointerup", endDrag);
 stage.addEventListener("pointercancel", endDrag);
 stage.addEventListener("dblclick", (e) => {
-  // Fallback for synthetic or retained-target double-clicks; openInspector focuses an already open panel.
+  // Fallback for synthetic or retained-target double-clicks; opening a surface twice only focuses it.
   const nodeEl = e.target.closest(".node");
-  if (nodeEl && nodeEl.isConnected && !e.target.closest(".win, .n-acts, .port")) openInspector(nodeEl.dataset.id);
+  if (nodeEl && nodeEl.isConnected && !e.target.closest(".win, .port")) activateMachine(nodeEl.dataset.id);
 });
 stage.addEventListener("contextmenu", (e) => {
   if (e.target.closest(".win")) return;
@@ -811,14 +1323,6 @@ stage.addEventListener("wheel", (e) => {
     S.cam.x -= e.deltaX; S.cam.y -= e.deltaY; applyCam();
   }
 }, { passive: false });
-stage.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("application/x-lab-recipe")) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } });
-stage.addEventListener("drop", (e) => {
-  const id = e.dataTransfer.getData("application/x-lab-recipe");
-  if (!id) return;
-  e.preventDefault();
-  const p = toWorld(e.clientX, e.clientY);
-  addNode(id, p.x, p.y);
-});
 
 // ---------------------------------------------------------------- node context menu
 const nodeMenu = $("#node-menu");
@@ -832,12 +1336,13 @@ function duplicateNode(id) {
   mutate((d) => d.nodes.push(node));
   S.sel.nodes = new Set([node.id]); S.sel.link = -1;
   renderAll();
-  toast(`Duplicated ${src.name} (links are not copied).`);
+  toast(`Duplicated ${src.name}. Links are not copied.`);
 }
 function startConnectFrom(id) {
   const n = nodeById(id);
   const free = n && portLayout(n).find((p) => linkFor(id, p.id) < 0);
-  if (!free) { toast("All ports on this node are connected.", "err"); return; }
+  if (!free) { toast("All ports on this machine are connected.", "err"); return; }
+  setView("topology");
   S.connecting = { node: id, port: free.id }; stage.classList.add("connecting");
   renderNodes();
   setStatus(`Connecting ${n.name} · ${free.label || free.id}: click a compatible port or node, Esc to cancel.`);
@@ -853,19 +1358,23 @@ function nodeMenuItems(id) {
   const n = nodeById(id);
   const r = recipeOf(n);
   const rt = S.view?.nodes?.[id];
-  const items = [{ label: "Properties", key: "Enter", run: () => openInspector(id) }];
-  if (rt?.phase === "failed") items.push({ label: "Inspect failure", danger: true, run: () => openInspector(id, "Runtime") });
+  const live = isLive(id), busy = labBusy();
+  const items = [{ label: "Edit details", key: "Enter", run: () => openInspector(id, null, { focusName: true }) }];
+  if (rt?.phase === "failed") items.push({ label: "Inspect failure", danger: true, run: () => inspectFailure(id) });
   const surfaces = rt?.surfaces || [];
   if (surfaces.length) {
     items.push("-");
     for (const s of surfaces) items.push({ label: `Open ${surfaceLabel(s).toLowerCase()}${s.name ? ` · ${s.name}` : ""}`, icon: surfaceIcon(s), run: () => openSurface(id, s) });
   }
+  items.push("-");
+  if (!busy && !live && r && !r.blocked) items.push({ label: "Start", key: "P", run: () => power("start", [id]) });
+  if (!busy && live) items.push({ label: "Stop", key: "P", run: () => power("stop", [id]) }, { label: "Rebuild", run: () => power("restart", [id]) });
   if (rt) items.push({ label: "View logs", icon: ICONS.log, run: () => openLogs(id) });
   items.push("-");
   if (r?.fields?.some((f) => f.key === "software")) items.push({ label: "Add software…", run: () => openLibrary(id) });
-  if (portLayout(n).some((p) => linkFor(id, p.id) < 0)) items.push({ label: "Connect…", run: () => startConnectFrom(id) });
+  if (portLayout(n).some((p) => linkFor(id, p.id) < 0)) items.push({ label: "Connect in topology…", run: () => startConnectFrom(id) });
   items.push({ label: "Duplicate", run: () => duplicateNode(id) });
-  items.push("-", { label: "Remove node", key: "Del", danger: true, run: () => removeNodeById(id) });
+  items.push("-", { label: "Delete machine", key: "Del", danger: true, run: () => removeNodeById(id) });
   return items.filter((it, i, a) => it !== "-" || (i > 0 && a[i - 1] !== "-" && i < a.length - 1));
 }
 function openNodeMenu(id, cx, cy) {
@@ -894,7 +1403,7 @@ function openNodeMenu(id, cx, cy) {
 function openNodeMenuForSelection() {
   if (S.sel.nodes.size !== 1) return false;
   const id = [...S.sel.nodes][0];
-  const box = $(`.node[data-id="${CSS.escape(id)}"]`)?.getBoundingClientRect();
+  const box = (S.ui.view === "topology" ? $(`.node[data-id="${CSS.escape(id)}"]`) : $(`#machines tr[data-id="${CSS.escape(id)}"] .c-name`))?.getBoundingClientRect();
   if (!box) return false;
   openNodeMenu(id, box.left + Math.min(24, box.width / 2), box.bottom - 8);
   return true;
@@ -905,7 +1414,7 @@ function closeNodeMenu(restoreFocus = true) {
   nodeMenu.replaceChildren();
   delete nodeMenu.dataset.node;
   const back = nodeMenuReturn; nodeMenuReturn = null;
-  if (restoreFocus) (back?.isConnected ? back : stage).focus?.({ preventScroll: true });
+  if (restoreFocus) (back?.isConnected ? back : S.ui.view === "topology" ? stage : $("#machines")).focus?.({ preventScroll: true });
 }
 document.addEventListener("keydown", (e) => {
   if (nodeMenu.hidden) return;
@@ -927,91 +1436,54 @@ document.addEventListener("keydown", (e) => {
   } else e.stopPropagation();
 }, true);
 document.addEventListener("pointerdown", (e) => { if (!nodeMenu.hidden && !nodeMenu.contains(e.target)) closeNodeMenu(false); }, true);
-document.addEventListener("contextmenu", (e) => { if (!nodeMenu.hidden && !nodeMenu.contains(e.target) && !e.target.closest?.(".node")) closeNodeMenu(false); }, true);
+document.addEventListener("contextmenu", (e) => { if (!nodeMenu.hidden && !nodeMenu.contains(e.target) && !e.target.closest?.(".node, tr[data-id]")) closeNodeMenu(false); }, true);
 nodeMenu.addEventListener("contextmenu", (e) => e.preventDefault());
 stage.addEventListener("wheel", () => closeNodeMenu(false), { passive: true });
 window.addEventListener("resize", () => closeNodeMenu(false));
 window.addEventListener("blur", () => closeNodeMenu(false));
 
-function typingTarget(t) { return t && (t.closest("input, textarea, select, [contenteditable], .term, .display") != null); }
-document.addEventListener("keydown", (e) => {
-  if (!$("#library-back").hidden) { if (e.key === "Escape") closeLibrary(); return; }
-  if (!$("#modal-back").hidden) return;
-  if (typingTarget(e.target)) return;
-  const mod = e.ctrlKey || e.metaKey;
-  if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); save(); return; }
-  if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
-  if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
-  if (mod && e.key.toLowerCase() === "a") { e.preventDefault(); S.sel.nodes = new Set(S.draft.nodes.map((n) => n.id)); renderAll(); return; }
-  if (mod) return;
-  if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) { if (openNodeMenuForSelection()) e.preventDefault(); return; }
-  if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); removeSelection(); return; }
-  if (e.key === "Escape") { cancelConnect(); S.sel.nodes.clear(); S.sel.link = -1; renderAll(); return; }
-  if (e.key === " " && !spaceDown) { spaceDown = true; stage.classList.add("tool-pan"); e.preventDefault(); return; }
-  const k = e.key.toLowerCase();
-  if (k === "v") setTool("select");
-  else if (k === "h") setTool("pan");
-  else if (k === "c") setTool("connect");
-  else if (k === "f") fitView();
-  else if (k === "l") { e.preventDefault(); openLibrary(); }
-  else if (k === "enter" && S.sel.nodes.size === 1) openInspector([...S.sel.nodes][0]);
-});
-document.addEventListener("keyup", (e) => {
-  if (e.key === " ") { spaceDown = false; stage.classList.toggle("tool-pan", S.tool === "pan"); }
-});
-
-// ---------------------------------------------------------------- window manager
-const WM = {
-  wins: new Map(), z: 10,
-  open(id, { title, icon, width = 460, height = 380, x, y, build, onClose }) {
-    if (this.wins.has(id)) { const w = this.wins.get(id); this.focus(w); w.el.classList.remove("minimised"); return w; }
-    const node = $("#tpl-window").content.firstElementChild.cloneNode(true);
-    const host = $("#windows"), r = host.getBoundingClientRect();
-    const n = this.wins.size;
-    const px = x ?? clamp(r.width - width - 24 - n * 28, 16, Math.max(16, r.width - width - 16));
-    const py = y ?? clamp(24 + n * 28, 16, Math.max(16, r.height - 160));
-    Object.assign(node.style, { left: `${px}px`, top: `${py}px`, width: `${width}px`, height: `${height}px` });
-    node.querySelector(".win-icon").innerHTML = icon || ICONS.gear;
-    node.querySelector(".win-title").textContent = title;
-    const w = { id, el: node, body: node.querySelector(".win-body"), onClose, setTitle: (t) => { node.querySelector(".win-title").textContent = t; } };
-    node.querySelector(".win-close").onclick = () => this.close(id);
-    node.querySelector(".win-min").onclick = () => node.classList.toggle("minimised");
-    node.querySelector(".win-max").onclick = () => {
-      if (w.restore) { Object.assign(node.style, w.restore); w.restore = null; }
-      else {
-        w.restore = { left: node.style.left, top: node.style.top, width: node.style.width, height: node.style.height };
-        const hr = host.getBoundingClientRect();
-        Object.assign(node.style, { left: "8px", top: "8px", width: `${hr.width - 16}px`, height: `${hr.height - 16}px` });
-      }
-      node.classList.remove("minimised");
-    };
-    node.addEventListener("pointerdown", () => this.focus(w), true);
-    dragHandle(node.querySelector(".win-head"), node, "move");
-    dragHandle(node.querySelector(".win-resize"), node, "resize");
-    host.append(node);
-    this.wins.set(id, w);
-    this.focus(w);
-    build?.(w);
-    return w;
-  },
-  focus(w) {
-    for (const o of this.wins.values()) o.el.classList.toggle("focused", o === w);
-    w.el.style.zIndex = ++this.z;
-  },
-  close(id) {
-    const w = this.wins.get(id);
-    if (!w) return;
-    this.wins.delete(id);
-    try { w.onClose?.(); } catch (_) {}
-    w.el.remove();
-  },
-};
-// Explicit "Full screen" for a surface window. Uses the native Fullscreen API on the window element and,
+// ---------------------------------------------------------------- console panes
+// A machine's surfaces open in place in the console view, one pane per surface.
+// Terminal and browser panes stay connected while another tab shows; a display
+// stops streaming until it is shown again.
+const CON = { node: "", surface: "", last: {}, sessions: new Map() };
+const conBody = $("#console-body");
+const sessionKey = (nodeId, surfaceId) => `surface:${nodeId}:${surfaceId}`;
+function mountSurface(id, { build }) {
+  const body = el("div", { class: "pane-body" });
+  const pane = el("div", { class: "pane" }, body);
+  conBody.append(pane);
+  const w = { id, el: pane, body, shown: true, onClose: null, onShow: null, onHide: null, focus: null, fullscreen: null, dropChord: null };
+  CON.sessions.set(id, w);
+  build(w);
+  return w;
+}
+function showSession(w) {
+  if (w.shown) return;
+  w.shown = true; w.el.hidden = false;
+  try { w.onShow?.(); } catch (_) {}
+}
+function hideSession(w) {
+  if (!w.shown) return;
+  if (w.fullscreen?.active()) w.fullscreen.exit();
+  w.shown = false; w.el.hidden = true;
+  try { w.onHide?.(); } catch (_) {}
+}
+function disposeSession(id) {
+  const w = CON.sessions.get(id);
+  if (!w) return;
+  CON.sessions.delete(id);
+  try { w.onClose?.(); } catch (_) {}
+  w.el.remove();
+}
+// Explicit "Full screen" for a surface pane. Uses the native Fullscreen API on the pane element and,
 // where the API is unavailable or the request is refused (for example inside a frame without
 // allowfullscreen), fills the browser viewport instead, leaving that mode with Escape. While active the
 // window carries .is-fullscreen, which hides window-manager chrome and anything marked .fs-hide; the
 // surface supplies its own minimal controls. Window maximise is separate and keeps its own geometry.
-function surfaceFullscreen(w, { onChange } = {}) {
+// keepEscape leaves Escape to the guest (a 3270 uses it as CLEAR): the browser then needs a held Escape,
+// and the fallback mode is left with the pane's own control or Ctrl+Alt+F.
+function surfaceFullscreen(w, { onChange, keepEscape = false } = {}) {
   let pseudo = false, busy = false;
   const native = () => !!document.fullscreenElement && document.fullscreenElement === w.el;
   const active = () => native() || pseudo;
@@ -1023,7 +1495,7 @@ function surfaceFullscreen(w, { onChange } = {}) {
     if (on !== last) { last = on; onChange?.(on); }
   };
   const onKey = (e) => {
-    if (!pseudo || e.key !== "Escape") return;
+    if (!pseudo || keepEscape || e.key !== "Escape") return;
     e.preventDefault(); e.stopPropagation();
     leavePseudo();
   };
@@ -1031,11 +1503,12 @@ function surfaceFullscreen(w, { onChange } = {}) {
   const leavePseudo = () => { pseudo = false; document.removeEventListener("keydown", onKey, true); sync(); };
   const enter = async () => {
     if (busy || active()) return;
-    WM.focus(w);
-    w.el.classList.remove("minimised");
     if (!document.fullscreenEnabled || typeof w.el.requestFullscreen !== "function") { enterPseudo(); return; }
     busy = true;
-    try { await w.el.requestFullscreen({ navigationUI: "hide" }); }
+    try {
+      await w.el.requestFullscreen({ navigationUI: "hide" });
+      if (keepEscape) navigator.keyboard?.lock?.(["Escape"]).catch(() => {});
+    }
     catch (_) { if (!native() && w.el.isConnected) enterPseudo(); }
     finally { busy = false; sync(); }
   };
@@ -1059,74 +1532,340 @@ function surfaceFullscreen(w, { onChange } = {}) {
     },
   };
 }
-function dragHandle(handle, win, mode) {
-  handle.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0 || e.target.closest("button")) return;
-    e.preventDefault();
-    const host = $("#windows").getBoundingClientRect();
-    const r = win.getBoundingClientRect();
-    const sx = e.clientX, sy = e.clientY;
-    handle.setPointerCapture(e.pointerId);
-    const move = (ev) => {
-      if (mode === "move") {
-        win.style.left = `${clamp(r.left - host.left + ev.clientX - sx, -r.width + 80, host.width - 80)}px`;
-        win.style.top = `${clamp(r.top - host.top + ev.clientY - sy, 0, host.height - 40)}px`;
-      } else {
-        win.style.width = `${Math.max(280, r.width + ev.clientX - sx)}px`;
-        win.style.height = `${Math.max(120, r.height + ev.clientY - sy)}px`;
-      }
-    };
-    const up = () => { handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", up); };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", up);
-  });
+// ---------------------------------------------------------------- detail panel
+// Docked beside the active view. Every edit goes straight to the draft (undo
+// with Ctrl+Z); the lab only changes when the plan is applied.
+const detail = $("#detail");
+const PANEL = { ids: "", sig: "", packageSearch: {}, win: { body: detail } };
+
+function resetPackageSearch() {
+  for (const search of Object.values(PANEL.packageSearch)) { clearTimeout(search.timer); search.ctrl?.abort(); search.seq++; }
+  PANEL.packageSearch = {};
 }
-
-// ---------------------------------------------------------------- inspector
-const inspectors = new Map(); // nodeId -> {win, staged, tab, render}
-
-function openInspector(nodeId, tab) {
-  const node = nodeById(nodeId);
-  if (!node) return;
-  const wid = `inspect:${nodeId}`;
-  const existing = inspectors.get(nodeId);
-  if (existing) {
-    WM.open(wid, {});
-    if (tab) { existing.tab = tab; existing.render(); }
+function closeDetail() {
+  S.sel.nodes.clear(); S.sel.link = -1;
+  renderAll();
+}
+function openInspector(nodeId, section, { focusName = false } = {}) {
+  if (!nodeById(nodeId)) return;
+  focusMachine(nodeId);
+  renderDetail(true);
+  if (section) {
+    const target = [...detail.querySelectorAll("[data-sec]")].find((s) => s.dataset.sec === section);
+    target?.scrollIntoView({ block: "start" });
+    target?.classList.add("flash");
+    setTimeout(() => target?.classList.remove("flash"), 1200);
+  } else if (focusName) { const name = detail.querySelector('[data-key="name"]'); name?.focus(); name?.select(); }
+}
+function renderInspector() { renderDetail(true); }
+function detailSig(ids) {
+  // The console line changes constantly and is updated in place, so it is not a reason to rebuild the panel.
+  return JSON.stringify([ids, ids.map((id) => [nodeById(id), { ...S.view?.nodes?.[id], activity: !!S.view?.nodes?.[id]?.activity }, isLive(id), S.applied?.nodes?.find((n) => n.id === id) || null]),
+    S.view?.state, S.draft.links, S.draft.nodes.map((n) => [n.id, n.name, n.recipe, n.config?.role])]);
+}
+function renderDetail(force = false) {
+  const ids = [...S.sel.nodes].filter((id) => nodeById(id));
+  const key = ids.join("\n");
+  if (!ids.length) {
+    if (!detail.hidden) { detail.hidden = true; detail.replaceChildren(); PANEL.ids = ""; PANEL.sig = ""; resetPackageSearch(); }
     return;
   }
-  const st = { staged: stageFrom(node), tab: tab || "General" };
-  WM.open(wid, {
-    title: `Node Properties — ${node.name}`, icon: ICONS.gear, width: 480, height: 470,
-    build: (w) => { st.win = w; st.render = () => renderInspector(nodeId, st); st.render(); },
-    onClose: () => {
-      inspectors.delete(nodeId);
-      for (const search of Object.values(st.packageSearch || {})) { clearTimeout(search.timer); search.ctrl?.abort(); search.seq++; }
-    },
-  });
-  inspectors.set(nodeId, st);
-}
-function inspectorSig(node) {
-  return JSON.stringify([node, S.view?.nodes?.[node.id] || null, computeDrift().nodes.get(node.id) || "", !!S.applied,
-    S.draft.nodes.map((n) => [n.id, n.name, n.recipe])]);
-}
-function stageFrom(node) { return { name: node.name, config: clone(node.config || {}), media: clone(node.media || {}) }; }
-function refreshInspectors() {
-  for (const [id, st] of inspectors) {
-    const node = nodeById(id);
-    if (!node) { WM.close(`inspect:${id}`); continue; }
-    // Staged edits survive; re-render only when inputs to this panel changed so open controls are not disturbed.
-    const sig = inspectorSig(node);
-    if (sig !== st.sig) st.render();
+  const sig = detailSig(ids);
+  if (!force && !detail.hidden && sig === PANEL.sig) return;
+  if (key !== PANEL.ids) resetPackageSearch();
+  const same = key === PANEL.ids;
+  PANEL.ids = key; PANEL.sig = sig;
+  const active = document.activeElement;
+  const focusKey = same && active && detail.contains(active) ? active.dataset.key : null;
+  const scroll = same ? detail.querySelector(".d-scroll")?.scrollTop : 0;
+  detail.hidden = false;
+  detail.replaceChildren(...(ids.length === 1 ? detailForNode(nodeById(ids[0])) : detailForMany(ids)));
+  if (scroll) detail.querySelector(".d-scroll").scrollTop = scroll;
+  if (focusKey) {
+    const f = detail.querySelector(`[data-key="${CSS.escape(focusKey)}"]`);
+    if (f) { f.focus(); if (f.setSelectionRange && /^(text|search|textarea)$/.test(f.type)) { const n = f.value.length; f.setSelectionRange(n, n); } }
   }
 }
-function fieldGroups(r) {
-  const groups = ["General"];
-  for (const f of r?.fields || []) { const g = f.group || "General"; if (!groups.includes(g)) groups.push(g); }
-  if (r?.media?.length) groups.push("Media");
-  groups.push("Runtime");
-  return groups;
+function editNode(id, fn) { mutate((d) => { const n = nodeById(id, d); if (n) fn(n); }); }
+function detailForMany(ids) {
+  const nodes = ids.map((id) => nodeById(id));
+  const live = nodes.filter((n) => isLive(n.id)), off = nodes.filter((n) => !isLive(n.id));
+  return [
+    el("div", { class: "d-head" }, el("div", { class: "d-title" }, el("b", { text: `${nodes.length} machines selected` })),
+      el("button", { class: "icon-btn small", title: "Clear selection (Esc)", text: "✕", onclick: closeDetail })),
+    el("div", { class: "d-scroll" },
+      el("div", { class: "d-acts" },
+        el("button", { class: "btn small", disabled: !off.length || labBusy(), text: `Start ${off.length || ""}`.trim(), onclick: () => power("start", off.map((n) => n.id)) }),
+        el("button", { class: "btn small", disabled: !live.length || labBusy(), text: `Stop ${live.length || ""}`.trim(), onclick: () => power("stop", live.map((n) => n.id)) }),
+        el("button", { class: "btn small danger", text: "Delete", onclick: () => removeSelection() })),
+      el("ul", { class: "d-list" }, nodes.map((n) => el("li", {}, badgeEl(recipeOf(n)), el("span", { text: n.name }),
+        el("button", { class: "act", text: "Only", title: `Select only ${n.name}`, onclick: () => focusMachine(n.id) }))))),
+  ];
 }
+function detailForNode(node) {
+  const id = node.id;
+  const r = recipeOf(node);
+  const drift = computeDrift();
+  const st = machineState(node, drift);
+  const running = S.applied?.nodes?.find((n) => n.id === id) || null;
+  const net = networkOf(node);
+  const missing = missingMedia(node);
+
+  const name = fieldInput("text", node.name, (v) => { const next = v.trim() || id; if (next !== node.name) editNode(id, (n) => { n.name = next; }); }, "name");
+  name.classList.add("d-name");
+  name.setAttribute("aria-label", "Machine name");
+  const head = el("div", { class: "d-head" }, badgeEl(r, "big"),
+    el("div", { class: "d-title" }, name,
+      el("div", { class: "d-os" }, r ? r.title : `Unknown system “${node.recipe}”`, provenEl(r), releaseYear(r) !== null ? el("span", { class: "dim", text: ` · ${releaseYear(r)}` }) : null,
+        r?.group && r.group !== r.title ? el("span", { class: "dim", text: ` · ${r.group}` }) : null)),
+    el("button", { class: "icon-btn small", title: "Close (Esc)", "aria-label": "Close details", text: "✕", onclick: closeDetail }));
+
+  const status = el("div", { class: `d-status tone-${st.tone}` },
+    el("div", { class: "d-phase" }, el("span", { class: "dot" }), el("b", { text: st.label }), st.phase === "stopped" ? null : elapsedEl(st.since),
+      st.rt?.address ? el("span", { class: "mono addr", title: st.rt.addressObserved ? "Observed on the switch" : "Configured", text: st.rt.address }) : null),
+    st.busy || st.phase === "failed" ? stageTrack(id, st, { labels: true }) : null,
+    st.rt?.message && st.phase !== "stopped" ? el("div", { class: "msg", text: st.rt.message }) : null,
+    st.phase === "stopped" ? null : activityEl(id, st, "d-activity"),
+    st.phase === "stopped" ? null : displayThumb(id));
+  const acts = el("div", { class: "d-acts" }, surfaceButtons(node, st, "btn small"),
+    powerButton(node, st, "btn small"),
+    st.live ? el("button", { class: "btn small", disabled: labBusy(), title: "Stop this machine and build it again from the draft", text: "Rebuild", onclick: () => power("restart", [id]) }) : null,
+    st.rt ? el("button", { class: "btn small", text: "Logs", title: `Open the log panel for ${node.name}`, onclick: () => openLogs(id) }) : null,
+    (r?.fields || []).some((f) => f.key === "software") ? el("button", { class: "btn small", text: "Add software…", onclick: () => openLibrary(id) }) : null);
+
+  const notes = [];
+  if (!r) notes.push(el("div", { class: "d-note err", text: "This system is not in the catalog on this host. The machine cannot start." }));
+  else if (r.blocked) notes.push(el("div", { class: "d-note err", text: `Unavailable on this host: ${typeof r.blocked === "string" ? r.blocked : "blocked"}` }));
+  if (st.phase === "failed") notes.push(el("div", { class: "d-note err" }, el("b", { text: "Start failed. " }), st.rt?.message || "",
+    st.activity ? el("div", { class: "last-line" }, "Last console line: ", el("span", { class: "mono", text: st.activity })) : null));
+  if (st.pending) notes.push(el("div", { class: "d-note warn" }, "The draft differs from the running machine. ", el("button", { class: "link", text: "Review plan", onclick: planAndApply })));
+  if (missing.length) notes.push(el("div", { class: "d-note warn" }, `Media needed: ${missing.map((m) => m.label || m.key).join(", ")}. `,
+    el("button", { class: "link", text: "Choose", onclick: () => openInspector(id, "Media") })));
+
+  const body = el("div", { class: "d-scroll" }, status, acts, notes);
+  const section = (title, rows, extra) => {
+    const sec = el("section", { class: "d-sec", dataset: { sec: title } }, el("h3", {}, title, extra || null), rows);
+    body.append(sec);
+    return sec;
+  };
+  const row = (label, control, { help, wide, changed, impact } = {}) => el("div", { class: `d-row ${wide ? "wide" : ""} ${changed ? "changed" : ""}` },
+    el("label", { class: "k", title: help || "" }, label, impact || null), el("div", { class: "v" }, control, help ? el("div", { class: "hint", text: help }) : null));
+
+  // Configuration groups, in catalog order. "Network" always carries the Ethernet attachment.
+  const groups = [];
+  for (const f of r?.fields || []) { const g = f.group || "General"; if (!groups.includes(g)) groups.push(g); }
+  const hasPorts = (r?.ports || []).length > 0;
+  if (hasPorts && !groups.includes("Network")) groups.splice(groups.includes("General") ? 1 : 0, 0, "Network");
+  for (const g of groups) {
+    const rows = [];
+    if (g === "Network" && hasPorts) rows.push(...networkRows(node, net, row));
+    for (const f of (r?.fields || []).filter((x) => (x.group || "General") === g)) {
+      if (node.recipe === "router" && f.key.startsWith("dhcp") && f.key !== "dhcp" && node.config.dhcp === false) continue;
+      const cur = effective(f, node.config);
+      const changed = !!running && JSON.stringify(cur) !== JSON.stringify(effective(f, running.config || {}));
+      const set = (v) => editNode(id, (n) => {
+        if (v === undefined || (v === "" && f.kind !== "string")) delete n.config[f.key]; else n.config[f.key] = v;
+      });
+      const wide = f.kind === "alpine-packages" || f.kind === "multiline" || f.kind === "packages";
+      let ctl;
+      if (f.kind === "alpine-packages") ctl = alpinePackagesControl(id, PANEL, f, cur, set, changed);
+      else if (f.key === "domain" && f.kind === "string") {
+        const opts = [{ value: "", label: "(none)" }, ...domainControllers(node).map((n) => ({ value: n.id, label: n.name }))];
+        if (cur && !opts.some((o) => o.value === cur)) opts.push({ value: cur, label: `${cur} (missing machine)` });
+        ctl = selectEl(opts, cur ?? "", (v) => set(v === "" ? undefined : v), f.key);
+      } else if (f.kind === "boolean") {
+        const inp = el("input", { type: "checkbox", "data-key": f.key });
+        inp.checked = !!cur;
+        inp.onchange = () => set(inp.checked);
+        ctl = el("label", { class: "toggle" }, inp, el("span"));
+      } else if (f.kind === "packages") {
+        ctl = el("div", { class: "package-options" }, (f.options || []).map((option) => {
+          const checkbox = el("input", { type: "checkbox", "data-key": `${f.key}:${option.value}` });
+          checkbox.checked = softwareSelection(cur).includes(option.value);
+          checkbox.onchange = () => {
+            const selected = new Set(softwareSelection(node.config.software));
+            if (checkbox.checked) selected.add(option.value); else selected.delete(option.value);
+            set(selected.size ? [...selected].sort() : undefined);
+          };
+          return el("label", {}, checkbox, option.label);
+        }), el("button", { class: "btn small", text: "Browse software…", onclick: () => openLibrary(id) }));
+      } else if (f.kind === "select") {
+        const opts = (f.options || []).map((o) => (typeof o === "object" ? o : { value: o, label: String(o) }));
+        ctl = selectEl(opts, cur, (v) => set(v), f.key);
+      } else if (f.kind === "number") {
+        ctl = fieldInput("number", cur ?? "", (v) => set(v === "" ? undefined : Number(v)), f.key);
+        if (f.min !== undefined) ctl.min = f.min;
+        if (f.max !== undefined) ctl.max = f.max;
+      } else if (f.kind === "multiline") {
+        ctl = multilineEl(`field-${f.key}`, typeof cur === "string" ? cur : cur == null ? "" : JSON.stringify(cur, null, 2), (v) => set(v === "" ? undefined : v), f);
+      } else ctl = fieldInput("text", cur ?? "", (v) => set(v), f.key);
+      rows.push(row(f.label || f.key, ctl, { help: f.help, wide, changed, impact: st.live ? impactBadge(f.impact) : null }));
+    }
+    if (rows.length) section(g === "General" ? "Configuration" : g, rows);
+  }
+
+  const slots = (r?.media || []).filter((m) => mediaVisible(m, r, node.config));
+  if (slots.length) {
+    section("Media", slots.map((m) => {
+      const override = node.media?.[m.key];
+      const ref = String(mediaReference(m, node.media));
+      const changed = !!running && ref !== String(mediaReference(m, running.media));
+      const setMedia = (v) => editNode(id, (n) => { n.media ??= {}; if (v === undefined) delete n.media[m.key]; else n.media[m.key] = v; });
+      return el("div", { class: `d-media ${changed ? "changed" : ""} ${ref ? "" : "missing"}` },
+        el("div", { class: "m-label", title: m.hint || "" }, m.key === "system" ? "Installation media" : (m.label || m.key),
+          !override && m.default ? el("span", { class: "tag", title: "Bound by the media library manifest on this host", text: "default" }) : null),
+        el("div", { class: "m-value" },
+          el("span", { class: "mono m-file", title: ref, text: ref ? ref.split("/").at(-1) : "not bound" }),
+          el("button", { class: "act", "data-key": `media:${m.key}`, text: ref ? "Change" : "Browse", onclick: async () => {
+            const picked = await pickMedia(node.recipe, m, ref);
+            if (picked !== undefined) setMedia(picked);
+          } }),
+          override ? el("button", { class: "act", text: m.default ? "Reset" : "Clear", title: m.default ? "Use the library default" : "Clear this selection", onclick: () => setMedia(undefined) }) : null));
+    }), el("span", { class: "n", text: `${slots.length - missing.length}/${slots.length} bound` }));
+  }
+
+  const rt = st.rt;
+  const runtime = [];
+  if (r?.hint) runtime.push(el("div", { class: "d-hint", text: r.hint }));
+  if (rt?.phase === "running" && net.kind === "linked") {
+    runtime.push(row("IPv4", el("span", { class: "mono", text: rt.address ? `${rt.address} (${rt.addressObserved ? "observed" : "configured"})` : "none reported" })));
+  }
+  const steps = historyList(id);
+  if (steps) runtime.push(steps);
+  if (rt?.log?.length) {
+    const lines = rt.log.join("\n");
+    runtime.push(el("pre", { class: `d-log ${st.phase === "failed" ? "err" : ""}`, tabindex: "0", text: rt.log.slice(st.phase === "failed" ? -24 : -8).join("\n") }),
+      el("div", { class: "d-acts" },
+        el("button", { class: "btn small", text: "Open logs", onclick: () => openLogs(id) }),
+        navigator.clipboard ? el("button", { class: "btn small", text: "Copy details", onclick: async () => {
+          try { await navigator.clipboard.writeText(lines); toast("Copied startup details."); } catch (err) { toast(err.message, "err"); }
+        } }) : null));
+  } else runtime.push(el("div", { class: "dim small", text: rt ? "No log entries yet." : "Not started. Phases, login hints and failures appear here." }));
+  section("Runtime", runtime);
+
+  body.append(el("div", { class: "d-foot" },
+    el("span", { class: "mono dim", title: "Machine ID · catalog system ID. The ID is also the DNS label on a router's lab.test domain.", text: `id ${id} · system ${node.recipe}` }),
+    el("div", { class: "spacer" }),
+    el("button", { class: "btn small", text: "Duplicate", onclick: () => duplicateNode(id) }),
+    el("button", { class: "btn small danger", text: "Delete machine", title: "Remove this machine from the draft (Del). Undo with Ctrl+Z.", onclick: () => removeNodeById(id) })));
+  return [head, body];
+}
+function switchNodes() { return S.draft.nodes.filter((n) => n.recipe === "switch"); }
+function freeSwitchPort(sw, def = S.draft) {
+  const used = new Set(def.links.flatMap((l) => [l.a, l.b]).filter((e) => e.node === sw.id).map((e) => e.port));
+  return (S.recipes.get("switch")?.ports || []).find((p) => !used.has(p.id))?.id;
+}
+// Move a machine's Ethernet adapter: "" unplugs it, "+new" adds a switch first.
+function attachTo(nodeId, target) {
+  const node = nodeById(nodeId);
+  const port = recipeOf(node)?.ports?.[0]?.id;
+  if (!node || !port) return;
+  mutate((d) => {
+    d.links = d.links.filter((l) => l.a.node !== nodeId && l.b.node !== nodeId);
+    if (!target) return;
+    let sw = nodeById(target, d);
+    if (target === "+new") {
+      sw = makeNode("switch", {}, d);
+      if (!sw) return;
+      const at = nodeById(nodeId, d);
+      sw.x = at.x; sw.y = at.y - NODE_H - 64;
+      d.nodes.push(sw);
+    }
+    const free = sw && freeSwitchPort(sw, d);
+    if (free) d.links.push({ a: { node: nodeId, port }, b: { node: sw.id, port: free } });
+  });
+}
+function networkRows(node, net, row) {
+  if (node.recipe === "switch") {
+    const candidates = S.draft.nodes.filter((n) => n.recipe !== "switch" && networkOf(n).kind === "free");
+    const add = selectEl([{ value: "", label: candidates.length ? "Attach a machine…" : "No unlinked machines" }, ...candidates.map((n) => ({ value: n.id, label: n.name }))], "", (v) => { if (v) attachTo(v, node.id); }, "attach");
+    add.disabled = !candidates.length;
+    return [
+      net.members.length ? el("ul", { class: "d-list" }, net.members.map((m) => el("li", {},
+        el("span", { class: "mono dim", text: `port ${portNumber(m.port)}` }), badgeEl(recipeOf(nodeById(m.other.node))),
+        el("button", { class: "link", text: nodeById(m.other.node)?.name || m.other.node, onclick: () => focusMachine(m.other.node) }),
+        el("button", { class: "act", text: "Unplug", onclick: () => attachTo(m.other.node, "") }))))
+        : el("div", { class: "dim small", text: "No machines are linked to this switch." }),
+      row("Attach", add),
+    ];
+  }
+  const opts = [{ value: "", label: "Not connected" }, ...switchNodes().map((s) => ({ value: s.id, label: s.name })), { value: "+new", label: "New switch" }];
+  const current = net.kind === "linked" ? net.far.node : "";
+  const live = S.applied?.links?.find((l) => l.a.node === node.id || l.b.node === node.id);
+  const liveSwitch = live ? (live.a.node === node.id ? live.b.node : live.a.node) : "";
+  const ctl = selectEl(opts, current, (v) => attachTo(node.id, v), "ethernet");
+  return [row("Ethernet", el("div", { class: "inline" }, ctl,
+    net.kind === "linked" ? el("span", { class: "mono dim", text: `port ${portNumber(net.far.port)}` }) : null),
+    { changed: isLive(node.id) && liveSwitch !== current, impact: isLive(node.id) ? impactBadge("rebuild") : null }),
+    ...serviceRows(node, row)];
+}
+// ---------------------------------------------------------------- host access
+// Guest TCP ports published on the lab host. The list lives in the definition; a running machine
+// takes a change at once, with no rebuild.
+const KNOWN_PORTS = [[22, "SSH"], [23, "Telnet"], [80, "HTTP"], [443, "HTTPS"], [21, "FTP"]];
+const portName = (port) => KNOWN_PORTS.find(([p]) => p === port)?.[1] || "";
+const servicesOf = (id) => S.view?.nodes?.[id]?.services || [];
+// An address on the loopback interface is reachable from this computer only; any other host name is the tailnet's.
+function serviceReach(address) {
+  const host = String(address || "").replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
+  if (!host) return null;
+  return /^(127\.|localhost$|::1$)/.test(host) ? { tag: "this host", title: "Listening on the lab host's loopback address: reachable from this computer only." }
+    : { tag: "tailnet", title: "Reachable from other devices on your tailnet." };
+}
+async function setExposed(id, ports) {
+  const list = exposedPorts(ports);
+  editNode(id, (n) => { if (list.length) n.expose = list; else delete n.expose; });
+  // The lab only knows machines of the saved definition; a new machine's ports go with the next save or apply.
+  if (!S.saved?.nodes.some((n) => n.id === id)) return;
+  try {
+    const v = await api("PUT", `/api/nodes/${encodeURIComponent(id)}/expose`, { ports: list });
+    if (v?.definition) S.saved = normalizeDefinition(v.definition);
+    ingestView(v, { adopt: false });
+  } catch (err) { toast(`Could not change the exposed ports: ${err.message}`, "err"); }
+}
+async function copyText(text, what) {
+  try {
+    if (!navigator.clipboard) throw new Error("Clipboard unavailable");
+    await navigator.clipboard.writeText(text);
+    toast(`Copied ${what}.`);
+  } catch (err) { toast(err.message, "err"); }
+}
+function serviceRows(node, row) {
+  const ports = exposedPorts(node.expose);
+  const live = new Map(servicesOf(node.id).map((x) => [x.port, x]));
+  const rows = ports.map((port) => {
+    const svc = live.get(port);
+    const state = svc?.state || (isLive(node.id) ? "waiting" : "off");
+    const tone = state === "listening" ? "ok" : state === "waiting" || state === "off" ? "off" : "err";
+    const reach = serviceReach(svc?.address);
+    return el("div", { class: `svc tone-${tone}` },
+      el("span", { class: "svc-port mono" }, String(port), portName(port) ? el("span", { class: "dim", text: ` ${portName(port)}` }) : null),
+      el("span", { class: "svc-where" },
+        svc?.address ? (svc.url ? el("a", { class: "mono", href: svc.url, target: "_blank", rel: "noopener noreferrer", title: `Open ${svc.url}`, text: svc.address }) : el("span", { class: "mono", text: svc.address }))
+          : el("span", { class: "dim", title: state === "waiting" ? "The lab does not know the guest's address yet. It needs a switch, and to have sent traffic or taken a lease." : "", text: state === "off" ? "published when the machine runs" : state === "waiting" ? "waiting for the guest's address" : state }),
+        reach ? el("span", { class: `tag ${reach.tag === "tailnet" ? "ok" : ""}`, title: reach.title, text: reach.tag }) : null,
+        svc?.address && state !== "listening" ? el("span", { class: "tag err", title: state, text: state === "waiting" ? "waiting" : "error" }) : null),
+      svc?.address ? el("button", { class: "act", title: `Copy ${svc.url || svc.address}`, text: "Copy", onclick: () => copyText(svc.url || svc.address, svc.url || svc.address) }) : null,
+      el("button", { class: "act", title: `Stop publishing port ${port}`, "aria-label": `Remove port ${port}`, text: "✕", onclick: () => setExposed(node.id, ports.filter((p) => p !== port)) }));
+  });
+  const custom = el("input", { type: "number", min: "1", max: "65535", placeholder: "port", "data-key": "expose:custom", "aria-label": "Guest TCP port" });
+  const add = () => { const p = Number(custom.value); if (Number.isInteger(p) && p > 0 && p < 65536) setExposed(node.id, [...ports, p]); else custom.focus(); };
+  custom.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } });
+  const adder = el("div", { class: "svc-add" },
+    KNOWN_PORTS.filter(([p]) => !ports.includes(p)).map(([p, label]) => el("button", { class: "act", title: `Publish guest TCP port ${p}`, text: `+ ${label} ${p}`, onclick: () => setExposed(node.id, [...ports, p]) })),
+    custom, el("button", { class: "act", text: "Add", onclick: add }));
+  return [row("Host access", el("div", { class: "svc-list" }, rows.length ? rows : el("div", { class: "dim small", text: "No guest ports are published on the lab host." }), adder),
+    { help: "Publishes guest TCP ports on the lab host. Changes apply to a running machine at once.", wide: true })];
+}
+function servicesTag(n) {
+  const ports = exposedPorts(n.expose);
+  if (!ports.length) return null;
+  const live = servicesOf(n.id), up = live.filter((x) => x.state === "listening").length;
+  const title = ports.map((p) => { const x = live.find((y) => y.port === p); return `${p}${portName(p) ? ` ${portName(p)}` : ""}: ${x?.address ? `${x.address} (${x.state})` : x?.state || "not published"}`; }).join("\n");
+  return el("button", { class: `tag svc-tag ${up ? "ok" : ""}`, title: `Host access\n${title}`, text: `${ports.length} service${ports.length === 1 ? "" : "s"}`,
+    onclick: (e) => { e.stopPropagation(); setView("machines"); openInspector(n.id, "Network"); } });
+}
+
 function domainControllers(node) {
   const server = recipeOf(node)?.domainController;
   return S.draft.nodes.filter((n) => n.id !== node.id && n.recipe === server && n.config.role === "domain-controller");
@@ -1136,7 +1875,7 @@ function mediaVisible(m, r, cfg) {
   const f = (r?.fields || []).find((x) => x.key === m.when);
   const v = cfg[m.when] !== undefined ? cfg[m.when] : f?.default;
   if (m.when === "software") return softwareSelection(v).includes(m.equals);
-  return v === m.equals || String(v) === String(m.equals);
+  return String(m.equals).split("|").includes(String(v));
 }
 function mediaReference(slot, media) { return media?.[slot.key] || slot.default || ""; }
 function missingMedia(node) {
@@ -1145,180 +1884,58 @@ function missingMedia(node) {
 }
 function effective(f, cfg) { return cfg[f.key] !== undefined ? cfg[f.key] : f.default; }
 
-function renderInspector(nodeId, st) {
-  const node = nodeById(nodeId);
-  if (!node) return;
-  const r = recipeOf(node);
-  const w = st.win;
-  st.sig = inspectorSig(node);
-  w.setTitle(`Node Properties — ${node.name}`);
-  const groups = fieldGroups(r);
-  if (!groups.includes(st.tab)) st.tab = "General";
-  const active = document.activeElement;
-  const focusKey = active && w.body.contains(active) ? active.dataset.key : null;
-  const scroll = w.body.querySelector(".form")?.scrollTop;
-
-  const tabs = el("div", { class: "win-tabs" }, groups.map((g) => el("button", {
-    class: `win-tab ${g === st.tab ? "active" : ""}`, text: g, onclick: () => { st.tab = g; renderInspector(nodeId, st); },
-  })));
-  const form = el("div", { class: "form" });
-  const orig = { name: node.name, config: node.config || {}, media: node.media || {} };
-
-  if (st.tab === "General") {
-    form.append(el("label", { class: "k", text: "Name" }),
-      inputEl("text", st.staged.name, (v) => { st.staged.name = v; markChanged(); }, "name", st.staged.name !== orig.name));
-    form.append(el("label", { class: "k", text: "Recipe" }), el("div", { class: "kv", text: r ? `${r.title} (${r.id})` : `${node.recipe} — not in catalog` }));
-    if (releaseYear(r) !== null) form.append(el("label", { class: "k", text: "Released" }), el("div", { class: "kv", text: String(releaseYear(r)) }));
-    form.append(el("label", { class: "k", text: "Node ID" }), el("div", { class: "kv", text: node.id }));
-    if (r?.description) form.append(el("div", { class: "full kv", style: "font-family:var(--sans)", text: r.description }));
-  }
-  if (r && st.tab !== "Media" && st.tab !== "Runtime") {
-    for (const f of r.fields || []) {
-      if ((f.group || "General") !== st.tab) continue;
-      if (node.recipe === "router" && f.key.startsWith("dhcp") && f.key !== "dhcp" && st.staged.config.dhcp === false) continue;
-      const cur = effective(f, st.staged.config);
-      const changed = JSON.stringify(cur) !== JSON.stringify(effective(f, orig.config));
-      const set = (v) => {
-        if (v === undefined || v === "" && f.kind !== "string") delete st.staged.config[f.key];
-        else st.staged.config[f.key] = v;
-        markChanged();
-      };
-      const wide = f.kind === "alpine-packages" || f.kind === "multiline";
-      const label = el("label", { class: `k ${wide ? "full" : ""}`, title: f.help || "" }, f.label || f.key, " ", impactBadge(f.impact));
-      let ctl;
-      if (f.kind === "alpine-packages") {
-        ctl = alpinePackagesControl(nodeId, st, f, cur, set, changed);
-      } else if (f.key === "domain" && f.kind === "string") {
-        const opts = [{ value: "", label: "(none)" }, ...domainControllers(node).map((n) => ({ value: n.id, label: `${n.name} (${n.id})` }))];
-        if (cur && !opts.some((o) => o.value === cur)) opts.push({ value: cur, label: `${cur} (missing node)` });
-        ctl = selectEl(opts, cur ?? "", (v) => set(v === "" ? undefined : v), f.key, changed);
-      } else if (f.kind === "boolean") {
-        const inp = el("input", { type: "checkbox", "data-key": f.key });
-        inp.checked = !!cur;
-        inp.onchange = () => {
-          set(inp.checked);
-          if (node.recipe === "router" && f.key === "dhcp") renderInspector(nodeId, st);
-        };
-        ctl = el("label", { class: `toggle ${changed ? "changed" : ""}` }, inp, el("span"));
-      } else if (f.kind === "packages") {
-        ctl = el("div", { class: "package-options" }, f.options.map((option) => {
-          const checked = softwareSelection(cur).includes(option.value);
-          const checkbox = el("input", { type: "checkbox", "data-key": option.value });
-          checkbox.checked = checked;
-          checkbox.onchange = () => {
-            const selected = new Set(softwareSelection(st.staged.config.software));
-            if (checkbox.checked) selected.add(option.value); else selected.delete(option.value);
-            set(selected.size ? [...selected].sort() : undefined);
-            renderInspector(nodeId, st);
-          };
-          return el("label", {}, checkbox, option.label);
-        }), el("button", { class: "btn small", text: "Browse software…", onclick: () => openLibrary(nodeId) }));
-      } else if (f.kind === "select") {
-        const opts = (f.options || []).map((o) => (typeof o === "object" ? o : { value: o, label: String(o) }));
-        ctl = selectEl(opts, cur, (v) => set(v), f.key, changed);
-      } else if (f.kind === "number") {
-        ctl = inputEl("number", cur ?? "", (v) => set(v === "" ? undefined : Number(v)), f.key, changed);
-        if (f.min !== undefined) ctl.min = f.min;
-        if (f.max !== undefined) ctl.max = f.max;
-      } else if (f.kind === "multiline") {
-        ctl = multilineEl(`inspector-${nodeId}-${f.key}`, typeof cur === "string" ? cur : cur == null ? "" : JSON.stringify(cur, null, 2), (v) => set(v === "" ? undefined : v), f, changed);
-        label.htmlFor = ctl.id;
-      } else {
-        ctl = inputEl("text", cur ?? "", (v) => set(v), f.key, changed);
-      }
-      form.append(label, ctl);
-      if (f.help) {
-        const hint = el("div", { class: `hint ${wide ? "full" : ""}`, id: `inspector-${nodeId}-${f.key}-help`, text: f.help });
-        if (f.kind === "multiline") ctl.setAttribute("aria-describedby", hint.id);
-        form.append(hint);
-      }
-    }
-  }
-  if (st.tab === "Media") {
-    form.classList.add("media-form");
-    const shown = (r?.media || []).filter((m) => mediaVisible(m, r, st.staged.config));
-    if (!shown.length) form.append(el("div", { class: "full kv", text: "No media slots apply to the current configuration." }));
-    for (const m of shown) {
-      const override = st.staged.media[m.key];
-      const ref = String(mediaReference(m, st.staged.media));
-      const changed = override !== orig.media[m.key];
-      form.append(el("div", { class: `media-row ${changed ? "changed" : ""}` },
-        el("div", { class: "media-caption" }, el("b", { title: m.hint || "", text: m.key === "system" ? "Installation media" : (m.label || m.key) }),
-          !override && m.default ? el("span", { class: "media-default", text: "Library default" }) : null),
-        el("div", { class: "media-value" },
-          el("span", { class: "media-filename", title: ref, text: ref ? ref.split("/").at(-1) : "Choose a file" }),
-          el("button", { class: "btn small", text: ref ? "Change…" : "Browse…", onclick: async () => {
-            const picked = await pickMedia(node.recipe, m, ref);
-            if (picked !== undefined) { st.staged.media[m.key] = picked; renderInspector(nodeId, st); }
-          } }),
-          override ? el("button", { class: "btn small", text: m.default ? "Reset" : "Clear", title: m.default ? "Use library default" : "Clear media selection", onclick: () => { delete st.staged.media[m.key]; renderInspector(nodeId, st); } }) : null)));
-    }
-  }
-  if (st.tab === "Runtime") {
-    const rt = S.view?.nodes?.[node.id];
-    const drift = computeDrift().nodes.get(node.id);
-    form.append(el("label", { class: "k", text: "Phase" }), el("div", { class: "kv", text: rt?.phase || "not running" }));
-    if (rt?.message) form.append(el("label", { class: "k", text: "Message" }), el("div", { class: "kv", text: rt.message }));
-    if (rt?.phase === "running" && S.draft.links.some((link) => link.a.node === nodeId || link.b.node === nodeId)) {
-      form.append(el("label", { class: "k", text: "IPv4 address" }), el("div", { class: "kv", text: rt.address ? `${rt.address} · ${rt.addressObserved ? "observed" : "configured"}` : "None reported" }));
-    }
-    form.append(el("label", { class: "k", text: "Draft vs running" }), el("div", { class: "kv", text: !S.applied ? "nothing applied" : drift === "new" ? "not in running lab" : drift === "changed" ? "draft differs from running" : "matches running lab" }));
-    if (r?.hint) form.append(el("label", { class: "k", text: "Hint" }), el("div", { class: "kv", style: "font-family:var(--sans)", text: r.hint }));
-    const missing = missingMedia(node);
-    if (missing.length) form.append(el("label", { class: "k", text: "Missing media" }), el("div", { class: "kv", style: "color:var(--err)", text: missing.map((m) => m.label || m.key).join(", ") }));
-    const surfaces = rt?.surfaces || [];
-    form.append(el("label", { class: "k", text: "Surfaces" }), surfaces.length
-      ? el("div", { style: "display:flex;gap:6px;flex-wrap:wrap" }, surfaces.map((s) => el("button", { class: "btn small", title: `Open ${surfaceLabel(s).toLowerCase()} · ${s.name || s.id}`, onclick: () => openSurface(node.id, s) }, el("span", { html: surfaceIcon(s) }), s.name || s.id)))
-      : el("div", { class: "kv", text: rt?.phase === "running" ? "none advertised" : "available while the node is running" }));
-    if (rt?.log?.length) {
-      const details = rt.log.join("\n");
-      const box = el("details", { class: "full diagnostics", open: rt.phase === "failed" },
-        el("summary", { text: "Startup details" }), el("pre", { text: details }),
-        navigator.clipboard ? el("button", { class: "btn small", text: "Copy details", onclick: async () => {
-          try { await navigator.clipboard.writeText(details); toast("Copied startup details."); }
-          catch (err) { toast(err.message, "err"); }
-        } }) : null);
-      form.append(box);
-    }
-    const logCount = rt?.log?.length || 0;
-    form.append(el("label", { class: "k", text: "Logs" }), el("div", { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap" },
-      el("button", { class: "btn small", title: `Open the runtime log panel filtered to ${node.name}`, onclick: () => openLogs(node.id) }, el("span", { html: ICONS.log }), "View logs"),
-      el("span", { class: "kv", text: logCount ? `${logCount} entr${logCount === 1 ? "y" : "ies"}` : rt ? "no entries yet" : "not running" })));
-  }
-
-  const dirty = JSON.stringify(st.staged) !== JSON.stringify(stageFrom(node));
-  const foot = el("div", { class: "win-foot" },
-    el("span", { class: "note", text: dirty ? "Unapplied edits in this panel." : "Edits update the draft; Run Lab applies it." }),
-    el("button", { class: "btn small danger", text: "Remove node", onclick: () => { S.sel.nodes = new Set([node.id]); S.sel.link = -1; removeSelection(); } }),
-    el("button", { class: "btn small", text: "Discard", disabled: !dirty, onclick: () => { st.staged = stageFrom(node); renderInspector(nodeId, st); } }),
-    el("button", { class: "btn small primary", text: "Apply", disabled: !dirty, onclick: () => commitInspector(nodeId, st) }));
-
-  w.body.replaceChildren(el("div", { style: "display:flex;flex-direction:column;height:100%" }, tabs, el("div", { style: "flex:1;overflow:auto" }, form), foot));
-  if (scroll) form.parentElement.scrollTop = scroll;
-  if (focusKey) { const f = w.body.querySelector(`[data-key="${CSS.escape(focusKey)}"]`); if (f) { f.focus(); if (f.setSelectionRange && (f.type === "text" || f.type === "search" || f.type === "textarea")) { const n = f.value.length; f.setSelectionRange(n, n); } } }
-
-  function markChanged() {
-    const now = JSON.stringify(st.staged) !== JSON.stringify(stageFrom(node));
-    foot.querySelector(".note").textContent = now ? "Unapplied edits in this panel." : "Edits update the draft; Run Lab applies it.";
-    foot.querySelectorAll(".btn")[1].disabled = !now;
-    foot.querySelectorAll(".btn")[2].disabled = !now;
-  }
-}
-function commitInspector(nodeId, st) {
-  const name = st.staged.name.trim() || nodeId;
-  mutate((d) => {
-    const n = nodeById(nodeId, d);
-    if (!n) return;
-    n.name = name; n.config = clone(st.staged.config); n.media = clone(st.staged.media);
-  });
-  st.staged = stageFrom(nodeById(nodeId));
-  renderInspector(nodeId, st);
-}
+// What changing a field costs a machine that is already running.
 function impactBadge(impact) {
   if (!impact) return null;
-  const cls = impact === "live" ? "live" : impact === "restart" ? "restart" : "rebuild";
-  return el("span", { class: `badge ${cls}`, title: `Changing this needs: ${impact}`, text: impact });
+  const text = impact === "live" ? "live" : impact === "restart" ? "restart" : "rebuild";
+  const title = impact === "live" ? "Applies to the running machine without a restart."
+    : impact === "restart" ? "Applying this restarts the running machine."
+    : "Applying this rebuilds the running machine and replaces its temporary disk.";
+  return el("span", { class: `impact ${text}`, title, text });
 }
+// Text and number fields commit when the edit is finished, so each change is one undo step.
+function fieldInput(type, value, onCommit, key) {
+  const i = el("input", { type, "data-key": key, spellcheck: "false", autocomplete: "off" });
+  i.value = value ?? "";
+  let committed = i.value;
+  i.addEventListener("change", () => { committed = i.value; onCommit(i.value); });
+  i.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); i.blur(); }
+    else if (e.key === "Escape" && i.value !== committed) { e.preventDefault(); e.stopPropagation(); i.value = committed; }
+  });
+  return i;
+}
+// Multi-line text (e.g. inline JSON). f.max is a UTF-8 byte limit, matching the backend.
+function multilineEl(id, value, onCommit, f) {
+  const t = el("textarea", { id, class: "multiline", "data-key": f.key, spellcheck: "false", autocapitalize: "off", autocomplete: "off", wrap: "off", rows: "10" });
+  t.value = value ?? "";
+  const check = () => {
+    const bytes = new TextEncoder().encode(t.value).length;
+    const over = f.max !== undefined && bytes > f.max;
+    t.setCustomValidity(over ? `${bytes} bytes; limit is ${f.max}` : "");
+    t.setAttribute("aria-invalid", over ? "true" : "false");
+    t.title = over ? t.validationMessage : "";
+  };
+  if (f.max !== undefined) t.maxLength = f.max;
+  check();
+  t.addEventListener("input", check);
+  t.addEventListener("change", () => onCommit(t.value));
+  return t;
+}
+function selectEl(opts, value, onChange, key) {
+  const s = el("select", { "data-key": key });
+  let found = false;
+  opts.forEach((o, idx) => {
+    const op = el("option", { value: String(idx), text: o.label ?? String(o.value) });
+    if (JSON.stringify(o.value) === JSON.stringify(value)) { op.selected = true; found = true; }
+    s.append(op);
+  });
+  if (!found && value !== undefined && value !== "") s.prepend(el("option", { value: "-1", text: `${value} (current)`, selected: true }));
+  else if (!found) s.prepend(el("option", { value: "-1", text: "(default)", selected: true }));
+  s.addEventListener("change", () => { const i = +s.value; onChange(i < 0 ? value : opts[i].value); });
+  return s;
+}
+
 // Alpine package picker: stages a sorted array of package IDs; no value means the base package set.
 // Search state lives on the inspector so results survive re-renders; only the latest query may land.
 function alpinePackagesControl(nodeId, st, f, cur, set, changed) {
@@ -1387,7 +2004,7 @@ function alpinePackagesControl(nodeId, st, f, cur, set, changed) {
     else if (!p.results.length) state.replaceChildren(`No packages match “${p.searched}”.`);
     else state.replaceChildren(`${p.results.length} package${p.results.length === 1 ? "" : "s"} for “${p.searched}”`);
     const shown = p.status === "idle" ? [] : p.status === "error" ? [] : p.results;
-    results.replaceChildren(...shown.slice(0, 200).map((r) => {
+    fill(results, ...shown.slice(0, 200).map((r) => {
       const on = selected.includes(r.id);
       return el("div", { class: `pkg-row ${on ? "on" : ""}`, role: "listitem" },
         el("div", { class: "pkg-main" },
@@ -1414,44 +2031,6 @@ function alpinePackagesControl(nodeId, st, f, cur, set, changed) {
   p.draw = draw; // in-flight searches always update the newest render
   draw();
   return box;
-}
-function inputEl(type, value, onInput, key, changed) {
-  const i = el("input", { type, "data-key": key, class: changed ? "changed" : null });
-  i.value = value ?? "";
-  i.addEventListener("input", () => { onInput(i.value); i.classList.add("changed"); });
-  return i;
-}
-// Staged multi-line text (e.g. inline JSON). f.max is a UTF-8 byte limit, matching the backend.
-function multilineEl(id, value, onInput, f, changed) {
-  const t = el("textarea", { id, class: `multiline ${changed ? "changed" : ""}`, "data-key": f.key, spellcheck: "false", autocapitalize: "off", autocomplete: "off", wrap: "off", rows: "10" });
-  t.value = value ?? "";
-  const check = () => {
-    const bytes = new TextEncoder().encode(t.value).length;
-    const over = f.max !== undefined && bytes > f.max;
-    t.setCustomValidity(over ? `${bytes} bytes; limit is ${f.max}` : "");
-    t.setAttribute("aria-invalid", over ? "true" : "false");
-    t.title = over ? t.validationMessage : "";
-  };
-  if (f.max !== undefined) t.maxLength = f.max;
-  check();
-  t.addEventListener("input", () => { check(); onInput(t.value); t.classList.add("changed"); });
-  return t;
-}
-function selectEl(opts, value, onChange, key, changed) {
-  const s = el("select", { "data-key": key, class: changed ? "changed" : null });
-  let found = false;
-  opts.forEach((o, idx) => {
-    const op = el("option", { value: String(idx), text: o.label ?? String(o.value) });
-    if (JSON.stringify(o.value) === JSON.stringify(value)) { op.selected = true; found = true; }
-    s.append(op);
-  });
-  if (!found && value !== undefined && value !== "") {
-    s.prepend(el("option", { value: "-1", text: `${value} (current)`, selected: true }));
-  } else if (!found) {
-    s.prepend(el("option", { value: "-1", text: "(default)", selected: true }));
-  }
-  s.addEventListener("change", () => { const i = +s.value; onChange(i < 0 ? value : opts[i].value); s.classList.add("changed"); });
-  return s;
 }
 
 // ---------------------------------------------------------------- media picker
@@ -1499,19 +2078,142 @@ async function pickMedia(recipe, slot, current) {
 
 // ---------------------------------------------------------------- surfaces
 function isWeb(s) { return s.kind === "web"; }
-function isTerminal(s) { return !isWeb(s) && /term|serial|console|text|tty/i.test(s.kind || ""); }
-function surfaceLabel(s) { return isWeb(s) ? "Browser" : isTerminal(s) ? "Terminal" : "Display"; }
-function surfaceIcon(s) { return isWeb(s) ? ICONS.web : isTerminal(s) ? ICONS.term : ICONS.screen; }
+function isStation(s) { return s.kind === "tn5250"; }
+function isTerminal(s) { return !isWeb(s) && !isStation(s) && /term|serial|console|text|tty|3270|vt\d/i.test(s.kind || ""); }
+function surfaceLabel(s) { return isWeb(s) ? "Browser" : isStation(s) ? "5250 display station" : isTerminal(s) ? "Terminal" : "Display"; }
+function surfaceIcon(s) { return isWeb(s) ? ICONS.web : isTerminal(s) || isStation(s) ? ICONS.term : ICONS.screen; }
 function surfacePath(nodeId, s) { return `/api/nodes/${encodeURIComponent(nodeId)}/surfaces/${encodeURIComponent(s.id)}`; }
 function surfaceAvailable(nodeId, sid) { return !!(S.view?.nodes?.[nodeId]?.surfaces || []).some((s) => s.id === sid); }
 
-function openSurface(nodeId, s) {
-  const node = nodeById(nodeId);
-  const name = node?.name || nodeId;
+function createSurface(nodeId, s) {
+  const name = nodeById(nodeId)?.name || nodeId;
   if (isWeb(s)) openBrowser(nodeId, s, name);
+  else if (isStation(s)) openStation(nodeId, s, name);
   else if (isTerminal(s)) openTerminal(nodeId, s, name);
   else openDisplay(nodeId, s, name);
 }
+const surfacesOf = (id) => S.view?.nodes?.[id]?.surfaces || [];
+// Show one surface of one machine in the console view.
+function openSurface(nodeId, s) {
+  CON.node = nodeId; CON.surface = s.id; CON.last[nodeId] = s.id;
+  if (S.ui.view !== "console") setView("console"); else syncConsole();
+  CON.sessions.get(sessionKey(nodeId, s.id))?.focus?.();
+}
+function consoleMachines() {
+  return S.draft.nodes.filter((n) => surfacesOf(n.id).length || STARTUP.has(S.view?.nodes?.[n.id]?.phase) || n.id === CON.node);
+}
+// Reconcile the console with the lab: pick what to show, create or reveal its pane, and redraw the strips.
+function syncConsole() {
+  if (S.ui.view !== "console") return;
+  if (!nodeById(CON.node)) {
+    CON.node = [...S.sel.nodes].find((id) => surfacesOf(id).length) || consoleMachines()[0]?.id || "";
+    CON.surface = "";
+  }
+  const node = nodeById(CON.node);
+  const list = node ? surfacesOf(node.id) : [];
+  if (list.length && !list.some((x) => x.id === CON.surface)) {
+    CON.surface = (list.find((x) => x.id === CON.last[node.id]) || primarySurface(node.id)).id;
+    CON.last[node.id] = CON.surface;
+  }
+  const key = node && CON.surface ? sessionKey(node.id, CON.surface) : "";
+  const current = list.find((x) => x.id === CON.surface);
+  for (const [id, w] of [...CON.sessions]) {
+    if (id === key) continue;
+    hideSession(w);
+    const [, owner, surface] = /^surface:(.*):([^:]*)$/.exec(id) || [];
+    if (!surfaceAvailable(owner, surface)) disposeSession(id);
+  }
+  let active = key ? CON.sessions.get(key) : null;
+  if (!active && current) { createSurface(node.id, current); active = CON.sessions.get(key); }
+  if (active) showSession(active);
+  renderConsole(node, list, active);
+}
+function leaveConsole() { for (const w of CON.sessions.values()) hideSession(w); }
+function renderConsole(node, list, active) {
+  const drift = computeDrift();
+  fill($("#con-rail"),
+    el("button", { class: "con-back", title: "Back to the machine list (Ctrl+Alt+M)", onclick: () => setView("machines") }, "← Machines"),
+    consoleMachines().map((n) => {
+      const st = machineState(n, drift);
+      return el("button", { class: `con-machine tone-${st.tone} ${n.id === CON.node ? "active" : ""}`, title: `${n.name} · ${recipeOf(n)?.title || n.recipe} · ${st.label}`,
+        onclick: () => { CON.node = n.id; CON.surface = CON.last[n.id] || ""; S.sel.nodes = new Set([n.id]); syncConsole(); CON.sessions.get(sessionKey(n.id, CON.surface))?.focus?.(); } },
+        badgeEl(recipeOf(n)),
+        el("span", { class: "nm" }, n.name, st.busy ? el("span", { class: "sub" }, st.label, " ", elapsedEl(st.since)) : null,
+          exposedPorts(n.expose).length ? el("span", { class: "sub host", text: `${exposedPorts(n.expose).length} service${exposedPorts(n.expose).length === 1 ? "" : "s"}` }) : null),
+        el("span", { class: "dot" }));
+    }),
+    consoleMachines().length ? null : el("div", { class: "con-none", text: "No machine has a display or console yet." }));
+  const bar = $("#con-bar"), empty = $("#con-empty");
+  if (!node) {
+    $("#con-banner").hidden = true;
+    fill(bar, el("span", { class: "con-title dim", text: "Console" }));
+    empty.hidden = false;
+    fill(empty, el("div", { class: "big", text: "Nothing to show yet" }),
+      el("div", { class: "small", text: "Displays, serial consoles, terminals and web surfaces of running machines open here. Start a machine from the list, then press O." }),
+      el("button", { class: "btn small", text: "Go to machines", onclick: () => setView("machines") }));
+    return;
+  }
+  const st = machineState(node, drift);
+  // While the machine comes up, a strip above its surface says where it is; the surface itself is the live view.
+  const banner = $("#con-banner");
+  banner.hidden = !(st.busy && active);
+  if (!banner.hidden) fill(banner, stageTrack(node.id, st, { labels: true }), el("span", { class: "msg", text: st.rt?.message || st.label }), elapsedEl(st.since), activityEl(node.id, st));
+  else banner.replaceChildren();
+  fill(bar,
+    el("div", { class: "con-tabs", role: "tablist", "aria-label": `${node.name} surfaces` }, list.map((x, i) => el("button", {
+      class: `con-tab ${x.id === CON.surface ? "active" : ""}`, role: "tab", "aria-selected": String(x.id === CON.surface),
+      title: `${surfaceLabel(x)} · ${x.name || x.id}${i < 9 ? ` (Ctrl+Alt+${i + 1})` : ""}`,
+      onclick: () => openSurface(node.id, x),
+    }, el("span", { class: "ico", html: surfaceIcon(x) }), x.name || x.id))),
+    el("div", { class: "con-acts" },
+      el("span", { class: `con-state tone-${st.tone}` }, el("span", { class: "dot" }), st.label),
+      servicesTag(node),
+      st.rt ? el("button", { class: "act", text: "Logs", title: `Logs from ${node.name}`, onclick: () => openLogs(node.id) }) : null,
+      el("button", { class: "act", text: "Details", title: "Edit this machine in the list", onclick: () => { setView("machines"); openInspector(node.id); } }),
+      el("span", { class: "con-keys", title: "Ctrl+Alt+1…9 surface · Ctrl+Alt+←→ next surface · Ctrl+Alt+↑↓ next machine · Ctrl+Alt+F full screen · Ctrl+Alt+M machine list", text: "Ctrl+Alt ⌨" })));
+  bar.querySelector(".con-tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  empty.hidden = !!active;
+  empty.classList.toggle("startup", !active && (st.busy || st.phase === "failed"));
+  if (active) empty.replaceChildren();
+  else if (st.busy || st.phase === "failed") {
+    // No display or terminal yet (or any more): show the progress itself.
+    fill(empty,
+      el("div", { class: `su-head tone-${st.tone}` }, badgeEl(recipeOf(node), "big"),
+        el("div", {}, el("div", { class: "big" }, `${node.name} · ${st.label} `, elapsedEl(st.since)),
+          el("div", { class: "small", text: st.rt?.message || "" }))),
+      stageTrack(node.id, st, { labels: true }),
+      el("div", { class: "su-activity" }, el("span", { class: "k", text: st.phase === "failed" ? "last console line" : "console" }), activityEl(node.id, st)),
+      historyList(node.id, 16),
+      st.phase === "failed" && st.rt?.log?.length ? el("pre", { class: "d-log err", tabindex: "0", text: st.rt.log.join("\n") }) : null,
+      el("div", { class: "su-acts" },
+        st.phase === "failed" && !labBusy() ? el("button", { class: "btn small", text: "Start again", onclick: () => power("start", [node.id]) }) : null,
+        st.rt ? el("button", { class: "btn small", text: "Logs", onclick: () => openLogs(node.id) }) : null,
+        el("div", { class: "dim small", text: st.busy ? "The display or terminal opens here as soon as the machine has one." : "" })));
+  } else {
+    fill(empty, el("div", { class: "big", text: `${node.name} is ${st.phase === "stopped" ? "off" : st.label}` }),
+      el("div", { class: "small", text: st.rt?.message && st.phase !== "stopped" ? st.rt.message : "Its display and consoles appear here once it is running." }),
+      st.live || labBusy() ? null : el("button", { class: "btn small", text: "Start", onclick: () => power("start", [node.id]) }));
+  }
+}
+// Console chords use Ctrl+Alt so that plain keys, function keys and Escape all reach the guest.
+document.addEventListener("keydown", (e) => {
+  if (S.ui.view !== "console" || !e.ctrlKey || !e.altKey || e.metaKey || e.shiftKey) return;
+  if (!$("#modal-back").hidden || !pickerBack.hidden || !libBack.hidden) return;
+  const list = surfacesOf(CON.node), at = list.findIndex((x) => x.id === CON.surface);
+  const machines = consoleMachines(), mi = machines.findIndex((n) => n.id === CON.node);
+  const active = CON.sessions.get(sessionKey(CON.node, CON.surface));
+  const machine = (n) => { if (n) { CON.node = n.id; CON.surface = CON.last[n.id] || ""; S.sel.nodes = new Set([n.id]); syncConsole(); CON.sessions.get(sessionKey(n.id, CON.surface))?.focus?.(); } };
+  let run = null;
+  if (/^Digit[1-9]$/.test(e.code)) run = () => { const x = list[+e.code.slice(5) - 1]; if (x) openSurface(CON.node, x); };
+  else if (e.key === "ArrowRight" || e.key === "ArrowLeft") run = () => { if (list.length) openSurface(CON.node, list[(at + (e.key === "ArrowRight" ? 1 : -1) + list.length) % list.length]); };
+  else if (e.key === "ArrowDown" || e.key === "ArrowUp") run = () => { if (machines.length) machine(machines[(mi + (e.key === "ArrowDown" ? 1 : -1) + machines.length) % machines.length]); };
+  else if (e.code === "KeyF") run = () => active?.fullscreen?.toggle();
+  else if (e.code === "KeyM") run = () => setView("machines");
+  if (!run) return;
+  e.preventDefault(); e.stopPropagation();
+  active?.dropChord?.();
+  run();
+}, true);
 
 // Guest-local location: "/path?query#hash" relative to the upstream root that a browse session maps.
 // Returns the normalized form, or null for anything that is not a plain rooted path.
@@ -1580,14 +2282,8 @@ function browseHistory(limit = 200) {
 // window keeps its own history so toolbar navigations never add entries to the editor's history
 // (every toolbar navigation uses a fresh frame).
 function openBrowser(nodeId, s, name) {
-  const wid = `surface:${nodeId}:${s.id}`;
-  const bounds = $("#windows").getBoundingClientRect();
-  const width = Math.min(1100, bounds.width - 32);
-  const height = Math.min(780, bounds.height - 32);
   const browsePrefix = `${surfacePath(nodeId, s)}/browse/`;
-  WM.open(wid, {
-    title: `${name} · ${s.name || s.id}`, icon: ICONS.web, width, height,
-    x: (bounds.width - width) / 2, y: (bounds.height - height) / 2,
+  mountSurface(sessionKey(nodeId, s.id), {
     build: (w) => {
       const view = el("div", { class: "browser-view" });
       const msg = el("div", { class: "browser-msg", role: "status", text: "Loading…" });
@@ -1631,7 +2327,7 @@ function openBrowser(nodeId, s, name) {
         addr.blur();
         navigate({ kind: "push", path: p });
       } }, addr);
-      const full = navBtn("Full screen", ICONS.fullscreen, () => fs.toggle());
+      const full = navBtn("Full screen (Ctrl+Alt+F)", ICONS.fullscreen, () => fs.toggle());
       // Full screen keeps only the navigation bar so the address, history and exit stay reachable.
       const fs = surfaceFullscreen(w, { onChange: (on) => {
         const label = on ? "Exit full screen (Esc)" : "Full screen";
@@ -1763,12 +2459,11 @@ function openBrowser(nodeId, s, name) {
       w.body.classList.add("browser-body");
       w.body.append(nav, view, el("div", { class: "browser-status fs-hide" }, status));
       window.addEventListener("message", onMessage);
-      // Clicks inside the frame never reach the editor; raise the window when the frame takes focus.
-      const raise = () => setTimeout(() => { if (alive && frame && document.activeElement === frame) WM.focus(w); }, 0);
-      window.addEventListener("blur", raise);
+      w.fullscreen = fs;
+      w.focus = () => addr.focus();
       w.onClose = () => {
         alive = false; clearTimeout(watch); unload(); dropSession(); fs.dispose();
-        window.removeEventListener("blur", raise); window.removeEventListener("message", onMessage);
+        window.removeEventListener("message", onMessage);
       };
       syncBar();
       navigate({ kind: "push", path: "/" });
@@ -1796,13 +2491,7 @@ const KEYMAP = (() => {
 })();
 
 function openDisplay(nodeId, s, name) {
-  const wid = `surface:${nodeId}:${s.id}`;
-  const bounds = $("#windows").getBoundingClientRect();
-  const width = Math.min(1240, bounds.width - 32);
-  const height = Math.min(870, bounds.height - 32);
-  WM.open(wid, {
-    title: name, icon: ICONS.screen, width, height,
-    x: (bounds.width - width) / 2, y: (bounds.height - height) / 2,
+  mountSurface(sessionKey(nodeId, s.id), {
     build: (w) => {
       const base = surfacePath(nodeId, s);
       const img = el("img", { alt: "", draggable: "false" });
@@ -1810,7 +2499,7 @@ function openDisplay(nodeId, s, name) {
       const disp = el("div", { class: "display", tabindex: "0" }, img, msg);
       const pointerInfo = el("span", { class: "pointer-hint kv", text: "" });
       const pressed = new Set();
-      let absolute = false, alive = true, lastURL = null, timer = 0, socket = null, heldButtons = false;
+      let absolute = false, alive = true, paused = false, lastURL = null, timer = 0, socket = null, heldButtons = false;
       const send = (event) => {
         if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event));
       };
@@ -1823,7 +2512,7 @@ function openDisplay(nodeId, s, name) {
       };
       const bar = el("div", { class: "win-foot display-tools fs-hide", style: "padding:8px 12px;border-top:1px solid var(--border)" },
         pointerInfo,
-        el("button", { class: "btn small", text: "Full screen", title: "Show the display full screen", onclick: () => fs.enter() }),
+        el("button", { class: "btn small", text: "Full screen", title: "Show the display full screen (Ctrl+Alt+F)", onclick: () => fs.enter() }),
         el("button", { class: "btn small", text: "Ctrl+Alt+Del", onclick: () => send({ kind: "keys", keys: ["ctrl", "alt", "delete"] }) }),
         el("button", { class: "btn small", text: "Release keys", title: "Release all held keys and buttons", onclick: () => { releaseAll(); toast("Released keys and buttons."); } }),
         el("button", { class: "btn small", text: "Type text…", onclick: async () => {
@@ -1894,7 +2583,8 @@ function openDisplay(nodeId, s, name) {
         img.src = next;
       };
       const connect = () => {
-        if (!alive) return;
+        clearTimeout(timer);
+        if (!alive || paused) return;
         if (!surfaceAvailable(nodeId, s.id)) {
           msg.textContent = "Waiting for guest display…";
           msg.hidden = false;
@@ -1921,7 +2611,7 @@ function openDisplay(nodeId, s, name) {
         };
         connection.onclose = () => {
           pressed.clear(); heldButtons = false;
-          if (!alive) return;
+          if (!alive || paused || socket !== connection) return;
           if (document.pointerLockElement === img) document.exitPointerLock();
           msg.textContent = "Reconnecting to display…";
           msg.hidden = false;
@@ -1990,6 +2680,17 @@ function openDisplay(nodeId, s, name) {
       img.addEventListener("wheel", (e) => { e.preventDefault(); onPointer(e, e.deltaY < 0 ? 1 : -1); }, { passive: false });
       document.addEventListener("pointerlockchange", lockChange);
 
+      w.fullscreen = fs;
+      w.focus = () => disp.focus();
+      w.dropChord = () => releaseAll();
+      // A hidden display stops streaming frames and reconnects when it is shown again.
+      w.onHide = () => {
+        paused = true; clearTimeout(timer);
+        releaseAll();
+        if (document.pointerLockElement === img) document.exitPointerLock();
+        const open = socket; socket = null; open?.close();
+      };
+      w.onShow = () => { paused = false; msg.textContent = "Connecting to display…"; msg.hidden = !!lastURL; connect(); disp.focus(); };
       w.onClose = () => {
         alive = false; clearTimeout(timer); clearTimeout(fsIdle);
         fs.dispose();
@@ -2008,39 +2709,58 @@ function openDisplay(nodeId, s, name) {
 }
 
 function openTerminal(nodeId, s, name) {
-  const wid = `surface:${nodeId}:${s.id}`;
-  const bounds = $("#windows").getBoundingClientRect();
-  const width = Math.min(900, bounds.width - 32);
-  const height = Math.min(580, bounds.height - 32);
-  WM.open(wid, {
-    title: `${name} · Serial console`, icon: ICONS.term, width, height,
-    x: (bounds.width - width) / 2, y: (bounds.height - height) / 2,
+  mountSurface(sessionKey(nodeId, s.id), {
     build: (w) => {
+      const cols = s.columns || 96, rows = s.rows || 28;
+      const station = /3270/.test(`${s.id} ${s.name || ""}`);
       const out = el("div", { class: "term" });
       const status = el("span", { class: "note", text: "Connecting…" });
-      const terminal = new Terminal({ cols: s.columns || 96, rows: s.rows || 28, scrollback: 1024, fontSize: 13,
+      const terminal = new Terminal({ cols, rows, scrollback: station ? 0 : 2000, fontSize: 13,
         fontFamily: "ui-monospace, SFMono-Regular, Consolas, monospace", cursorBlink: true,
         theme: { background: "#0b0b10", foreground: "#e3e3ea", cursor: "#e3e3ea" } });
-      let alive = true, socket, retry;
+      let alive = true, socket, retry, fitFrame = 0;
       const encoder = new TextEncoder();
       const send = (text) => {
         if (socket?.readyState !== WebSocket.OPEN) return;
         const bytes = encoder.encode(text);
         for (let i = 0; i < bytes.length; i += 4096) socket.send(bytes.subarray(i, i + 4096));
       };
+      const fs = surfaceFullscreen(w, { keepEscape: true, onChange: (on) => {
+        fsButton.textContent = on ? "Exit full screen" : "Full screen";
+        setTimeout(() => { if (alive) terminal.focus(); }, 0);
+      } });
+      const fsButton = el("button", { class: "btn small", text: "Full screen", title: "Full screen (Ctrl+Alt+F)", onclick: () => fs.toggle() });
       const toolbar = el("div", { class: "win-foot display-tools serial-tools" }, status,
-        el("button", { class: "btn small", text: "Ctrl+C", onclick: () => { send("\x03"); terminal.focus(); } }),
+        el("span", { class: "kv term-size", text: `${cols}×${rows}` }),
+        station ? el("span", { class: "kv term-keys", text: "F1–F12 PF1–12 · Shift+F PF13–24 · Esc Clear · PgUp/PgDn PA1/PA2" }) : null,
+        station ? null : el("button", { class: "btn small", text: "Ctrl+C", onclick: () => { send("\x03"); terminal.focus(); } }),
         el("button", { class: "btn small", text: "Paste…", onclick: async () => {
           const input = el("textarea", { class: "terminal-paste", "aria-label": "Text to send" });
           setTimeout(() => input.focus(), 0);
           const ok = await modal({ title: `Send text to ${name}`, body: input, buttons: [{ label: "Cancel" }, { label: "Send", value: true, primary: true }] });
           if (ok && input.value) terminal.paste(input.value);
           terminal.focus();
-        } }));
+        } }), fsButton);
       w.body.classList.add("terminal-body");
       w.body.append(out, toolbar);
       terminal.open(out);
       terminal.onData(send);
+      // The guest fixes the screen size, so the font scales to fill the pane instead.
+      const fit = (size) => {
+        const width = out.clientWidth - 12, height = out.clientHeight - 12;
+        if (!alive || width <= 0 || height <= 0) return;
+        if (size === undefined) size = clamp(Math.floor(Math.min(width / (cols * 0.6), height / (rows * 1.17))), 8, 24);
+        if (terminal.options.fontSize !== size) terminal.options.fontSize = size;
+        cancelAnimationFrame(fitFrame);
+        fitFrame = requestAnimationFrame(() => {
+          const screen = out.querySelector(".xterm-screen");
+          if (screen && size > 8 && (screen.offsetWidth > width || screen.offsetHeight > height)) fit(size - 1);
+        });
+      };
+      const resize = new ResizeObserver(() => fit());
+      resize.observe(out);
+      // Function keys, Tab and Escape belong to the guest, not to the browser or the editor.
+      out.addEventListener("keydown", (e) => { if (/^F\d+$/.test(e.key) || e.key === "Tab" || e.key === "Escape") e.preventDefault(); });
       const connect = () => {
         if (!alive) return;
         if (!surfaceAvailable(nodeId, s.id)) {
@@ -2063,7 +2783,304 @@ function openTerminal(nodeId, s, name) {
       };
       connect();
       terminal.focus();
-      w.onClose = () => { alive = false; clearTimeout(retry); socket?.close(); terminal.dispose(); };
+      w.fullscreen = fs;
+      w.focus = () => terminal.focus();
+      w.onShow = () => { fit(); terminal.focus(); };
+      w.onClose = () => { alive = false; clearTimeout(retry); cancelAnimationFrame(fitFrame); resize.disconnect(); fs.dispose(); socket?.close(); terminal.dispose(); };
+    },
+  });
+}
+
+// ---------------------------------------------------------------- 5250 display station
+// A native IBM i display station. The lab publishes each screen (long poll) with its attribute bytes
+// and input fields; typing edits the fields locally, as a real station buffers input, and an AID key
+// sends the changed fields and the cursor back.
+function openStation(nodeId, s, name) {
+  mountSurface(sessionKey(nodeId, s.id), {
+    build: (w) => {
+      const ROWS = s.rows || 24, COLS = s.columns || 80, CELLS = ROWS * COLS;
+      const base = `${surfacePath(nodeId, s)}/station`;
+      const grid = el("div", { class: "stn-screen", tabindex: "0", role: "application", "aria-label": `${name} 5250 display station` });
+      const spans = [];
+      for (let r = 0; r < ROWS; r++) {
+        const line = el("div", { class: "stn-row" });
+        for (let c = 0; c < COLS; c++) { const cell = el("span", { dataset: { cell: String(r * COLS + c) } }, " "); spans.push(cell); line.append(cell); }
+        grid.append(line);
+      }
+      // Operator information area: keyboard state, insert mode, host status and the cursor address.
+      const oiaLock = el("span", { class: "stn-lock" }), oiaMode = el("span", { class: "stn-mode" });
+      const oiaState = el("span", { class: "stn-state", text: "Connecting…" }), oiaPos = el("span", { class: "stn-pos" });
+      const oia = el("div", { class: "stn-oia" }, oiaLock, oiaMode, oiaState, oiaPos);
+      const frame = el("div", { class: "stn-frame" }, grid, oia);
+      const notes = el("div", { class: "stn-notes", hidden: true });
+      const stage = el("div", { class: "stn" }, frame);
+
+      let screen = null, version = 0, alive = true, ctrl = null, retry = 0, fitFrame = 0;
+      let fieldAt = new Int16Array(CELLS).fill(-1), buffers = [], dirty = new Set();
+      let cursor = 0, insert = false, sentRecords = -1, error = "";
+      let negative = new Set(); // numeric-only fields left with Field−: their last digit carries the sign
+      const fieldStart = (f) => (f.row - 1) * COLS + (f.col - 1);
+      const layout = (x) => x.fields.map((f) => [f.index, f.row, f.col, f.length].join(",")).join(";");
+      const locked = () => !screen || screen.inhibited || sentRecords === screen.records;
+
+      function load(next) {
+        notes.hidden = !next.notes;
+        if (next.notes && notes.textContent !== next.notes) notes.textContent = next.notes;
+        next.fields = next.fields || [];
+        const changed = !screen || next.records !== screen.records;
+        // A host update that keeps the same input fields leaves typing and the cursor alone; new fields start afresh.
+        const keep = changed && screen && dirty.size > 0 && layout(next) === layout(screen);
+        const previous = buffers;
+        screen = next;
+        if (changed) {
+          fieldAt.fill(-1);
+          buffers = [];
+          next.fields.forEach((f, i) => {
+            const start = fieldStart(f);
+            for (let k = 0; k < f.length && start + k < CELLS; k++) if (start + k >= 0) fieldAt[start + k] = i;
+            const text = f.hidden ? "" : f.text || "";
+            buffers.push(keep && dirty.has(i) ? previous[i] : Array.from({ length: f.length }, (_, k) => text[k] || " "));
+          });
+          if (!keep) { dirty = new Set(); negative = new Set(); cursor = clamp((next.row - 1) * COLS + (next.col - 1), 0, CELLS - 1); }
+        }
+        draw();
+      }
+      // 5250 display attributes 0x20–0x3F: colour group in bits 3–4, high intensity, underline, reverse; 0x_7 is non-display.
+      function cellClass(a) {
+        const group = (a >> 3) & 3;
+        let cls = `c${group}${a & 2 ? "h" : ""}`;
+        if ((a & 7) === 7) return `${cls} nd`;
+        if (a & 1) cls += " rv";
+        if (a & 4) cls += " u";
+        if (group === 2) cls += " cs";
+        return cls;
+      }
+      function draw() {
+        if (!screen) return;
+        const attrs = screen.attrs || "", marks = screen.cells || "";
+        for (let i = 0; i < CELLS; i++) {
+          const a = parseInt(attrs.substr(2 * i, 2), 16) || 0x20;
+          const fi = fieldAt[i];
+          let ch = (screen.rows[(i / COLS) | 0] || "")[i % COLS] || " ";
+          let cls = cellClass(a);
+          if (marks[i] === "1") { ch = " "; cls = "c0"; } // the attribute byte's own cell shows as a blank
+          if (fi >= 0) {
+            const f = screen.fields[fi];
+            ch = f.hidden ? " " : buffers[fi][i - fieldStart(f)];
+            if (!f.bypass) cls += " in";
+            // The sign of such a field lives in its last digit, so it is drawn beside that digit, not typed into the field.
+            if (negative.has(fi) && i - fieldStart(f) === buffers[fi].join("").trimEnd().length - 1) cls += " neg";
+          }
+          if (i === cursor) cls += " cur";
+          const cell = spans[i];
+          if (cell.className !== cls) cell.className = cls;
+          if (cell.textContent !== ch) cell.textContent = ch;
+        }
+        const wait = sentRecords === screen.records;
+        oiaLock.textContent = screen.inhibited ? "X SYSTEM" : wait ? "X WAIT" : "";
+        oiaLock.title = screen.inhibited ? "The host has locked the keyboard" : wait ? "Waiting for the host to answer. Right Ctrl resets the keyboard." : "";
+        oiaMode.textContent = insert ? "INSERT" : "";
+        oiaState.textContent = error || screen.status || "Ready";
+        oiaState.classList.toggle("err", !!error);
+        oiaPos.textContent = `${String(((cursor / COLS) | 0) + 1).padStart(2, "0")}/${String((cursor % COLS) + 1).padStart(2, "0")}`;
+      }
+      const inputFields = () => (screen ? screen.fields.map((f, i) => [i, f]).filter(([, f]) => !f.bypass) : []);
+      const moveTo = (cell) => { cursor = ((cell % CELLS) + CELLS) % CELLS; draw(); };
+      const editable = () => { const fi = fieldAt[cursor]; return fi >= 0 && !screen.fields[fi].bypass ? fi : -1; };
+      function nextField(back) {
+        const starts = inputFields().map(([, f]) => fieldStart(f)).sort((a, b) => a - b);
+        if (!starts.length) return;
+        const cur = fieldAt[cursor];
+        if (back) {
+          const before = starts.filter((x) => x < cursor && !(cur >= 0 && x === fieldStart(screen.fields[cur])));
+          moveTo(before.length ? before.at(-1) : starts.at(-1));
+        } else moveTo(starts.find((x) => x > cursor) ?? starts[0]);
+      }
+      // Field format word: the shift/edit type in bits 8–10, the adjust/fill code in bits 0–2, and option bits.
+      const kind = (f) => ((f.ffw || 0) >> 8) & 7;
+      const SIGNED = 7;
+      const fill = (f) => (f.ffw || 0) & 7;
+      const exitRequired = (f) => !!((f.ffw || 0) & 0x0200);
+      const autoEnter = (f) => !!((f.ffw || 0) & 0x0010);
+      // Positions that take data: a signed numeric field keeps its last position for the sign.
+      const dataLength = (f) => (kind(f) === SIGNED ? f.length - 1 : f.length);
+      const ACCEPTS = { 1: [/^[A-Za-z,.\- ]$/, "Alphabetic characters only"], 3: [/^[0-9+\-,. ]$/, "Numeric characters only"], 5: [/^[0-9]$/, "Digits only"], 7: [/^[0-9]$/, "Digits only; use Field+ or Field− for the sign"] };
+      // An operator error: the key is refused and the reason shows in the status line until the next key.
+      const refuse = (reason) => { error = reason; draw(); };
+      // Leaving a field by filling it or by a field exit key; an auto-enter field then sends Enter.
+      function leave(f) {
+        if (autoEnter(f)) sendKey("ENTER"); else nextField(false);
+      }
+      function type(ch) {
+        if (locked()) return;
+        const fi = editable();
+        if (fi < 0) { refuse("The cursor is not in an input field"); return; }
+        const f = screen.fields[fi], buf = buffers[fi], pos = cursor - fieldStart(f), size = dataLength(f);
+        if (pos >= size) { refuse("The last position holds the sign: use Field+ or Field−"); return; }
+        const rule = ACCEPTS[kind(f)];
+        if (rule && !rule[0].test(ch)) { refuse(rule[1]); return; }
+        if (f.monocase) ch = ch.toUpperCase();
+        if (insert) {
+          if (buf[size - 1] !== " ") { refuse("No room to insert in this field"); return; }
+          buf.splice(pos, 0, ch); buf.splice(size, 1);
+        } else buf[pos] = ch;
+        dirty.add(fi);
+        negative.delete(fi);
+        error = "";
+        if (pos + 1 < size) moveTo(cursor + 1);
+        else if (exitRequired(f)) draw(); // the field is full and waits for a field exit key
+        else leave(f);
+      }
+      function erase(back) {
+        if (locked()) return;
+        if (back) {
+          if (cursor === 0 || fieldAt[cursor - 1] < 0 || (fieldAt[cursor - 1] !== fieldAt[cursor] && fieldAt[cursor] >= 0)) return;
+          cursor -= 1;
+        }
+        const fi = editable();
+        if (fi < 0) { draw(); return; }
+        const f = screen.fields[fi], buf = buffers[fi], pos = cursor - fieldStart(f), size = dataLength(f);
+        if (pos >= size) buf[pos] = " "; // the sign position
+        else { buf.splice(pos, 1); buf.splice(size - 1, 0, " "); }
+        dirty.add(fi);
+        negative.delete(fi);
+        draw();
+      }
+      // Field Exit blanks the field from the cursor and moves on, right-adjusting where the format word asks.
+      // Field+ and Field− do the same and, in a signed numeric field, leave the sign in its last position.
+      function fieldExit(sign) {
+        const fi = editable();
+        if (fi < 0 || locked()) return;
+        const f = screen.fields[fi], buf = buffers[fi], signed = kind(f) === SIGNED, size = dataLength(f);
+        const zoned = sign === "-" && kind(f) === 3; // numeric only: the last digit takes the negative zone
+        if (sign === "-" && !signed && !zoned) { refuse("Field− applies to numeric fields"); return; }
+        if (zoned && !/[0-9]$/.test(buf.slice(0, Math.min(cursor - fieldStart(f), size)).join("").trimEnd())) { refuse("Field− needs a field ending in a digit"); return; }
+        if (sign === "+" && !signed && kind(f) !== 3 && kind(f) !== 5) { refuse("Field+ applies to numeric fields"); return; }
+        for (let k = Math.min(cursor - fieldStart(f), size); k < size; k++) buf[k] = " ";
+        const pad = fill(f) === 5 ? "0" : fill(f) === 6 || signed ? " " : "";
+        if (pad) {
+          const data = buf.slice(0, size).join("").trimEnd();
+          if (data.length) buf.splice(0, size, ...data.padStart(size, pad));
+        }
+        if (signed) buf[f.length - 1] = sign === "-" ? "-" : " ";
+        if (zoned) negative.add(fi); else negative.delete(fi);
+        dirty.add(fi);
+        error = "";
+        leave(f);
+      }
+      function reset() { sentRecords = -1; insert = false; error = ""; draw(); }
+      async function sendKey(key) {
+        if (!screen) return;
+        const always = key === "SYSREQ" || key === "ATTN";
+        if (locked() && !always) return;
+        const fields = {};
+        for (const fi of dirty) fields[screen.fields[fi].index] = buffers[fi].join("").replace(/\s+$/, "");
+        const body = { records: screen.records, fields, row: ((cursor / COLS) | 0) + 1, col: (cursor % COLS) + 1, key };
+        if (negative.size) body.negative = [...negative].map((fi) => screen.fields[fi].index);
+        if (!always) sentRecords = screen.records;
+        error = "";
+        draw();
+        try { await api("POST", `${base}/input`, body); }
+        catch (err) { sentRecords = -1; error = `Send failed: ${err.message}`; draw(); }
+      }
+      grid.addEventListener("keydown", (e) => {
+        if (e.ctrlKey && e.altKey) return; // console chords
+        const k = e.key;
+        if (error && k !== "Shift" && k !== "Control" && k !== "Alt") error = "";
+        let handled = true;
+        if (/^F([1-9]|1[0-2])$/.test(k)) { if (e.altKey && k === "F1") sendKey("HELP"); else sendKey(`PF${Number(k.slice(1)) + (e.shiftKey ? 12 : 0)}`); }
+        else if (e.code === "NumpadEnter" || (k === "Enter" && e.ctrlKey)) fieldExit("");
+        else if (e.code === "NumpadAdd") fieldExit("+");
+        else if (e.code === "NumpadSubtract") fieldExit("-");
+        else if (k === "Enter") sendKey("ENTER");
+        else if (k === "PageUp") sendKey("ROLLDOWN");
+        else if (k === "PageDown") sendKey("ROLLUP");
+        else if (k === "Escape") sendKey(e.shiftKey ? "SYSREQ" : "ATTN");
+        else if (k === "Tab") nextField(e.shiftKey);
+        else if (k === "ArrowLeft") moveTo(cursor - 1);
+        else if (k === "ArrowRight") moveTo(cursor + 1);
+        else if (k === "ArrowUp") moveTo(cursor - COLS);
+        else if (k === "ArrowDown") moveTo(cursor + COLS);
+        else if (k === "Home") { const first = inputFields().map(([, f]) => fieldStart(f)).sort((a, b) => a - b)[0]; if (first !== undefined) moveTo(first); }
+        else if (k === "End") { const fi = editable(); if (fi >= 0) { const f = screen.fields[fi]; moveTo(fieldStart(f) + Math.min(f.length - 1, buffers[fi].join("").trimEnd().length)); } }
+        else if (k === "Backspace") erase(true);
+        else if (k === "Delete") erase(false);
+        else if (k === "Insert") { insert = !insert; draw(); }
+        else if (k === "Control" && e.location === 2) reset(); // right Ctrl, as on PC5250
+        else if (k.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) type(k);
+        else handled = false;
+        if (handled) { e.preventDefault(); e.stopPropagation(); }
+      });
+      grid.addEventListener("paste", (e) => {
+        for (const ch of (e.clipboardData?.getData("text") || "").replace(/[\r\n]+/g, " ")) type(ch);
+        e.preventDefault();
+      });
+      grid.addEventListener("mousedown", (e) => {
+        const cell = e.target?.dataset?.cell;
+        if (cell !== undefined) moveTo(Number(cell));
+        grid.focus();
+        e.preventDefault();
+      });
+
+      const fs = surfaceFullscreen(w, { keepEscape: true, onChange: (on) => { fsButton.textContent = on ? "Exit full screen" : "Full screen"; setTimeout(() => { if (alive) grid.focus(); }, 0); } });
+      const fsButton = el("button", { class: "btn small", text: "Full screen", title: "Full screen (Ctrl+Alt+F)", onclick: () => fs.toggle() });
+      const keyButton = (label, key, title) => el("button", { class: "btn small", text: label, title, onclick: () => { if (key === "RESET") reset(); else sendKey(key); grid.focus(); } });
+      const pfRow = el("div", { class: "stn-pf", hidden: true }, Array.from({ length: 24 }, (_, i) => keyButton(`F${i + 1}`, `PF${i + 1}`, `PF${i + 1}`)),
+        keyButton("Roll ↑", "ROLLUP", "Roll Up (Page Down)"), keyButton("Roll ↓", "ROLLDOWN", "Roll Down (Page Up)"), keyButton("Help", "HELP", "Help (Alt+F1)"), keyButton("Print", "PRINT", "Print"), keyButton("Clear", "CLEAR", "Clear"));
+      const toolbar = el("div", { class: "win-foot display-tools serial-tools" },
+        el("span", { class: "kv term-keys", title: "Enter Enter · F1–F12 PF1–12 · Shift+F PF13–24 · PgUp Roll Down · PgDn Roll Up · Tab next field · Ctrl+Enter or numpad Enter Field Exit · numpad + − Field+ Field− · Ins insert · Esc Attn · Shift+Esc SysReq · right Ctrl Reset · Alt+F1 Help",
+          text: "F1–F12 PF · Shift+F PF13–24 · PgDn Roll Up · Ctrl+Enter Field Exit · Esc Attn · right Ctrl Reset" }),
+        keyButton("Attn", "ATTN", "Attention (Esc)"), keyButton("SysReq", "SYSREQ", "System Request (Shift+Esc)"), keyButton("Reset", "RESET", "Unlock the keyboard locally (right Ctrl)"),
+        el("button", { class: "btn small", text: "Keys", title: "Show the PF and command keys", onclick: () => { pfRow.hidden = !pfRow.hidden; fit(); grid.focus(); } }), fsButton);
+      w.body.classList.add("station-body");
+      w.body.append(stage, notes, pfRow, toolbar);
+
+      // The station is a fixed 24×80; its type scales to fill the pane.
+      const fit = () => {
+        cancelAnimationFrame(fitFrame);
+        fitFrame = requestAnimationFrame(() => {
+          const width = stage.clientWidth - 28, height = stage.clientHeight - 20;
+          if (width <= 0 || height <= 0) return;
+          grid.style.fontSize = `${clamp(Math.floor(Math.min(width / (COLS * 0.602), height / ((ROWS + 1.6) * 1.28)) * 10) / 10, 7, 30)}px`;
+        });
+      };
+      const resize = new ResizeObserver(fit);
+      resize.observe(stage);
+
+      const pollScreen = async () => {
+        while (alive) {
+          if (!surfaceAvailable(nodeId, s.id)) {
+            // A stopped machine's session is gone: the next one starts its screen versions again.
+            version = 0; sentRecords = -1;
+            error = ""; oiaState.textContent = "Waiting for the display station…";
+            await new Promise((resolve) => { retry = setTimeout(resolve, 1000); });
+            continue;
+          }
+          try {
+            ctrl = new AbortController();
+            const res = await fetch(`${base}/screen?after=${version}`, { cache: "no-store", signal: ctrl.signal });
+            if (res.status === 200) {
+              const next = await res.json();
+              version = next.version;
+              if (sentRecords !== -1 && next.records !== sentRecords) sentRecords = -1;
+              error = "";
+              load(next);
+            } else if (res.status === 204) version = 0; // quiet for a while: re-read the current screen, in case the session restarted unseen
+            else throw new Error((await res.text().catch(() => "")).trim() || `${res.status} ${res.statusText}`);
+          } catch (err) {
+            if (!alive) return;
+            version = 0;
+            oiaState.textContent = `Disconnected: ${err.message}. Retrying…`;
+            await new Promise((resolve) => { retry = setTimeout(resolve, 2000); });
+          }
+        }
+      };
+      pollScreen();
+      w.fullscreen = fs;
+      w.focus = () => grid.focus();
+      w.onShow = () => { fit(); grid.focus(); };
+      w.onClose = () => { alive = false; clearTimeout(retry); ctrl?.abort(); cancelAnimationFrame(fitFrame); resize.disconnect(); fs.dispose(); };
+      setTimeout(() => grid.focus(), 0);
     },
   });
 }
@@ -2120,24 +3137,24 @@ function phaseClass(p) { return /^(failed|error)$/.test(p) ? "err" : p === "runn
 
 function openLogs(nodeId = "") {
   LOGS.filter = nodeId || "";
-  const existing = WM.wins.get(LOGS_WID);
-  if (existing) { WM.open(LOGS_WID, {}); LOGS.sig = ""; renderLogs({ jump: true }); return; }
-  const bounds = $("#windows").getBoundingClientRect();
-  const width = Math.min(640, bounds.width - 32);
-  const height = Math.min(520, bounds.height - 32);
-  WM.open(LOGS_WID, {
-    title: "Runtime logs", icon: ICONS.log, width, height,
-    x: Math.max(16, (bounds.width - width) / 2), y: Math.max(16, (bounds.height - height) / 3),
-    build: (w) => {
-      LOGS.win = w;
-      LOGS.sig = "";
-      LOGS.follow = true;
-      w.body.classList.add("logs-body");
-      renderLogs({ jump: true });
-    },
-    onClose: () => { LOGS.win = null; LOGS.pending = false; },
-  });
+  const dock = $("#logs-dock");
+  if (dock.hidden) {
+    dock.hidden = false;
+    LOGS.win = { body: $("#logs-body"), setTitle: (t) => { $("#logs-title").textContent = t; } };
+    LOGS.follow = true;
+    applyCam();
+  }
+  LOGS.sig = "";
+  renderLogs({ jump: true });
 }
+function closeLogs() {
+  const dock = $("#logs-dock");
+  if (dock.hidden) return;
+  dock.hidden = true;
+  LOGS.win = null; LOGS.pending = false;
+  $("#logs-body").replaceChildren();
+}
+function toggleLogs() { if ($("#logs-dock").hidden) openLogs(); else closeLogs(); }
 function logsSelectionActive() {
   const sel = document.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount || !LOGS.win) return false;
@@ -2161,7 +3178,7 @@ function renderLogsBadge() {
   badge.hidden = !problems;
   badge.textContent = problems ? String(problems) : "";
   const parts = [failed ? `${failed} node${failed === 1 ? "" : "s"} failed` : "", S.view?.error ? "lab error" : ""].filter(Boolean);
-  $("#logs-btn").title = parts.length ? `Runtime logs — ${parts.join(", ")}` : "Runtime logs — startup diagnostics reported by each node";
+  $("#logs-btn").title = parts.length ? `Runtime logs (L): ${parts.join(", ")}` : "Runtime logs (L): startup diagnostics reported by each machine";
   $("#logs-btn").setAttribute("aria-label", parts.length ? `Logs, ${parts.join(", ")}` : "Logs");
 }
 function setLogsNote() {
@@ -2171,7 +3188,7 @@ function setLogsNote() {
   const n = groups.reduce((t, g) => t + g.entries.length, 0);
   const shown = groups.filter((g) => g.entries.length).length;
   note.textContent = LOGS.pending ? "Updates paused while text is selected."
-    : `${n} entr${n === 1 ? "y" : "ies"}${LOGS.filter ? "" : ` from ${shown} node${shown === 1 ? "" : "s"}`} · each node keeps its most recent entries`;
+    : `${n} entr${n === 1 ? "y" : "ies"}${LOGS.filter ? "" : ` from ${shown} machine${shown === 1 ? "" : "s"}`} · each machine keeps its most recent entries`;
 }
 function renderLogs({ jump = false } = {}) {
   const w = LOGS.win;
@@ -2185,15 +3202,15 @@ function renderLogs({ jump = false } = {}) {
   const focusKey = active && w.body.contains(active) ? active.dataset.key : null;
 
   if (LOGS.filter && !logNodeIds().includes(LOGS.filter)) LOGS.filter = "";
-  w.setTitle(LOGS.filter ? `Runtime logs — ${logNodeName(LOGS.filter)}` : "Runtime logs");
+  w.setTitle(LOGS.filter ? `Logs · ${logNodeName(LOGS.filter)}` : "Logs · all machines");
   const ids = logNodeIds();
   const nodes = S.view?.nodes || {};
   const select = el("select", { class: "field logs-filter", "aria-label": "Show logs from", "data-key": "filter",
     onchange: (e) => { LOGS.filter = e.target.value; renderLogs({ jump: true }); } },
-    el("option", { value: "", text: "All nodes" }),
+    el("option", { value: "", text: "All machines" }),
     ids.map((id) => {
       const count = nodes[id]?.log?.length || 0;
-      return el("option", { value: id, selected: id === LOGS.filter, text: `${logNodeName(id)}${count ? ` (${count})` : ""}${nodeById(id) ? "" : " — not in draft"}` });
+      return el("option", { value: id, selected: id === LOGS.filter, text: `${logNodeName(id)}${count ? ` (${count})` : ""}${nodeById(id) ? "" : " (not in draft)"}` });
     }));
   const follow = el("label", { class: "logs-follow" },
     el("input", { type: "checkbox", checked: LOGS.follow, "data-key": "follow", onchange: (e) => { LOGS.follow = e.target.checked; if (LOGS.follow) { const l = w.body.querySelector(".logs-list"); l.scrollTop = l.scrollHeight; } } }),
@@ -2219,21 +3236,21 @@ function renderLogs({ jump = false } = {}) {
         el("span", { class: `pill ${cls === "err" ? "error" : cls === "ok" ? "running" : cls}`, text: g.phase || "not running" }),
         !g.inDraft ? el("span", { class: "badge", text: "not in draft" }) : null,
         el("span", { class: "log-acts" },
-          !LOGS.filter && ids.length > 1 ? el("button", { class: "btn small", text: "Only this node", onclick: () => { LOGS.filter = g.id; renderLogs({ jump: true }); } }) : null,
+          !LOGS.filter && ids.length > 1 ? el("button", { class: "btn small", text: "Only this", onclick: () => { LOGS.filter = g.id; renderLogs({ jump: true }); } }) : null,
           g.inDraft ? el("button", { class: "btn small", text: "Inspect", title: `Open ${g.name} runtime properties`, onclick: () => openInspector(g.id, "Runtime") }) : null)),
       g.entries.length
         ? el("pre", { class: "log-lines", text: g.entries.join("\n") })
-        : el("div", { class: "log-empty", text: g.running ? "No entries reported yet." : "Not running — entries appear after Run Lab starts this node." })));
+        : el("div", { class: "log-empty", text: g.running ? "No entries reported yet." : "Not started. Entries appear once this machine starts." })));
   }
   if (!list.childElementCount || (!LOGS.filter && !withEntries.length && !notes.length)) {
     const st = S.view?.state || "idle";
     list.replaceChildren(el("div", { class: "lib-state logs-empty" },
       el("div", { class: "big", text: st === "idle" ? "No runtime logs yet" : "Waiting for diagnostics" }),
       el("div", { class: "small", text: !S.draft.nodes.length && !ids.length
-        ? "Add nodes to the canvas, then Run Lab. Each node reports its startup phases and failures here."
-        : st === "idle" ? "Run Lab to start the nodes. Each node reports its startup phases and failures here, grouped by node."
-        : "Nodes have not reported any entries yet. This panel updates live." }),
-      st === "idle" && S.draft.nodes.length ? el("button", { class: "btn small primary", text: "Run Lab", onclick: planAndApply }) : null));
+        ? "Add a machine and start it. Each machine reports its startup phases and failures here."
+        : st === "idle" ? "Start the lab or a single machine. Each machine reports its startup phases and failures here."
+        : "No machine has reported an entry yet. This panel updates live." }),
+      st === "idle" && S.draft.nodes.length ? el("button", { class: "btn small primary", text: "Start lab", onclick: planAndApply }) : null));
   }
   const foot = el("div", { class: "win-foot logs-foot" }, el("span", { class: "note", role: "status" }));
   w.body.replaceChildren(head, list, foot);
@@ -2254,72 +3271,153 @@ async function copyLogs() {
   } catch (err) { toast(err.message, "err"); }
 }
 
-// ---------------------------------------------------------------- plan / apply / stop / save
+// ---------------------------------------------------------------- plan / apply / power / save
+// Apply brings the whole draft up and saves it. Run starts or stops chosen
+// machines and leaves the saved lab alone.
+const ACTION_ORDER = { rebuild: 0, restart: 1, start: 2, stop: 3, live: 4, layout: 5 };
 async function planAndApply() {
+  if (labBusy()) { toast("Wait for the current lab operation to finish."); return; }
   const def = normalizeDefinition(S.draft);
   let plan;
   try { plan = await api("POST", "/api/plan", def); }
   catch (err) { toast(`Plan failed: ${err.message}`, "err"); return; }
+  showPlan(def, plan, "apply");
+}
+async function showPlan(def, plan, mode) {
   const changes = plan.changes || [], issues = plan.issues || [];
-  WM.close("plan");
-  WM.open("plan", {
-    title: "Apply plan", icon: ICONS.play, width: 520, height: Math.min(560, 200 + (changes.length + issues.length) * 42),
-    x: Math.max(16, ($("#windows").getBoundingClientRect().width - 520) / 2), y: 40,
-    build: (w) => {
-      const nameOf = (id) => nodeById(id)?.name || nodeById(id, normalizeDefinition(S.applied || {}))?.name || id || "lab";
-      const byNode = new Map();
-      for (const issue of issues) {
-        if (!byNode.has(issue.node)) byNode.set(issue.node, []);
-        byNode.get(issue.node).push(issue);
-      }
-      const issueList = el("div", { class: "plan-list" }, [...byNode].map(([id, entries]) => {
+  const applied = normalizeDefinition(S.applied || {});
+  const nameOf = (id) => nodeById(id, def)?.name || nodeById(id)?.name || nodeById(id, applied)?.name || id || "Lab";
+  const body = el("div", { class: "plan" });
+  if (issues.length) {
+    const byNode = new Map();
+    for (const issue of issues) { if (!byNode.has(issue.node)) byNode.set(issue.node, []); byNode.get(issue.node).push(issue); }
+    body.append(el("div", { class: "plan-h err", text: `${issues.length} issue${issues.length === 1 ? "" : "s"} to resolve first` }),
+      el("div", { class: "plan-list" }, [...byNode].map(([id, entries]) => {
         const node = nodeById(id);
         const mediaIssue = node && entries.some((issue) => recipeOf(node)?.media.some((slot) => slot.key === issue.field));
-        return el("div", { class: "plan-row plan-issue" },
-          el("div", { class: "plan-issue-head" }, el("b", { text: id ? nameOf(id) : "Lab" }),
-            node ? el("button", { class: "btn small", text: mediaIssue ? "Choose media" : "Edit node", onclick: () => {
-              WM.close("plan"); openInspector(id, mediaIssue ? "Media" : undefined);
-            } }) : null),
-          el("ul", {}, entries.map((issue) => el("li", { text: issue.message }))));
-      }));
-      const order = { rebuild: 0, restart: 1, start: 2, stop: 3, live: 4, layout: 5 };
-      const sorted = [...changes].sort((a, b) => (order[a.action] ?? 9) - (order[b.action] ?? 9));
-      const changeList = el("div", { class: "plan-list" }, sorted.map((c) => el("div", { class: "plan-row" },
-        el("span", { class: `badge ${c.action === "live" || c.action === "layout" ? "live" : c.action === "restart" || c.action === "start" || c.action === "stop" ? "restart" : "rebuild"}`, text: c.action }),
-        el("div", { class: "what" }, el("b", { text: nameOf(c.node) }), c.detail ? el("div", { class: "kv", text: c.detail }) : null))));
-      const counts = {};
-      for (const c of changes) counts[c.action] = (counts[c.action] || 0) + 1;
-      const summary = Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(", ");
-      const blocking = issues.length > 0;
-      w.body.style.display = "flex"; w.body.style.flexDirection = "column";
-      appendAll(w.body,
-        issues.length ? el("div", { class: "plan-empty", style: "color:var(--err);padding-bottom:0", text: `${issues.length} issue${issues.length === 1 ? "" : "s"} must be resolved before applying.` }) : null,
-        issues.length ? issueList : null,
-        changes.length ? el("div", { class: "plan-empty", style: "padding-bottom:0", text: `Changes: ${summary}` }) : el("div", { class: "plan-empty", text: "The running lab already matches this draft." }),
-        changes.length ? changeList : null,
-        el("div", { style: "flex:1" }),
-        el("div", { class: "win-foot" },
-          el("span", { class: "note", text: isDirty() ? "Draft is unsaved; applying does not save it." : "" }),
-          el("button", { class: "btn small", text: "Close", onclick: () => WM.close("plan") }),
-          el("button", { class: "btn small primary", text: "Apply", disabled: blocking || !changes.length, onclick: async (e) => {
-            e.target.disabled = true;
-            try { const v = await api("POST", "/api/apply", def); ingestView(v); toast("Apply started.", "ok"); WM.close("plan"); }
-            catch (err) { toast(`Apply failed: ${err.message}`, "err"); e.target.disabled = false; }
-          } })));
-    },
+        return el("div", { class: "plan-row issue" },
+          el("span", { class: "plan-act err", text: "issue" }),
+          el("div", { class: "what" }, el("b", { text: id ? nameOf(id) : "Lab" }), entries.map((issue) => el("div", { class: "why", text: issue.message }))),
+          node ? el("button", { class: "btn small", text: mediaIssue ? "Choose media" : "Edit", onclick: () => { closeModal(); openInspector(id, mediaIssue ? "Media" : undefined); } }) : null);
+      })));
+  }
+  const byNode = new Map();
+  for (const c of changes) { if (!byNode.has(c.node)) byNode.set(c.node, []); byNode.get(c.node).push(c); }
+  const groups = [...byNode].map(([id, list]) => {
+    list.sort((a, b) => (ACTION_ORDER[a.action] ?? 9) - (ACTION_ORDER[b.action] ?? 9));
+    return { id, action: list[0].action, list };
+  }).sort((a, b) => (ACTION_ORDER[a.action] ?? 9) - (ACTION_ORDER[b.action] ?? 9));
+  const real = groups.filter((g) => g.action !== "layout"), layout = groups.filter((g) => g.action === "layout");
+  const counts = {};
+  for (const g of real) counts[g.action] = (counts[g.action] || 0) + 1;
+  if (real.length) {
+    body.append(el("div", { class: "plan-h", text: Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(" · ") }),
+      el("div", { class: "plan-list" }, real.map((g) => el("div", { class: "plan-row" },
+        el("span", { class: `plan-act ${g.action}`, text: g.action }),
+        el("div", { class: "what" }, el("b", { text: nameOf(g.id) }),
+          g.list.filter((c) => c.action !== "layout").map((c) => el("div", { class: "why", text: c.detail })))))));
+  } else if (!issues.length) body.append(el("div", { class: "plan-h", text: layout.length ? "No machine restarts" : "The running lab already matches this draft." }));
+  if (layout.length) body.append(el("div", { class: "plan-note", text: `${layout.length} label or layout update${layout.length === 1 ? "" : "s"} with no effect on the guests.` }));
+  if (real.some((g) => g.action === "rebuild")) body.append(el("div", { class: "plan-note", text: "A rebuild replaces the guest's temporary disk; changes made inside the guest are lost." }));
+  body.append(el("div", { class: "plan-note", text: mode === "apply" ? (isDirty() ? "Applying also saves this draft as the lab definition." : "") : "The saved lab definition is not changed." }));
+  const n = real.length + layout.length;
+  const go = await modal({
+    title: mode === "apply" ? (S.applied ? "Apply changes" : "Start lab") : "Review machine changes", body, wide: true,
+    buttons: [{ label: "Cancel" }, { label: n ? `Apply ${n} change${n === 1 ? "" : "s"}` : "Nothing to apply", value: true, primary: true, disabled: issues.length > 0 || !n }],
   });
+  if (!go) return;
+  try {
+    const v = await api("POST", mode === "apply" ? "/api/apply" : "/api/run", def);
+    if (mode === "apply") adoptSaved(v);
+    ingestView(v, { adopt: false });
+    toast("Apply started.", "ok");
+  } catch (err) { toast(`Apply failed: ${err.message}`, "err"); }
+  schedulePoll(300);
+}
+// Machines a start needs first: its switch and its domain controller.
+function startClosure(ids) {
+  const out = new Set(ids), queue = [...ids];
+  const want = (dep) => { if (dep && !out.has(dep) && !isLive(dep) && nodeById(dep)) { out.add(dep); queue.push(dep); } };
+  while (queue.length) {
+    const n = nodeById(queue.pop());
+    if (!n) continue;
+    if (n.recipe !== "switch") {
+      for (const l of S.draft.links) {
+        const far = l.a.node === n.id ? l.b.node : l.b.node === n.id ? l.a.node : null;
+        if (far && nodeById(far)?.recipe === "switch") want(far);
+      }
+    }
+    if (typeof n.config?.domain === "string") want(n.config.domain);
+  }
+  return out;
+}
+// The running lab with some machines stopped and others started from the draft.
+// Machines left alone keep their running definition, so their draft edits wait for Apply.
+function powerDefinition(start, stop) {
+  const applied = S.applied ? normalizeDefinition(S.applied) : emptyDefinition();
+  const def = { version: 1, name: S.draft.name, nodes: [], links: [] };
+  for (const n of applied.nodes) if (!stop.has(n.id) && !start.has(n.id)) def.nodes.push(n);
+  for (const id of start) { const n = nodeById(id); if (n) def.nodes.push(clone(n)); }
+  const has = new Set(def.nodes.map((n) => n.id)), seen = new Set();
+  const add = (l) => { if (has.has(l.a.node) && has.has(l.b.node) && !seen.has(linkSig(l))) { seen.add(linkSig(l)); def.links.push(clone(l)); } };
+  for (const l of applied.links) if (!start.has(l.a.node) && !start.has(l.b.node)) add(l);
+  for (const l of S.draft.links) if (start.has(l.a.node) || start.has(l.b.node)) add(l);
+  return def;
+}
+async function runTarget(def, expect, verb) {
+  let plan;
+  try { plan = await api("POST", "/api/plan", def); }
+  catch (err) { toast(`Plan failed: ${err.message}`, "err"); return false; }
+  const real = (plan.changes || []).filter((c) => c.action !== "layout");
+  if ((plan.issues || []).length || real.some((c) => expect.get(c.node) !== c.action)) { showPlan(def, plan, "run"); return false; }
+  if (!real.length) { toast("Nothing to do."); return false; }
+  try { ingestView(await api("POST", "/api/run", def), { adopt: false }); toast(verb); }
+  catch (err) { toast(`${err.message}`, "err"); return false; }
+  schedulePoll(300);
+  return true;
+}
+async function power(action, ids) {
+  if (labBusy()) { toast("Wait for the current lab operation to finish."); return; }
+  const names = (list) => list.map((id) => nodeById(id)?.name || id).join(", ");
+  if (action === "start") {
+    const off = ids.filter((id) => nodeById(id) && !isLive(id));
+    if (!off.length) return;
+    const start = startClosure(off);
+    const extra = [...start].filter((id) => !off.includes(id));
+    await runTarget(powerDefinition(start, new Set()), new Map([...start].map((id) => [id, "start"])),
+      `Starting ${names(off)}${extra.length ? ` with ${names(extra)}` : ""}.`);
+    return;
+  }
+  const live = ids.filter(isLive);
+  if (!live.length) return;
+  const ok = await modal({ title: action === "restart" ? `Rebuild ${names(live)}` : `Stop ${names(live)}`,
+    body: el("div", { text: action === "restart" ? "The machine stops and is built again from the draft. Its temporary disk is replaced." : "The machine stops and its temporary disk is discarded. Other machines keep running." }),
+    buttons: [{ label: "Cancel" }, { label: action === "restart" ? "Rebuild" : "Stop", value: true, primary: true }] });
+  if (!ok) return;
+  const started = await runTarget(powerDefinition(new Set(), new Set(live)), new Map(live.map((id) => [id, "stop"])), `Stopping ${names(live)}.`);
+  if (started && action === "restart") S.chain = { start: live };
+}
+// The server stores a normalized definition (it drops empty defaults), so the draft follows it after a save.
+function adoptSaved(v) {
+  if (!v?.definition) return;
+  S.saved = normalizeDefinition(v.definition);
+  S.draft = clone(S.saved);
+  pruneSelection();
+  try { localStorage.setItem(DRAFT_KEY, JSON.stringify(S.draft)); } catch (_) {}
 }
 async function stopLab() {
-  const ok = await modal({ title: "Stop lab", body: el("div", { text: "Stop all running machines in this lab? Unsaved guest state will be lost." }),
-    buttons: [{ label: "Cancel" }, { label: "Stop", value: true, primary: true }] });
+  const ok = await modal({ title: "Stop lab", body: el("div", { text: "Stop every running machine in this lab? Guest disks are temporary, so changes inside the guests are lost." }),
+    buttons: [{ label: "Cancel" }, { label: "Stop all", value: true, primary: true }] });
   if (!ok) return;
+  S.chain = null;
   try { ingestView(await api("POST", "/api/stop", {})); toast("Stopping lab."); }
   catch (err) { toast(`Stop failed: ${err.message}`, "err"); }
+  schedulePoll(300);
 }
 async function save() {
   try {
     const v = await api("PUT", "/api/lab", normalizeDefinition(S.draft));
-    S.saved = normalizeDefinition(v?.definition ?? S.draft);
+    adoptSaved(v);
     ingestView(v, { adopt: false });
     toast("Lab saved.", "ok");
   } catch (err) { toast(`Save failed: ${err.message}`, "err"); }
@@ -2343,17 +3441,25 @@ async function importDefinition(file) {
   const unknown = [...new Set(def.nodes.filter((n) => !S.recipes.has(n.recipe)).map((n) => n.recipe))];
   replaceDraft(def);
   S.sel.nodes.clear(); fitView();
-  toast(`Imported “${def.name}” as draft.${unknown.length ? ` Unknown recipes: ${unknown.join(", ")}` : ""}`, unknown.length ? "err" : "ok");
+  toast(`Imported “${def.name}” as draft.${unknown.length ? ` Unknown systems: ${unknown.join(", ")}` : ""}`, unknown.length ? "err" : "ok");
 }
 
 // ---------------------------------------------------------------- polling
-let lastViewKey = "";
+// The view is fetched with its ETag, so an unchanged lab costs a 304. Nothing
+// is polled while the tab is hidden, and an idle lab is checked rarely.
+let lastViewKey = "", lastQuietKey = "", viewTag = "", pollTimer = 0;
 function ingestView(v, { adopt = true } = {}) {
   if (!v || typeof v !== "object") return;
   const viewKey = JSON.stringify(v);
   const same = viewKey === lastViewKey;
   lastViewKey = viewKey;
   if (same && adopt) return;
+  recordActivity(v);
+  // A view that differs only in console lines updates those lines and leaves the rest of the page alone.
+  const quietKey = JSON.stringify(v, (k, value) => (k === "activity" ? undefined : value));
+  const quiet = quietKey === lastQuietKey && adopt && !!S.view;
+  lastQuietKey = quietKey;
+  if (quiet) { S.view = v; refreshActivity(); return; }
   const prevSaved = S.saved ? defKey(S.saved) : null;
   const wasDirty = S.saved ? isDirty() : true;
   S.view = v;
@@ -2366,51 +3472,406 @@ function ingestView(v, { adopt = true } = {}) {
     if (adopt && changed && !wasDirty && prevSaved !== null) { S.draft = clone(next); pruneSelection(); }
   }
   renderAll();
-  refreshInspectors();
+  if (S.chain && !labBusy()) {
+    const chain = S.chain; S.chain = null;
+    if (v.state !== "failed") power("start", chain.start);
+  }
+}
+function setConn(ok, detail = "") {
+  $("#conn").className = `conn ${ok ? "ok" : "bad"}`;
+  $("#conn-text").textContent = ok ? "connected" : "disconnected";
+  $("#conn").title = detail;
+}
+function pollDelay() {
+  const st = S.view?.state;
+  if (st === "applying" || st === "stopping" || S.chain) return 700;
+  if (Object.values(S.view?.nodes || {}).some((n) => STARTUP.has(n.phase))) return 1000;
+  if (S.applied || st === "failed" || st === "running") return 2000;
+  return 10000;
+}
+function schedulePoll(delay = pollDelay()) {
+  clearTimeout(pollTimer);
+  if (document.hidden) return;
+  pollTimer = setTimeout(poll, delay);
 }
 async function poll() {
   if (S.polling) return;
   S.polling = true;
+  clearTimeout(pollTimer);
   try {
-    const v = await api("GET", "/api/lab");
-    ingestView(v);
-    $("#conn").className = "conn ok"; $("#conn-text").textContent = "Connected";
+    const res = await fetch("/api/lab", { cache: "no-store", headers: viewTag ? { "If-None-Match": viewTag } : {} });
+    if (res.status !== 304) {
+      if (!res.ok) throw new Error((await res.text().catch(() => "")).trim() || `${res.status} ${res.statusText}`);
+      viewTag = res.headers.get("ETag") || "";
+      ingestView(await res.json());
+    }
+    setConn(true);
   } catch (err) {
-    $("#conn").className = "conn bad"; $("#conn-text").textContent = "Disconnected";
-    $("#conn").title = err.message;
+    viewTag = "";
+    setConn(false, err.message);
   } finally {
     S.polling = false;
-    const st = S.view?.state;
-    setTimeout(poll, st === "applying" || st === "stopping" ? 700 : document.hidden ? 4000 : 1500);
+    schedulePoll();
   }
 }
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); else clearTimeout(pollTimer); });
+
+// ---------------------------------------------------------------- commands
+const COMMANDS = [
+  { id: "new-machine", label: "New machine…", hint: "Add a machine by operating system", key: "N", run: () => openPicker("os") },
+  { id: "templates", label: "Start from template…", key: "T", run: () => openPicker("templates") },
+  { id: "software", label: "Software library…", hint: "Add applications to guests", key: "S", run: () => openLibrary() },
+  { id: "apply", label: "Apply: review plan and start or update the lab", key: "A", run: () => planAndApply() },
+  { id: "stop", label: "Stop all machines", when: () => !!S.applied || labBusy(), run: () => stopLab() },
+  { id: "save", label: "Save lab", key: "Ctrl+S", run: () => save() },
+  { id: "view-machines", label: "View: machines", key: "1", run: () => setView("machines") },
+  { id: "view-topology", label: "View: topology", key: "2", run: () => setView("topology") },
+  { id: "view-console", label: "View: console", hint: "Displays, terminals and web surfaces of running machines", key: "3", run: () => setView("console") },
+  { id: "logs", label: "Toggle logs", key: "L", run: () => toggleLogs() },
+  { id: "fit", label: "Topology: fit to view", key: "F", run: () => { setView("topology"); fitView(); } },
+  { id: "tidy", label: "Topology: tidy layout", hint: "Arrange machines under their switches", run: () => { setView("topology"); tidy(); } },
+  { id: "undo", label: "Undo", key: "Ctrl+Z", when: () => S.undo.length > 0, run: () => undo() },
+  { id: "redo", label: "Redo", key: "Ctrl+Shift+Z", when: () => S.redo.length > 0, run: () => redo() },
+  { id: "export", label: "Export definition", run: () => exportDefinition() },
+  { id: "import", label: "Import definition…", run: () => $("#import-file").click() },
+  { id: "new", label: "New blank lab", run: () => labAction("new") },
+  { id: "reload", label: "Reset draft to saved lab", run: () => labAction("reload") },
+  { id: "revert", label: "Reset draft to running lab", when: () => !!S.applied, run: () => labAction("revert") },
+  { id: "keys", label: "Keyboard shortcuts", key: "?", run: () => showKeys() },
+];
+function runCommand(id) { COMMANDS.find((c) => c.id === id)?.run(); }
+async function labAction(act) {
+  if (act === "new") {
+    if (S.draft.nodes.length && !(await modal({ title: "New blank lab", body: el("div", { text: "Clear every machine from the draft? The saved lab is unchanged until you save." }), buttons: [{ label: "Cancel" }, { label: "Clear draft", value: true, primary: true }] }))) return;
+    replaceDraft(emptyDefinition()); S.sel.nodes.clear(); fitView();
+  } else if (act === "reload") {
+    if (S.saved) { replaceDraft(S.saved); fitView(); toast("Draft reset to the saved lab."); }
+  } else if (act === "template") openPicker("templates");
+  else if (act === "import") $("#import-file").click();
+  else if (act === "export") exportDefinition();
+  else if (act === "revert") {
+    if (!S.applied) { toast("Nothing is running.", "err"); return; }
+    replaceDraft(S.applied); toast("Draft reset to the running lab.");
+  }
+}
+function showKeys() {
+  const rows = [
+    ["Ctrl K", "Search machines, systems and commands"], ["N", "New machine"], ["T", "Templates"], ["S", "Software library"],
+    ["A", "Review plan and apply"], ["Ctrl S", "Save lab"], ["1 / 2 / 3", "Machines / topology / console"], ["L", "Logs"], ["/", "Filter machines"],
+    ["↑ ↓  J K", "Select machine"], ["Enter", "Edit selected machine"], ["O", "Open its display, serial or browser"], ["P", "Start or stop it"],
+    ["Del", "Delete selection"], ["Shift F10", "Machine menu"], ["Esc", "Close panel, clear selection"], ["Ctrl Z / Ctrl Shift Z", "Undo / redo"],
+    ["V  H  C  F", "Topology: select, pan, connect, fit"], ["Space drag", "Topology: pan"],
+    ["Ctrl Alt 1…9", "Console: surface by position"], ["Ctrl Alt ← →", "Console: previous / next surface"], ["Ctrl Alt ↑ ↓", "Console: previous / next machine"],
+    ["Ctrl Alt F", "Console: full screen"], ["Ctrl Alt M", "Console: back to machines"],
+  ];
+  modal({ title: "Keyboard shortcuts", wide: true, buttons: [{ label: "Close", primary: true }],
+    body: el("div", { class: "keys" }, rows.map(([k, d]) => [el("kbd", { text: k }), el("span", { text: d })])) });
+}
+
+// ---------------------------------------------------------------- pickers: systems, templates, command palette
+const pickerBack = $("#picker-back"), picker = $("#picker");
+const PICK = { mode: "", q: "", index: 0, group: "", attach: undefined, proven: false, rows: [], opener: null };
+function closePicker() {
+  if (pickerBack.hidden) return;
+  pickerBack.hidden = true;
+  picker.replaceChildren();
+  PICK.mode = "";
+  const back = PICK.opener; PICK.opener = null;
+  if (back?.isConnected) back.focus?.({ preventScroll: true });
+}
+function openPicker(mode, { group = "" } = {}) {
+  if (!$("#modal-back").hidden || !libBack.hidden) return;
+  closeNodeMenu(false);
+  menu.hidden = true;
+  if (pickerBack.hidden) PICK.opener = document.activeElement;
+  Object.assign(PICK, { mode, q: "", index: 0, group });
+  pickerBack.hidden = false;
+  picker.className = `picker mode-${mode}`;
+  picker.setAttribute("aria-label", mode === "os" ? "New machine" : mode === "templates" ? "Templates" : "Command palette");
+  const input = el("input", { id: "pk-q", type: "text", spellcheck: "false", autocomplete: "off",
+    placeholder: mode === "os" ? "New machine: search systems, e.g. “nt 4”, “dos 6”, “linux”" : mode === "templates" ? "Search templates" : "Go to machine, add a system, run a command",
+    oninput: () => { PICK.q = input.value; PICK.index = 0; drawPicker(); } });
+  picker.replaceChildren(el("div", { class: "pk-head" }, el("span", { class: "pk-mode", text: mode === "os" ? "new machine" : mode === "templates" ? "template" : ">" }), input, el("kbd", { text: "esc" })),
+    el("div", { class: "pk-body" }), el("div", { class: "pk-foot" }));
+  drawPicker();
+  input.focus();
+}
+function matchWords(hay, words) { return words.every((w) => hay.includes(w)); }
+function drawPicker() {
+  const words = PICK.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const body = picker.querySelector(".pk-body"), foot = picker.querySelector(".pk-foot");
+  const scroll = body.querySelector(".pk-list")?.scrollTop || 0;
+  PICK.rows = [];
+  if (PICK.mode === "os") drawSystems(body, foot, words);
+  else if (PICK.mode === "templates") drawTemplates(body, foot, words);
+  else drawPalette(body, foot, words);
+  PICK.index = clamp(PICK.index, 0, Math.max(0, PICK.rows.length - 1));
+  const list = body.querySelector(".pk-list");
+  if (list) list.scrollTop = scroll;
+  markPicked();
+}
+function markPicked() {
+  picker.querySelectorAll(".pk-row").forEach((row) => row.classList.toggle("active", +row.dataset.i === PICK.index));
+  picker.querySelector(".pk-row.active")?.scrollIntoView({ block: "nearest" });
+  PICK.rows[PICK.index]?.info?.();
+}
+function pickerRow(i, attrs, ...kids) {
+  return el("div", { class: "pk-row", role: "option", dataset: { i }, ...attrs,
+    onmousemove: () => { if (PICK.index !== i) { PICK.index = i; markPicked(); } },
+    onclick: (e) => { PICK.index = i; PICK.rows[i]?.run(e.shiftKey); } }, ...kids);
+}
+function attachChoice() {
+  const switches = switchNodes();
+  if (PICK.attach !== undefined && (PICK.attach === "" || PICK.attach === "+new" || switches.some((s) => s.id === PICK.attach))) return PICK.attach;
+  return switches.length === 1 ? switches[0].id : "";
+}
+function drawSystems(body, foot, words) {
+  const all = catalogGroups();
+  // Each word must start a word in the title, ID, family, group or section ("nt" finds NT, not Ubuntu);
+  // a four-digit word may also match the release year.
+  const starts = words.map((w) => new RegExp(`(^|[^a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  const proven = S.catalog.recipes.filter((r) => r.verified).length;
+  if (!proven) PICK.proven = false;
+  const groups = catalogGroups((r) => {
+    if (PICK.proven && !r.verified) return false;
+    const hay = `${r.title} ${r.id} ${r.family} ${r.group} ${lineage(r).section}`.toLowerCase(), year = String(releaseYear(r) ?? "");
+    return starts.every((re, i) => re.test(hay) || (/^\d{4}$/.test(words[i]) && words[i] === year));
+  });
+  if (PICK.group && !groups.some((g) => g.name === PICK.group)) PICK.group = "";
+  const total = groups.reduce((n, g) => n + g.items.length, 0);
+  const pick = (name) => { PICK.group = PICK.group === name ? "" : name; PICK.index = 0; drawPicker(); picker.querySelector("#pk-q").focus(); };
+  const railButton = (g, label) => {
+    const hit = groups.find((x) => x.name === g.name);
+    return el("button", { class: PICK.group === g.name ? "active" : "", disabled: !hit, title: g.name, dataset: { group: g.name }, onclick: () => pick(g.name) },
+      el("span", { class: "os-badge mini", style: `--tone:${g.color}` }), el("span", { class: "g", text: label }), el("span", { class: "n", text: String(hit?.items.length || 0) }));
+  };
+  // Families sit under their vendor or lineage; a section with one family is just that family.
+  const rail = el("nav", { class: "pk-rail", "aria-label": "System families" },
+    el("button", { class: `all ${PICK.group ? "" : "active"}`, onclick: () => pick("") }, el("span", { class: "g", text: PICK.proven ? "All proven" : "All systems" }), el("span", { class: "n", text: String(total) })),
+    proven ? el("button", { class: `proven-only ${PICK.proven ? "on" : ""}`, "aria-pressed": String(!!PICK.proven), title: "Show only systems with recorded evidence of working in the lab (Alt+P)",
+      onclick: () => { PICK.proven = !PICK.proven; PICK.index = 0; drawPicker(); picker.querySelector("#pk-q").focus(); } },
+      el("span", { class: "proven", html: PROVEN_ICON }), el("span", { class: "g", text: "Proven only" }), el("span", { class: "n", text: String(proven) })) : null,
+    catalogSections(all).flatMap((sec, i, list) => {
+      if (sec.groups.length > 1) return [el("div", { class: "pk-sec", text: sec.name }), ...sec.groups.map((g) => railButton(g, shortGroupName(g)))];
+      const solo = railButton(sec.groups[0], sec.groups[0].name);
+      if (i > 0 && list[i - 1].groups.length > 1) solo.classList.add("after-section");
+      return [solo];
+    }));
+  const list = el("div", { class: "pk-list", role: "listbox" });
+  const info = el("div", { class: "pk-info" });
+  for (const g of groups) {
+    if (PICK.group && g.name !== PICK.group) continue;
+    list.append(el("div", { class: "pk-group" }, g.name));
+    for (const r of g.items) {
+      const f = recipeFacts(r);
+      const i = PICK.rows.length;
+      PICK.rows.push({
+        run: (keep) => {
+          if (f.blocked) { toast(`${r.title} is unavailable: ${f.blocked}`, "err"); return; }
+          const node = addMachine(r.id, { attach: f.net && r.id !== "switch" ? attachChoice() : "" });
+          if (!node) return;
+          if (keep) { foot.querySelector(".pk-added").textContent = `Added ${node.name}.`; drawPicker(); }
+          else { closePicker(); if (missingMedia(node).length) openInspector(node.id, "Media"); }
+        },
+        info: () => fill(info,
+          el("div", { class: "i-title" }, el("b", { text: r.title }), r.description ? el("span", { text: ` ${r.description}` }) : null),
+          f.blocked ? el("div", { class: "i-line err", text: `Unavailable: ${f.blocked}` }) : null,
+          f.slots.length ? el("div", { class: "i-line" }, el("span", { class: "k", text: "media" }),
+            f.slots.map((m) => el("span", { class: `tag ${m.default ? "" : "warn"}`, title: m.default ? `Bound to ${m.default}` : (m.hint || "Choose a file after adding"), text: m.label || m.key }))) : el("div", { class: "i-line" }, el("span", { class: "k", text: "media" }), "none needed"),
+          r.hint ? el("div", { class: "i-line" }, el("span", { class: "k", text: "login" }), r.hint) : null,
+          r.verified ? el("div", { class: "i-line" }, el("span", { class: "k", text: "proven" }), el("span", { class: "proven", html: PROVEN_ICON }), r.verified) : null),
+      });
+      const unbound = f.slots.length - f.bound;
+      list.append(pickerRow(i, { class: `pk-row ${f.blocked ? "blocked" : ""}` },
+        badgeEl(r), el("span", { class: "c-title", text: r.title }), provenEl(r),
+        el("span", { class: "c-extra" },
+          f.net && !isInfra(r) ? el("span", { class: "tag net", title: "Has an Ethernet adapter", text: "net" }) : null,
+          f.controller ? el("span", { class: "tag", title: "Can act as a domain controller", text: "DC" }) : null,
+          f.member ? el("span", { class: "tag", title: "Can join a domain", text: "domain" }) : null,
+          f.apps ? el("span", { class: "tag", title: "Applications that can be preinstalled", text: `${f.apps} app${f.apps === 1 ? "" : "s"}` }) : null,
+          f.packages ? el("span", { class: "tag", text: "packages" }) : null,
+          unbound ? el("span", { class: "tag warn", title: `${unbound} of ${f.slots.length} media files are not bound by this host's library. Choose them after adding.`, text: `${unbound} media to bind` }) : null,
+          f.blocked ? el("span", { class: "tag err", text: "unavailable" }) : null),
+        el("span", { class: "c-ram mono", title: "Default memory", text: f.ram }),
+        el("span", { class: "c-yr mono", title: releaseYear(r) !== null ? `Released ${releaseYear(r)}` : "", text: releaseYear(r) ?? "" })));
+    }
+  }
+  if (!PICK.rows.length) list.append(el("div", { class: "empty-note", text: S.catalog.recipes.length ? "No systems match." : "The catalog is empty." }));
+  body.replaceChildren(rail, el("div", { class: "pk-main" }, list, info));
+  const attach = selectEl([{ value: "", label: "not connected" }, ...switchNodes().map((s) => ({ value: s.id, label: s.name })), { value: "+new", label: "a new switch" }], attachChoice(), (v) => { PICK.attach = v; picker.querySelector("#pk-q").focus(); }, "attach");
+  const added = foot.querySelector(".pk-added")?.textContent || "";
+  foot.replaceChildren(el("label", { class: "pk-attach" }, "Ethernet", attach), el("span", { class: "pk-added", text: added }), el("span", { class: "spacer" }),
+    el("span", { class: "pk-keys" }, el("kbd", { text: "↑↓" }), "select", el("kbd", { text: "↵" }), "add", el("kbd", { text: "⇧↵" }), "add another", el("kbd", { text: "PgUp/PgDn" }), "family", proven ? [el("kbd", { text: "Alt P" }), "proven"] : null));
+}
+function drawTemplates(body, foot, words) {
+  const list = el("div", { class: "pk-list tpl-grid", role: "listbox" });
+  for (const t of S.catalog.templates) {
+    if (!matchWords(`${t.title} ${t.description || ""} ${(t.definition?.nodes || []).map((n) => `${n.name} ${S.recipes.get(n.recipe)?.title || n.recipe}`).join(" ")}`.toLowerCase(), words)) continue;
+    const i = PICK.rows.length;
+    PICK.rows.push({ run: () => { closePicker(); useTemplate(t); } });
+    const card = templateCard(t, { dataset: { i }, onmousemove: () => { if (PICK.index !== i) { PICK.index = i; markPicked(); } } });
+    card.classList.add("pk-row");
+    list.append(card);
+  }
+  if (!PICK.rows.length) list.append(el("div", { class: "empty-note", text: S.catalog.templates.length ? "No templates match." : "No templates are available." }));
+  body.replaceChildren(list);
+  foot.replaceChildren(el("span", { text: S.draft.nodes.length ? "A template can replace the draft or be added beside it." : "The template becomes the draft; nothing starts until you apply." }),
+    el("span", { class: "spacer" }), el("span", { class: "pk-keys" }, el("kbd", { text: "↑↓" }), "select", el("kbd", { text: "↵" }), "use"));
+}
+function paletteItems() {
+  const items = [];
+  const drift = computeDrift();
+  for (const n of S.draft.nodes) {
+    const r = recipeOf(n), st = machineState(n, drift);
+    const sub = `${r?.title || n.recipe} · ${st.label}`;
+    items.push({ kind: "machine", label: n.name, sub, recipe: r, run: () => openInspector(n.id) });
+    for (const s of st.rt?.surfaces || []) items.push({ kind: "machine", label: `${n.name}: open ${surfaceShort(s).toLowerCase()}`, sub, recipe: r, run: () => openSurface(n.id, s) });
+    if (!labBusy()) items.push({ kind: "machine", label: `${n.name}: ${st.live ? "stop" : "start"}`, sub, recipe: r, run: () => power(st.live ? "stop" : "start", [n.id]) });
+    if (st.rt?.log?.length) items.push({ kind: "machine", label: `${n.name}: logs`, sub, recipe: r, run: () => openLogs(n.id) });
+  }
+  for (const c of COMMANDS) if (!c.when || c.when()) items.push({ kind: "command", label: c.label, sub: c.hint || "", key: c.key, run: c.run });
+  for (const g of catalogGroups()) for (const r of g.items) {
+    if (!r.blocked) items.push({ kind: "new", label: `New ${r.title}`, sub: g.name, recipe: r, run: () => { const node = addMachine(r.id, { attach: (r.ports || []).length && r.id !== "switch" ? attachChoice() : "" }); if (node && missingMedia(node).length) openInspector(node.id, "Media"); } });
+  }
+  for (const t of S.catalog.templates) items.push({ kind: "template", label: `Template: ${t.title}`, sub: t.description || "", run: () => useTemplate(t) });
+  return items;
+}
+function drawPalette(body, foot, words) {
+  const order = { machine: 0, command: 1, new: 2, template: 3 };
+  let items = paletteItems();
+  if (words.length) {
+    const phrase = words.join(" ");
+    items = items.map((it) => {
+      const label = it.label.toLowerCase(), hay = `${label} ${it.sub.toLowerCase()} ${it.kind}`;
+      if (!matchWords(hay, words)) return null;
+      return { it, rank: label.startsWith(phrase) ? 0 : label.includes(phrase) ? 1 : matchWords(label, words) ? 2 : 3 };
+    }).filter(Boolean).sort((a, b) => a.rank - b.rank || order[a.it.kind] - order[b.it.kind]).map((x) => x.it).slice(0, 60);
+  } else items = items.filter((it) => it.kind === "command" || (it.kind === "machine" && !it.label.includes(": ")));
+  const list = el("div", { class: "pk-list", role: "listbox" });
+  let last = "";
+  for (const it of items) {
+    if (!words.length && it.kind !== last) { last = it.kind; list.append(el("div", { class: "pk-group" }, it.kind === "machine" ? "Machines" : "Commands")); }
+    const i = PICK.rows.length;
+    PICK.rows.push({ run: () => { closePicker(); it.run(); } });
+    list.append(pickerRow(i, {},
+      it.recipe ? badgeEl(it.recipe) : el("span", { class: "os-badge", style: "--tone:var(--accent)", text: it.kind === "template" ? "TPL" : "›" }),
+      el("span", { class: "c-title" }, highlight(it.label, words)), it.kind === "new" ? provenEl(it.recipe) : null, el("span", { class: "c-sub", text: it.sub }),
+      it.key ? el("kbd", { text: it.key }) : null));
+  }
+  if (!items.length) list.append(el("div", { class: "empty-note", text: "Nothing matches." }));
+  body.replaceChildren(list);
+  foot.replaceChildren(el("span", { text: "Type a machine name, a system to add, or a command." }), el("span", { class: "spacer" }),
+    el("span", { class: "pk-keys" }, el("kbd", { text: "↑↓" }), "select", el("kbd", { text: "↵" }), "run"));
+}
+pickerBack.addEventListener("pointerdown", (e) => { if (e.target === pickerBack) closePicker(); });
+picker.addEventListener("keydown", (e) => {
+  const move = (i) => { PICK.index = clamp(i, 0, Math.max(0, PICK.rows.length - 1)); markPicked(); };
+  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closePicker(); }
+  else if (e.target.tagName === "SELECT") return;
+  else if (e.key === "ArrowDown") { e.preventDefault(); move(PICK.index + 1); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); move(PICK.index - 1); }
+  else if (e.key === "Home" && !PICK.q) { e.preventDefault(); move(0); }
+  else if (e.key === "End" && !PICK.q) { e.preventDefault(); move(PICK.rows.length - 1); }
+  else if (e.key === "Enter") { e.preventDefault(); PICK.rows[PICK.index]?.run(e.shiftKey); }
+  else if (e.altKey && e.code === "KeyP" && PICK.mode === "os") { e.preventDefault(); PICK.proven = !PICK.proven; PICK.index = 0; drawPicker(); }
+  else if ((e.key === "PageDown" || e.key === "PageUp") && PICK.mode === "os") {
+    e.preventDefault();
+    const names = ["", ...[...picker.querySelectorAll(".pk-rail button[data-group]:not(:disabled)")].map((b) => b.dataset.group)];
+    PICK.group = names[(names.indexOf(PICK.group) + (e.key === "PageDown" ? 1 : -1) + names.length) % names.length];
+    PICK.index = 0; drawPicker();
+  } else if (e.key === "Tab") {
+    // Keep focus inside the dialog.
+    const focusables = [...picker.querySelectorAll("input, select")];
+    e.preventDefault();
+    focusables[(focusables.indexOf(document.activeElement) + (e.shiftKey ? -1 : 1) + focusables.length) % focusables.length]?.focus();
+  }
+});
+
+// ---------------------------------------------------------------- keyboard
+function typingTarget(t) { return t.closest("input, textarea, select, [contenteditable], .term, .display, .stn-screen") != null; }
+document.addEventListener("keydown", (e) => {
+  const mod = e.ctrlKey || e.metaKey;
+  const target = e.target instanceof Element ? e.target : document.body;
+  if (mod && e.key.toLowerCase() === "k" && !target.closest(".term, .display, .stn-screen")) {
+    e.preventDefault();
+    if (PICK.mode === "palette") closePicker(); else if ($("#modal-back").hidden && libBack.hidden) openPicker("palette");
+    return;
+  }
+  if (!pickerBack.hidden) return;
+  if (!libBack.hidden) { if (e.key === "Escape") closeLibrary(); return; }
+  if (!$("#modal-back").hidden) return;
+  if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); save(); return; }
+  if (typingTarget(target)) {
+    if (e.key === "Escape" && target.closest("#detail, .toolbar") && !e.defaultPrevented) { target.blur(); (S.ui.view === "topology" ? stage : $("#machines")).focus({ preventScroll: true }); }
+    return;
+  }
+  if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+  if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
+  if (mod && e.key.toLowerCase() === "a") { e.preventDefault(); S.sel.nodes = new Set(S.draft.nodes.map((n) => n.id)); renderAll(); return; }
+  if (mod || e.altKey) return;
+  const one = S.sel.nodes.size === 1 ? [...S.sel.nodes][0] : null;
+  const topo = S.ui.view === "topology";
+  if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) { if (openNodeMenuForSelection()) e.preventDefault(); return; }
+  if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); removeSelection(); return; }
+  if (e.key === "Escape") { cancelConnect(); S.sel.nodes.clear(); S.sel.link = -1; renderAll(); return; }
+  if (e.key === " " && topo && !target.closest("button") && !spaceDown) { spaceDown = true; stage.classList.add("tool-pan"); e.preventDefault(); return; }
+  if (e.key === "?") { showKeys(); return; }
+  if (e.key === "/") { e.preventDefault(); setView("machines"); $("#machine-filter").focus(); $("#machine-filter").select(); return; }
+  if (target.closest("button") && (e.key === "Enter" || e.key === " ")) return;
+  if (!topo) {
+    if (e.key === "ArrowDown" || e.key === "j") { e.preventDefault(); moveSelection(1); return; }
+    if (e.key === "ArrowUp" || e.key === "k") { e.preventDefault(); moveSelection(-1); return; }
+    if (e.key === "Home") { e.preventDefault(); moveSelection("first"); return; }
+    if (e.key === "End") { e.preventDefault(); moveSelection("last"); return; }
+  }
+  const k = e.key.toLowerCase();
+  if (k === "enter" || k === "e" || k === "f2") { if (one) { e.preventDefault(); openInspector(one, null, { focusName: true }); } }
+  else if (k === "o") { if (one) activateMachine(one); }
+  else if (k === "p") { if (one) power(isLive(one) ? "stop" : "start", [one]); }
+  else if (k === "n") { e.preventDefault(); openPicker("os"); }
+  else if (k === "t") { e.preventDefault(); openPicker("templates"); }
+  else if (k === "s") { e.preventDefault(); openLibrary(); }
+  else if (k === "a") planAndApply();
+  else if (k === "l") toggleLogs();
+  else if (k === "1") setView("machines");
+  else if (k === "2") setView("topology");
+  else if (k === "3") setView("console");
+  else if (topo && k === "v") setTool("select");
+  else if (topo && k === "h") setTool("pan");
+  else if (topo && k === "c") setTool("connect");
+  else if (topo && k === "f") fitView();
+});
+document.addEventListener("keyup", (e) => {
+  if (e.key === " ") { spaceDown = false; stage.classList.toggle("tool-pan", S.tool === "pan"); }
+});
 
 // ---------------------------------------------------------------- chrome wiring
 document.querySelectorAll(".tool[data-tool]").forEach((b) => b.addEventListener("click", () => setTool(b.dataset.tool)));
+document.querySelectorAll("[data-cmd]").forEach((b) => b.addEventListener("click", () => runCommand(b.dataset.cmd)));
+document.querySelectorAll(".view-tab").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+const stageCenter = () => { const r = stage.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
 $("#fit-btn").onclick = fitView;
-$("#zoom-in").onclick = () => { const r = stage.getBoundingClientRect(); zoomAt(S.cam.k * 1.2, r.left + r.width / 2, r.top + r.height / 2); };
-$("#zoom-out").onclick = () => { const r = stage.getBoundingClientRect(); zoomAt(S.cam.k / 1.2, r.left + r.width / 2, r.top + r.height / 2); };
-$("#zoom-val").onclick = () => { const r = stage.getBoundingClientRect(); zoomAt(1, r.left + r.width / 2, r.top + r.height / 2); };
+$("#tidy-btn").onclick = tidy;
+$("#zoom-in").onclick = () => zoomAt(S.cam.k * 1.2, ...stageCenter());
+$("#zoom-out").onclick = () => zoomAt(S.cam.k / 1.2, ...stageCenter());
+$("#zoom-val").onclick = () => zoomAt(1, ...stageCenter());
 $("#undo-btn").onclick = undo;
 $("#redo-btn").onclick = redo;
 $("#save-btn").onclick = save;
 $("#apply-btn").onclick = planAndApply;
 $("#stop-btn").onclick = stopLab;
-$("#drift-pill").onclick = planAndApply;
-$("#palette-search").addEventListener("input", renderPalette);
-$("#palette-search").addEventListener("keydown", (e) => {
-  if (e.key === "Enter") { const first = $("#palette .pal-item[draggable]"); first?.dispatchEvent(new MouseEvent("dblclick")); }
-  if (e.key === "Escape") { e.target.value = ""; renderPalette(); }
+$("#palette-btn").onclick = () => openPicker("palette");
+$("#keys-btn").onclick = showKeys;
+$("#logs-btn").onclick = () => toggleLogs();
+$("#logs-close").onclick = () => closeLogs();
+const machineFilter = $("#machine-filter");
+machineFilter.addEventListener("input", () => { S.ui.filter = machineFilter.value; renderMachines(); });
+machineFilter.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && machineFilter.value) { e.preventDefault(); e.stopPropagation(); machineFilter.value = S.ui.filter = ""; renderMachines(); }
+  else if (e.key === "Enter" || e.key === "ArrowDown") { e.preventDefault(); machineFilter.blur(); $("#machines").focus(); moveSelection("first"); }
 });
-document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => {
-  document.querySelectorAll(".tab[data-pane]").forEach((o) => {
-    o.classList.toggle("active", o === t);
-    o.setAttribute("aria-selected", o === t);
-  });
-  $("#pane-nodes").hidden = t.dataset.pane !== "nodes";
-  $("#pane-templates").hidden = t.dataset.pane !== "templates";
-}));
 const labName = $("#lab-name");
+labName.addEventListener("input", () => { labName.style.width = `${clamp(labName.value.length + 3, 10, 48)}ch`; });
 labName.addEventListener("change", () => {
   const v = labName.value.trim() || "Untitled lab";
   if (v !== S.draft.name) mutate((d) => { d.name = v; });
@@ -2420,21 +3881,11 @@ labName.addEventListener("keydown", (e) => { if (e.key === "Enter") labName.blur
 const menu = $("#main-menu");
 $("#menu-btn").onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; };
 document.addEventListener("click", (e) => { if (!e.target.closest(".menu-wrap")) menu.hidden = true; });
-menu.addEventListener("click", async (e) => {
-  const act = e.target.dataset.act;
+menu.addEventListener("click", (e) => {
+  const act = e.target.closest("[data-act]")?.dataset.act;
   if (!act) return;
   menu.hidden = true;
-  if (act === "new") {
-    if (S.draft.nodes.length && !(await modal({ title: "New blank lab", body: el("div", { text: "Clear the canvas? The saved lab is unchanged until you save." }), buttons: [{ label: "Cancel" }, { label: "Clear canvas", value: true, primary: true }] }))) return;
-    replaceDraft(emptyDefinition()); S.sel.nodes.clear(); fitView();
-  } else if (act === "reload") {
-    if (S.saved) { replaceDraft(S.saved); fitView(); toast("Draft reset to saved lab."); }
-  } else if (act === "import") $("#import-file").click();
-  else if (act === "export") exportDefinition();
-  else if (act === "revert") {
-    if (!S.applied) { toast("Nothing is applied yet.", "err"); return; }
-    replaceDraft(S.applied); toast("Draft reset to the running lab.");
-  }
+  labAction(act);
 });
 $("#import-file").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importDefinition(f); });
 window.addEventListener("resize", () => applyCam());
@@ -2587,7 +4038,7 @@ function renderSoftwareDestination() {
     add.textContent = choice?.node ? "Add to guest" : "Create guest";
     const parts = [];
     if (choice?.target.via) parts.push(`Included with ${choice.target.via}.`);
-    if (choice?.node && S.view?.nodes?.[choice.node.id]?.phase === "running") parts.push("Apply Changes will rebuild this guest and replace its temporary disk.");
+    if (choice?.node && S.view?.nodes?.[choice.node.id]?.phase === "running") parts.push("Applying the change rebuilds this guest and replaces its temporary disk.");
     info.textContent = parts.join(" ");
   };
   add.onclick = () => {
@@ -2598,18 +4049,13 @@ function renderSoftwareDestination() {
     if (choice.node && !node) { renderSoftwareDestination(); return; }
     if (node) {
       const packages = softwareSelection([...softwareSelection(node.config.software), id]);
-      const inspector = inspectors.get(node.id);
-      if (inspector) inspector.staged.config.software = softwareSelection([...softwareSelection(inspector.staged.config.software), id]);
       mutate(() => { node.config.software = packages; });
     } else {
       node = addNodeAtCenter(choice.target.recipe, { software: [id] });
     }
     if (!node) return;
     closeLibrary();
-    S.sel.nodes = new Set([node.id]);
-    S.sel.link = -1;
-    renderAll();
-    if (missingMedia(node).length) openInspector(node.id, "Media");
+    if (missingMedia(node).length) openInspector(node.id, "Media"); else focusMachine(node.id);
     toast(`${title} added to ${node.name}. Apply the lab to install it.`, "ok");
   };
   select.onchange = update;
@@ -2631,6 +4077,7 @@ function setLibFilter(f, focus) {
 function openLibrary(node = null) {
   if (!libBack.hidden) { libQ.focus(); libQ.select(); return; }
   if (!$("#modal-back").hidden) return;
+  closePicker();
   menu.hidden = true;
   LIB.opener = document.activeElement;
   LIB.node = node;
@@ -2652,8 +4099,6 @@ function closeLibrary() {
   LIB.opener = null;
   back.focus?.();
 }
-$("#library-btn").onclick = () => openLibrary();
-$("#logs-btn").onclick = () => openLogs();
 $("#lib-close").onclick = closeLibrary;
 libBack.addEventListener("pointerdown", (e) => { if (e.target === libBack) closeLibrary(); });
 libQ.addEventListener("input", () => { LIB.choice = null; renderLibrary(); libList.scrollTop = 0; });
@@ -2698,17 +4143,15 @@ libBox.addEventListener("keydown", (e) => {
 
 // ---------------------------------------------------------------- boot
 async function boot() {
+  try { const ui = JSON.parse(localStorage.getItem(UI_KEY) || "null"); if (ui?.view === "topology") S.ui.view = "topology"; } catch (_) {}
   applyCam();
-  fitView();
   try {
     const cat = await api("GET", "/api/catalog");
     S.catalog = { recipes: cat.recipes || [], templates: cat.templates || [] };
     S.recipes = new Map(S.catalog.recipes.map((r) => [r.id, r]));
   } catch (err) {
-    $("#palette").replaceChildren(el("div", { class: "empty-note", text: `Catalog unavailable: ${err.message}` }));
     toast(`Catalog unavailable: ${err.message}`, "err");
   }
-  renderPalette(); renderTemplates();
   try {
     const v = await api("GET", "/api/lab");
     S.saved = normalizeDefinition(v.definition || emptyDefinition());
@@ -2717,17 +4160,18 @@ async function boot() {
     try { stored = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null"); } catch (_) {}
     if (stored && defKey(stored) !== defKey(S.saved)) {
       S.draft = normalizeDefinition(stored);
-      toast("Restored your unsaved draft. Use ⋯ → Reset draft to saved lab to discard it.");
+      toast("Restored your unsaved draft. Use Lab ▾ → Reset draft to saved lab to discard it.");
     }
     ingestView(v, { adopt: false });
-    $("#conn").className = "conn ok"; $("#conn-text").textContent = "Connected";
+    setConn(true);
   } catch (err) {
-    $("#conn").className = "conn bad"; $("#conn-text").textContent = "Disconnected";
+    setConn(false, err.message);
     toast(`Lab state unavailable: ${err.message}`, "err");
     renderAll();
   }
-  fitView();
-  setTimeout(poll, 1500);
+  S.fitPending = true;
+  setView(S.ui.view);
+  schedulePoll();
 }
 boot();
 })();

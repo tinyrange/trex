@@ -36,3 +36,14 @@ func TestStanzaScriptQuotes(t *testing.T) {
 		t.Fatal(tables)
 	}
 }
+
+// Config_Rules scripts use odmadd escapes and continuation lines.
+func TestStanzaEscapes(t *testing.T) {
+	tables, err := Stanzas("Config_Rules:\n rule = \"a;b=`x`\\n\\\nif [ $b = no ]\\n\\\nthen c\\011d\\nfi\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tables["Config_Rules"][0]["rule"]; got != "a;b=`x`\nif [ $b = no ]\nthen c\td\nfi" {
+		t.Fatalf("%q", got)
+	}
+}

@@ -4,6 +4,8 @@ package sun4
 import (
 	"encoding/binary"
 	"fmt"
+	"github.com/tinyrange/trex/emulator/i82586"
+	"github.com/tinyrange/trex/vmm/ethernet"
 	"io"
 
 	"github.com/tinyrange/trex/block"
@@ -32,6 +34,8 @@ type Bus struct {
 	serial          [2]z8530.Port
 	interrupt       byte
 	ethernetControl byte
+	ethernet        *i82586.Controller
+	ethernetPolls   uint32
 	eeprom          [2048]byte
 	memerr          [8]byte
 	ecc             [16]byte
@@ -273,4 +277,29 @@ func (b *Bus) ReadMemory(a uint64, p []byte, access cpu.Access) error {
 func (b *Bus) WriteMemory(a uint64, p []byte) error { return b.cycle(a, len(p), p, cpu.Write) }
 func (b *Bus) CheckMemory(a uint64, n int, access cpu.Access) error {
 	return b.cycle(a, n, nil, access)
+}
+
+// AttachEthernet connects the on-board 82586 (ie0) to a switch port and
+// stores the Ethernet address in the ID PROM, where SunOS reads it.
+func (b *Bus) AttachEthernet(port ethernet.Endpoint, mac [6]byte) {
+	copy(b.id[2:8], mac[:])
+	b.id[15] = 0
+	for _, v := range b.id[:15] {
+		b.id[15] ^= v
+	}
+	b.ethernet = i82586.New(b.ethernetDMA, port)
+}
+
+// ethernetDMA maps the 82586's 24-bit bus onto the top 16 MiB of the
+// supervisor address space in context 0, through the MMU, as the Sun-4/2xx
+// on-board Ethernet does.
+func (b *Bus) ethernetDMA(address uint32, data []byte, write bool) error {
+	access := cpu.Read
+	if write {
+		access = cpu.Write
+	}
+	ctx, user := b.context, b.user
+	b.context, b.user = 0, false
+	defer func() { b.context, b.user = ctx, user }()
+	return b.cycle(uint64(0xff000000|address&0xffffff), len(data), data, access)
 }

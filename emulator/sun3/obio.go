@@ -54,3 +54,6 @@ func (b *Bus) obio(pa uint64, size int, data []byte, off int, access cpu.Access,
 func (b *Bus) SerialRegisters() (a, other [16]byte, master, pending byte) {
 	return b.serial[1].Registers()
 }
+
+// SerialInput queues characters typed on ttya, the console (SCC 1 channel A).
+func (b *Bus) SerialInput(data []byte) { b.serial[1].Receive(data) }

@@ -30,6 +30,7 @@ type Firmware struct {
 	physical          cpu.Memory
 	virtualMap        runtimeMap
 	stall             func(time.Duration) error
+	events            events
 	graphics          *graphicsOutput
 	machine           *Machine
 	entry             FirmwareEntry
@@ -137,7 +138,13 @@ func (f *Firmware) Call(address uint64, args [10]uint64) (uint64, error) {
 		if f.stall == nil || args[0] > uint64((1<<63-1)/int64(time.Microsecond)) {
 			return unsupported, nil
 		}
-		return 0, f.stall(time.Duration(args[0]) * time.Microsecond)
+		return 0, f.advance(time.Duration(args[0]) * time.Microsecond)
+	}
+	if status, owned, err := f.eventCall(name, args); owned {
+		if err != nil {
+			return 0, fmt.Errorf("uefi %s: %w", name, err)
+		}
+		return status, nil
 	}
 	if name == "GOP.QueryMode" || name == "GOP.SetMode" || name == "GOP.Blt" {
 		return f.graphicsCall(name, args)

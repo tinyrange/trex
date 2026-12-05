@@ -7,8 +7,10 @@ import (
 	blockstar "github.com/tinyrange/trex/block/star"
 	"github.com/tinyrange/trex/boot/prep"
 	"github.com/tinyrange/trex/scsi"
+	"github.com/tinyrange/trex/vmm/ethernet"
 	"io"
 	"math/big"
+	"net"
 	"sort"
 	"time"
 
@@ -188,10 +190,29 @@ func (v *machineValue) Attr(name string) (starlark.Value, error) {
 	case "attach_prep_40p":
 		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var address, load, size uint32
-			var diskValue, cdValue starlark.Value
+			var diskValue, cdValue, lan starlark.Value
+			var mac string
 			bootDevice := "cdrom"
-			if err := starlark.UnpackArgs(name, args, kwargs, "residual_address", &address, "load_address", &load, "load_size", &size, "boot_device?", &bootDevice, "disk?", &diskValue, "cdrom?", &cdValue); err != nil {
+			if err := starlark.UnpackArgs(name, args, kwargs, "residual_address", &address, "load_address", &load, "load_size", &size, "boot_device?", &bootDevice, "disk?", &diskValue, "cdrom?", &cdValue, "switch?", &lan, "mac?", &mac); err != nil {
 				return nil, err
+			}
+			// An Ethernet switch puts an IBM PCI Ethernet Adapter in the
+			// first PCI slot.
+			var port ethernet.Endpoint
+			var hardware [6]byte
+			if lan != nil && lan != starlark.None {
+				switcher, ok := lan.(interface{ ConnectEthernet() ethernet.Endpoint })
+				if !ok {
+					return nil, fmt.Errorf("%s: switch must be an Ethernet switch", name)
+				}
+				parsed, err := net.ParseMAC(mac)
+				if err != nil || len(parsed) != 6 || parsed[0]&1 != 0 {
+					return nil, fmt.Errorf("%s: mac must be a unicast Ethernet address", name)
+				}
+				hardware = [6]byte(parsed)
+				port = switcher.ConnectEthernet()
+			} else if mac != "" {
+				return nil, fmt.Errorf("%s: mac requires switch", name)
 			}
 			if uint64(len(m.Mem)) > 0xffffffff {
 				return nil, fmt.Errorf("PReP requires 32-bit RAM extents")
@@ -233,6 +254,9 @@ func (v *machineValue) Attr(name string) (starlark.Value, error) {
 			m.prep.pciISA = newPRePPCI(false)
 			m.prep.serial.Attached = true
 			m.prep.serial.Modem = 0xb0
+			if port != nil {
+				m.prep.net = newPRePNet(m, hardware, port)
+			}
 			return starlark.None, nil
 		}), nil
 	case "register_hash_process_table":
@@ -854,7 +878,8 @@ func (v *machineValue) Attr(name string) (starlark.Value, error) {
 	case "watch":
 		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var lo, hi starlark.Value
-			if err := starlark.UnpackArgs(name, args, kwargs, "low", &lo, "high", &hi); err != nil {
+			read := false
+			if err := starlark.UnpackArgs(name, args, kwargs, "low", &lo, "high", &hi, "read?", &read); err != nil {
 				return nil, err
 			}
 			l, err := U64(lo)
@@ -865,7 +890,11 @@ func (v *machineValue) Attr(name string) (starlark.Value, error) {
 			if err != nil {
 				return nil, err
 			}
-			m.Watch(l, h)
+			if read {
+				m.WatchReads(l, h)
+			} else {
+				m.Watch(l, h)
+			}
 			return starlark.None, nil
 		}), nil
 	case "stop_on_interrupts":

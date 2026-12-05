@@ -69,6 +69,15 @@ func TestBlankEditorAndTailnetAuthorization(t *testing.T) {
 	if err := json.NewDecoder(w.Body).Decode(&view); err != nil || len(view.Definition.Nodes) != 0 || view.State != "idle" {
 		t.Fatalf("expected a blank workspace: %+v %v", view, err)
 	}
+	tag := w.Header().Get("ETag")
+	again := httptest.NewRequest("GET", "https://lab.test:9444/api/lab", nil)
+	again.Header.Set("Tailscale-User-Login", "owner")
+	again.Header.Set("If-None-Match", tag)
+	unchanged := httptest.NewRecorder()
+	app.ServeHTTP(unchanged, again)
+	if tag == "" || unchanged.Code != http.StatusNotModified || unchanged.Body.Len() != 0 {
+		t.Fatalf("an unchanged lab view must not be sent again: %q %d", tag, unchanged.Code)
+	}
 	for _, origin := range []string{"https://unexpected.test", "http://lab.test:9444"} {
 		if w := request("POST", "https://lab.test:9444/api/stop", "owner", origin, "{}", true); w.Code != http.StatusForbidden {
 			t.Fatalf("accepted changes from %s", origin)

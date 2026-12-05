@@ -120,13 +120,15 @@ func configurePCFeatures(cpu hypervisor.X86, longMode bool, id, count int, neste
 			}
 			// No XSAVE/AVX without their later enumeration leaves. Topology
 			// describes one package with no SMT. AMD64 guests may use the
-			// SSE4 instruction family and 16-byte atomic operations.
+			// SSE4 instruction family and 16-byte atomic operations, and
+			// RDRAND when the host has it: kernels without another entropy
+			// source (NetBSD) otherwise stall key generation at boot.
 			if longMode {
-				mask := uint32(1<<0 | 1<<9 | 1<<13 | 1<<19 | 1<<20 | 1<<23)
+				mask := uint32(1<<0 | 1<<9 | 1<<13 | 1<<19 | 1<<20 | 1<<23 | 1<<30)
 				if nestedVMX {
 					mask |= 1 << 5
 				}
-				entry.Ecx &= mask // SSE3, SSSE3, CX16, SSE4.1/4.2, POPCNT.
+				entry.Ecx &= mask // SSE3, SSSE3, CX16, SSE4.1/4.2, POPCNT, RDRAND.
 			} else {
 				entry.Ecx = 0
 			}

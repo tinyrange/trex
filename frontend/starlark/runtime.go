@@ -293,6 +293,7 @@ func predeclared() starlark.StringDict {
 				"ckd_igw_attributes":   starlark.NewBuiltin("ckd_igw_attributes", filesystemckd.IGWAttributesBuiltin),
 				"ckd_attribute_page":   starlark.NewBuiltin("ckd_attribute_page", filesystemckd.AttributePageBuiltin),
 				"openbsd_label":        starlark.NewBuiltin("openbsd_label", filesystemopenbsd.Builtin),
+				"openbsd_disklabel":    starlark.NewBuiltin("openbsd_disklabel", filesystemopenbsd.BuildBuiltin),
 				"xfs":                  starlark.NewBuiltin("xfs", filesystemxfs.Builtin),
 				"xfs_lookup":           starlark.NewBuiltin("xfs_lookup", filesystemxfs.LookupBuiltin),
 				"xfs_build":            starlark.NewBuiltin("xfs_build", filesystemxfs.BuildBuiltin),

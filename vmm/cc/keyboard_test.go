@@ -164,3 +164,17 @@ func TestChordCancellationDuringAcceptedPressReleasesPrefix(t *testing.T) {
 		}
 	}
 }
+
+// Scan set 3 is optional: the keyboard asks for a resend and keeps set 2,
+// which OpenBSD's pckbd accepts.
+func TestUnsupportedScanSetIsRefused(t *testing.T) {
+	keyboard := newKeyboard(func(uint32, bool) error { return nil })
+	for _, b := range []byte{0xf0, 3} {
+		if err := keyboard.io(hypervisor.X86Exit{Port: 0x60, Size: 1, Count: 1, Write: true, Data: []byte{b}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(keyboard.queue) != 2 || keyboard.queue[0].value != 0xfa || keyboard.queue[1].value != 0xfe || keyboard.scanSet != 2 {
+		t.Fatalf("queue %+v, scan set %d", keyboard.queue, keyboard.scanSet)
+	}
+}

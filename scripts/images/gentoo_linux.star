@@ -33,7 +33,7 @@ def gentoo_disk(stage3, install_media, loader, early_userspace, smoke = None):
         entries["etc/inittab"] = file_entry("etc/inittab", inittab + "\ntr:3:once:/" + path + "\n")
     return build_installed_disk(image_id, loader, kernel, ram, entries, 8 << 30, "Gentoo")
 
-def gentoo_graphical_disk(media, loader, early_userspace, desktop_proof):
+def gentoo_graphical_disk(media, loader, early_userspace, desktop_proof, configure = None):
     """Use the Gentoo LiveGUI package set as the installed graphical root."""
     iso = filesystem.iso9660(media)
     source = auto(iso["/image.squashfs"], maximum_entries = 500000, literal_backslash = True)
@@ -53,6 +53,8 @@ def gentoo_graphical_disk(media, loader, early_userspace, desktop_proof):
     entries[path] = file_entry(path, desktop_proof, 0o755)
     inittab = entries["etc/inittab"]["data"].read()
     entries["etc/inittab"] = file_entry("etc/inittab", inittab + "\ntd:3:once:/" + path + "\n")
+    if configure != None:
+        configure(entries)
     initrd = early_root(early_userspace, installed_kernel(kernel, release, entries), module_aliases = {"crc32c": "crc32c_generic"})
     entries["boot/vmlinuz-" + release] = file_entry("boot/vmlinuz-" + release, kernel)
     entries["boot/initramfs-" + release + ".img"] = file_entry("boot/initramfs-" + release + ".img", initrd)

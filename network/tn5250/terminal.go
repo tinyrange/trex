@@ -896,3 +896,22 @@ func (t *Terminal) SetField(index int, text string) error {
 	t.cursor = min(f.offset+len(data), f.offset+f.Length-1)
 	return nil
 }
+
+// NegateField marks a numeric-only field's value negative as Field Minus
+// does: the zone of its last digit becomes D (EBCDIC 0xD0-0xD9).
+func (t *Terminal) NegateField(index int) error {
+	if index < 0 || index >= len(t.Fields) {
+		return fmt.Errorf("tn5250: invalid field index")
+	}
+	f := &t.Fields[index]
+	for i := f.offset + f.Length - 1; i >= f.offset; i-- {
+		if b := t.data[i]; b >= 0xf0 && b <= 0xf9 {
+			t.data[i] = 0xd0 | b&0x0f
+			f.Modified = true
+			return nil
+		} else if b != 0 && b != 0x40 {
+			break
+		}
+	}
+	return fmt.Errorf("tn5250: Field Minus needs a field ending in a digit")
+}

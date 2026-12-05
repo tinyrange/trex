@@ -44,6 +44,9 @@ type ScreenField struct {
 	Hidden   bool // nondisplay (passwords)
 	Bypass   bool // the field format forbids keyboard entry
 	Monocase bool // the display station translates typed lowercase to uppercase
+	// Format is the field format word (FFW). Bits 8-10 give the field type,
+	// for example signed numeric (7) or numeric only (3).
+	Format uint16
 }
 
 // Screen returns a copy of the display.
@@ -96,7 +99,7 @@ func (t *Terminal) Screen() Screen {
 	}
 	for i, f := range t.Fields {
 		sf := ScreenField{Index: i, Row: f.Row, Column: f.Column, Length: f.Length, Attribute: f.Attribute,
-			Hidden: f.Attribute&7 == 7, Bypass: f.Format&0x2000 != 0, Monocase: f.Format&0x0020 != 0}
+			Hidden: f.Attribute&7 == 7, Bypass: f.Format&0x2000 != 0, Monocase: f.Format&0x0020 != 0, Format: f.Format}
 		if !sf.Hidden && f.offset >= 0 && f.offset+f.Length <= len(t.data) {
 			var b strings.Builder
 			for _, v := range t.data[f.offset : f.offset+f.Length] {

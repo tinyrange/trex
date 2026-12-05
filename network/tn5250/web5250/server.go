@@ -46,6 +46,9 @@ type Input struct {
 	Row     int            `json:"row"`
 	Col     int            `json:"col"`
 	Key     string         `json:"key"`
+	// Negative lists numeric-only fields left with Field Minus; each value's
+	// last digit takes the negative zone after its text is applied.
+	Negative []int `json:"negative,omitempty"`
 }
 
 // Server is the terminal page and its API for one display.
@@ -162,6 +165,11 @@ func Apply(t *tn5250.Terminal, in Input) ([]byte, error) {
 			return nil, err
 		}
 	}
+	for _, i := range in.Negative {
+		if err := t.NegateField(i); err != nil {
+			return nil, err
+		}
+	}
 	if in.Row != 0 || in.Col != 0 {
 		if err := t.SetCursor(in.Row, in.Col); err != nil {
 			return nil, err
@@ -209,6 +217,7 @@ type fieldJSON struct {
 	Hidden   bool   `json:"hidden"`
 	Bypass   bool   `json:"bypass"`
 	Monocase bool   `json:"monocase"`
+	Format   uint16 `json:"ffw"` // the field format word
 }
 
 func (s *Server) snapshot() screenJSON {
@@ -224,7 +233,7 @@ func (s *Server) snapshot() screenJSON {
 		Fields: []fieldJSON{}, // a list even without input fields
 		Notes:  s.Notes}
 	for _, f := range s.screen.Fields {
-		out.Fields = append(out.Fields, fieldJSON{f.Index, f.Row, f.Column, f.Length, int(f.Attribute), f.Text, f.Hidden, f.Bypass, f.Monocase})
+		out.Fields = append(out.Fields, fieldJSON{f.Index, f.Row, f.Column, f.Length, int(f.Attribute), f.Text, f.Hidden, f.Bypass, f.Monocase, f.Format})
 	}
 	return out
 }
@@ -299,7 +308,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				err = fmt.Errorf("unknown key %q", in.Key)
 			}
 		}
-		if err != nil || len(in.Fields) > 256 {
+		if err != nil || len(in.Fields) > 256 || len(in.Negative) > 256 {
 			http.Error(w, "invalid input", http.StatusBadRequest)
 			return
 		}

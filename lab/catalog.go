@@ -103,5 +103,22 @@ func Catalog() []Recipe {
 		[]Field{{Key: "source", Label: "Boot media", Group: "General", Kind: "select", Default: "discs", Impact: "rebuild",
 			Options: []Option{{Value: "discs", Label: "Original installation discs"}, {Value: "installed", Label: "Installed CHD disk"}}}}, irixMedia, nil)
 	recipes[len(recipes)-1].ReleaseYear = 2003
+	for i := range recipes {
+		if hint, ok := builtinAccess[recipes[i].ID]; ok {
+			recipes[i].Hint = hint
+		}
+	}
 	return recipes
+}
+
+// builtinAccess states how to sign in to each built-in guest. The editor shows
+// it in the node's runtime section and in the system picker.
+var builtinAccess = map[string]string{
+	"dos622":        "No account. Boots to the C:\\> prompt.",
+	"win101":        "No account. Starts Windows from MS-DOS.",
+	"alpine":        "A root shell runs on the serial console; there is no login.",
+	"debian-live":   "The live session signs in automatically as user, password \"live\".",
+	"ubuntu-live":   "The live session signs in automatically as ubuntu (no password).",
+	"fedora-rescue": "Anaconda rescue runs in text mode on the serial console; choose a shell to get root.",
+	"irix-indy":     "At the IRIX login, choose root; it has no password.",
 }

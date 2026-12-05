@@ -6,19 +6,103 @@ Open [the local editor](http://127.0.0.1:7373). A new workspace starts blank.
 Use `-root` to pick a directory for its saved definition and media
 configuration. The installed command embeds its built-in recipes.
 
-**Save** retains the editable definition on the server. **Run Lab** or **Apply**
-checks the draft and shows which nodes will start, stop, or rebuild. **Export**
-produces a shareable JSON lab without host media bindings. Import loads it into
-the draft. Choose your own media before applying.
+The editor is organized around machines and the operating systems they run.
+**Machines** (`1`) lists every machine with its system, state, switch port and
+address, memory, role and software, and media status. **Topology** (`2`) shows
+the same machines as a network graph for cabling. Selecting a machine in
+either view opens its details in a panel docked beside the view.
+**Console** (`3`) shows the displays, terminals and web surfaces of running
+machines in place.
 
-Open a running node's display or serial console from its card. The Runtime
-tab shows the guest's current phase and the login hints for domain nodes.
-Open **Logs** from the toolbar to view recent diagnostics across the lab.
-The Runtime tab can open the same panel filtered to the current node.
-The display fits the guest picture to the window and offers a **Full screen**
-control. Press Escape to release a captured relative pointer.
-Select **Inspect failure** in the status bar to open the affected node's
-startup details, including recipe messages and any script traceback.
+Press `N` or select **+ Machine** to add a machine. The picker files each
+system family under its vendor or lineage, such as Windows, IBM or Unix, and
+orders a product line by version. Each row shows what sets a system apart: an
+Ethernet adapter, a domain role, preinstallable software, any media files this
+host does not yet bind, the default memory and the release year. Type to
+search by title, family or year, press Enter to add, or Shift+Enter to add
+several. PgUp and PgDn step through the families. A check seal marks a system
+with recorded evidence of working inside the lab; hover it to read the
+evidence, and select **Proven only** or press Alt+P to list just those systems. **Ethernet** in the picker's footer plugs the new machine into an
+existing or new switch. `T` opens the templates with a preview of each
+topology. `Ctrl+K` searches machines, systems, templates and commands, and `?`
+lists the keyboard shortcuts.
+
+Edits in the details panel change the draft at once and can be undone with
+`Ctrl+Z`. The **Ethernet** field moves the machine between switches without
+the topology view. A marker beside a field shows where the draft differs from
+the running machine. **Save** retains the draft on the server. **Start lab**
+or **Apply changes** checks the draft and shows which machines will start,
+stop, or rebuild; applying also saves the draft. **Start**, **Stop** and
+**Rebuild** on a machine act on that machine, together with the switch or
+domain controller it needs, and leave the saved lab unchanged. The editor
+shows the plan first when such an action would affect other machines.
+**Lab → Export definition** produces a shareable JSON lab without host media
+bindings. Import loads it into the draft. Choose your own media before
+applying.
+
+Open a running machine's display, terminal or browser from its row, its
+details panel, or with `O`. It opens in the **Console** view: running machines
+are listed on the left and the selected machine's surfaces are tabs across the
+top, so a system with many terminals keeps them one keystroke apart. A
+terminal or browser stays connected while another tab is showing. A display
+stops streaming until you return to it.
+
+Every plain key goes to the guest, including the function keys, Tab and
+Escape. The console's own shortcuts use Ctrl+Alt: `1`–`9` select a surface,
+`←` and `→` step through surfaces, `↑` and `↓` step through machines, `F`
+toggles full screen and `M` returns to the machine list. A terminal keeps the
+size its guest expects and scales its font to fill the view. In full screen a
+terminal keeps Escape for the guest, so hold Escape or select **Exit full
+screen** to leave. The display fits the guest picture to the view. Press
+Escape to release a captured relative pointer. Its toolbar sends
+Ctrl+Alt+Del, releases held keys, types text and saves a screenshot.
+
+A machine comes up in four stages: prepare, boot, start OS and ready. While
+it does, its row, topology node and console entry show the stage, the time
+spent in it and the latest line from its serial console, and the header counts
+the machines in each phase. Select **Watch** on a machine that has no display
+or terminal yet to follow it in the console view, which lists each step with
+the time it took. Once the machine has a display or terminal, that opens with
+the progress in a strip above it. A system that reports readiness, such as a
+login prompt, stays in start OS until then. A display-only system such as
+MS-DOS or Windows is ready as soon as its virtual machine exists, so watch its
+display. A failed machine keeps its last console line and log.
+
+An IBM i machine opens a native 5250 display station. Type into the input
+fields and move between them with Tab; the keyboard locks until the host
+answers. Enter sends Enter, F1–F12 send PF1–PF12 and Shift adds twelve, Page
+Up is Roll Down and Page Down is Roll Up, Esc is Attn and Shift+Esc is System
+Request. Ctrl+Enter or the numpad Enter is Field Exit, the numpad plus and
+minus are Field+ and Field−, Insert toggles insert mode, and the right Ctrl key
+resets a locked keyboard. The station follows each field's format: a numeric
+field refuses other characters, a field exit right-adjusts where the host asks
+for it, Field− puts the sign in a signed numeric field's last position, and a
+field that requires a field exit holds the cursor until you press one. In a
+numeric-only field, Field− makes the value negative and shows a minus beside
+its last digit. A
+refused key shows its reason in the status line. **Keys** shows every PF and command key as a button.
+The line under the screen shows the keyboard state, the host status and the
+cursor position.
+
+To reach a guest from outside the lab, add its TCP ports under **Host access**
+in the details panel's Network section. Each port is published on the lab host
+and listed with its address, which you can copy or open. An address marked
+**tailnet** is reachable from your other tailnet devices; one marked **this
+host** only from the computer running the lab. A port waits until the lab
+knows the guest's address, which needs a switch and either a static address
+or a lease. Changes apply to a running machine at once.
+
+The details panel shows the same stages, the current message and console
+line, and a small live picture of the machine's display. Its **Runtime**
+section adds the login hints, the steps so far and the latest log entries. Press `L` to open the
+log panel under the view, and filter it by machine.
+Select **Inspect failure** in the status bar, or a failed state in the list,
+to open the affected machine's startup details, including recipe messages and
+any script traceback.
+
+The editor fetches lab state only while its tab is visible. It checks an idle
+lab every ten seconds, a running one every two, and one with a machine still
+coming up every second.
 
 Each catalog entry declares its configuration fields, media, and ports. Its
 Starlark recipe composes the existing image builders and starts one node. The
@@ -39,8 +123,8 @@ workspace. The `local` directory is ignored by Git.
 }
 ```
 
-Each visible subdirectory of `directory` becomes a library in the inspector's
-**Media → Browse** picker. `exclude` omits named subdirectories. `names`
+Each visible subdirectory of `directory` becomes a library in the details
+panel's **Media → Browse** picker. `exclude` omits named subdirectories. `names`
 sets optional library labels, which are also used in saved media references.
 Files added within a library appear when it is browsed again. Restart the
 editor server to discover new top-level libraries or reload the configuration.
@@ -57,8 +141,8 @@ include the following entry.
 ```
 
 The same defaults apply to new nodes, existing drafts and imported templates.
-The **Media** tab shows the resolved references and can override each one.
-**Use default** removes an override. Defaults are resolved by the local server
+The **Media** section shows the resolved references and can override each one.
+**Reset** removes an override. Defaults are resolved by the local server
 and do not become part of a shared lab export. If a default file is moved,
 the apply plan asks you to locate it again.
 
@@ -74,7 +158,7 @@ Windows 1.01. Supply original installation media where the recipe asks for it.
 
 Open **Software** to search by program or operating system and add an
 application to an existing or new compatible guest. Each guest can hold
-multiple packages. Its **Software** tab shows the selection and lets you
+multiple packages. Its **Software** section shows the selection and lets you
 remove packages. The next lab apply constructs the guest with all the chosen
 packages. Older definitions with one application keep that selection.
 **Compatibility** includes titles covered by standalone guest tests.
@@ -89,9 +173,9 @@ original-media profiles boot the kernel and initramfs from the supplied ISO
 on CC. The live system reads the same ISO through a read-only disk. These
 guests can connect to the Lab's isolated switches.
 
-The Nodes palette shows the year for fixed OS releases and orders them from
-oldest to newest within each group. Live-media recipes that accept different
-releases leave the year open.
+The system picker shows the year for fixed OS releases and orders each group
+from oldest to newest. Live-media recipes that accept different releases leave
+the year open.
 
 ### Alpine package selection
 
@@ -108,13 +192,13 @@ package and hook during apply.
 
 Add a **Web Server** node and apply the lab. Open its **Browser** surface to
 visit the example site. To serve a different page, choose **HTML file** under
-**HTTP** and bind a self-contained HTML file in **Media**. Connect the
-node to an isolated switch and set a static IPv4 address or add a DHCP router
+**HTTP** and bind a self-contained HTML file in **Media**. Set its
+**Ethernet** field to an isolated switch and set a static IPv4 address or add a DHCP router
 to make its HTTP service available to other guests on that segment.
 
 The Go HTTP service runs directly on the isolated lab network and starts
 without a guest OS. Set **HTTP port** under **Network** and use **HTTP
-routes (JSON)** in the **HTTP** tab to add or override responses. Route
+routes (JSON)** in the **HTTP** section to add or override responses. Route
 paths match exactly. A missing method defaults to GET, and a missing
 status defaults to 200. Choose **Routes only** to serve just those routes.
 

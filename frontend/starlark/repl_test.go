@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"go.starlark.net/starlark"
 )
@@ -53,6 +54,7 @@ func TestScopedREPL(t *testing.T) {
 		`    count += 1`,
 		``,
 		`count`,
+		`captured["key"]`,
 	}}
 	installStarlarkConsole(thread, console)
 	globals, err := starlark.ExecFileOptions(starlarkFileOptions(), thread, "repl_test.star", `
@@ -60,6 +62,8 @@ module_value = "module"
 
 def main():
     local = ["before"]
+    captured = {"key": "captured"}
+    read = lambda: captured
     repl()
     return (local, module_value)
 `, environment)
@@ -74,7 +78,7 @@ def main():
 	if result.String() != wantResult {
 		t.Fatalf("result = %s, want %s", result, wantResult)
 	}
-	if got, want := console.output.String(), "[\"before\", \"changed\"]\n42\n2\n"; got != want {
+	if got, want := console.output.String(), "[\"before\", \"changed\"]\n42\n2\n\"captured\"\n"; got != want {
 		t.Fatalf("output = %q, want %q", got, want)
 	}
 	if !strings.Contains(console.errors.String(), "division by zero") {
@@ -165,4 +169,52 @@ func containsString(values []string, target string) bool {
 		}
 	}
 	return false
+}
+
+func TestREPLInterruptAbandonsOnlyTheStatement(t *testing.T) {
+	saved := replInterrupts
+	defer func() { replInterrupts = saved }()
+	evaluations := 0
+	replInterrupts = func() (<-chan struct{}, func()) {
+		evaluations++
+		ch := make(chan struct{})
+		if evaluations == 2 {
+			// Interrupt the long-running second statement.
+			go func() {
+				time.Sleep(20 * time.Millisecond)
+				close(ch)
+			}()
+		}
+		return ch, func() {}
+	}
+	thread, environment, err := newStarlarkRuntime("repl_test.star")
+	if err != nil {
+		t.Fatal(err)
+	}
+	console := &scriptedStarlarkConsole{lines: []string{
+		`count = 0`,
+		`while True:`,
+		`    count += 1`,
+		``,
+		`count > 0`,
+	}}
+	installStarlarkConsole(thread, console)
+	globals, err := starlark.ExecFileOptions(starlarkFileOptions(), thread, "repl_test.star", `
+def main():
+    repl()
+    return "finished"
+`, environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := starlark.Call(thread, globals["main"].(starlark.Callable), nil, nil)
+	if err != nil || result != starlark.String("finished") {
+		t.Fatalf("main: %v %v", result, err)
+	}
+	if !strings.Contains(console.errors.String(), replInterruptReason) {
+		t.Fatalf("errors = %q, want interrupt", console.errors.String())
+	}
+	if got := console.output.String(); got != "True\n" {
+		t.Fatalf("output = %q, want the following statement evaluated", got)
+	}
 }

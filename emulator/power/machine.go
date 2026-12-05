@@ -118,6 +118,9 @@ type Machine struct {
 	StopAllInterrupts bool
 	Breakpoints       map[uint64]bool
 	watchLo, watchHi  uint64
+	// readLo, readHi bound the read watch; reads are observed only by
+	// the interpreter, so native blocks are bypassed while it is set.
+	readLo, readHi uint64
 
 	Events     []Event
 	EventLimit int
@@ -240,6 +243,17 @@ func (m *Machine) noteInterrupt(c *CPU, vector uint64) {
 // Watch stops Run after a store into real addresses [lo, hi).
 func (m *Machine) Watch(lo, hi uint64) { m.watchLo, m.watchHi = lo, hi }
 
+// WatchReads stops Run after a data load from real addresses [lo, hi).
+// While set, instructions are interpreted rather than run as native
+// blocks. An empty range clears it.
+func (m *Machine) WatchReads(lo, hi uint64) { m.readLo, m.readHi = lo, hi }
+
+func (m *Machine) loaded(c *CPU, r uint64, n int) {
+	if r < m.readHi && r+uint64(n) > m.readLo {
+		c.Stop("watch", fmt.Sprintf("load from real %x (%d bytes) at pc %016x", r, n, c.PC))
+	}
+}
+
 func (m *Machine) stored(c *CPU, r uint64, n int) {
 	if n <= 0 {
 		return
@@ -325,6 +339,9 @@ func (m *Machine) Run(budget uint64) (StopReason, error) {
 	first := true
 	for done < budget {
 		before := done
+		if m.prep != nil {
+			m.prep.pollNet(m)
+		}
 		if m.prep != nil && m.prep.serial.RXCount > 0 {
 			if err := m.prep.serial.Poll(prepTime(m.TB())); err != nil {
 				return StopReason{Kind: "error"}, err
@@ -476,7 +493,7 @@ func (c *CPU) run(n uint64, first bool) uint64 {
 			limit = min(limit, m.instructionsUntil(c.decAt))
 		}
 		c.sync = false
-		if m.jit != nil {
+		if m.jit != nil && m.readHi <= m.readLo {
 			i += c.runJIT(limit, breaks)
 		} else {
 			var j uint64

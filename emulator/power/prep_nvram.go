@@ -11,6 +11,7 @@ import (
 // address and port 77 transfers data. Size selects the wired address bits.
 type prepBoard struct {
 	pciSCSI, pciISA prepPCI
+	net             *prepNet // nil without a PCI Ethernet adapter
 	pic             [2]prepPIC
 	scsi            prepSCSI
 	dma             [2]prepDMA
@@ -63,6 +64,11 @@ func (n *prepBoard) access(m *Machine, address uint64, write bool, value uint64,
 			return n.pciISA.access(int(address&255), size, write, value), true
 		case 1 << 12:
 			return n.pciSCSI.access(int(address&255), size, write, value), true
+		case 1 << prepNetSlot:
+			if n.net != nil {
+				return n.net.configAccess(int(address&255), size, write, value), true
+			}
+			return uint64(1)<<(8*size) - 1, true
 		default:
 			return uint64(1)<<(8*size) - 1, true
 		}
@@ -72,6 +78,12 @@ func (n *prepBoard) access(m *Machine, address uint64, write bool, value uint64,
 		offset := address - (base + bar)
 		if n.pciSCSI.config[4]&(1<<i) != 0 && offset < 256 && uint64(size) <= 128-(offset&127) {
 			return n.scsi.access(m, int(offset&127), size, write, value), true
+		}
+	}
+	if n.net != nil && address >= 0x80000000 && address < 0x80800000 {
+		if v, ok := n.net.io(address, size, write, value); ok {
+			n.updateIRQ(m)
+			return v, true
 		}
 	}
 	if address == 0xbffffff0 && !write {

@@ -13,7 +13,11 @@ type serialChannel struct {
 	pointer   byte
 	wr        [16]byte
 	txPending bool
+	rx        []byte // received characters not yet read from RR8
 }
+
+// receiveLimit bounds the characters an operator can queue ahead of the guest.
+const receiveLimit = 4096
 
 type Port struct {
 	channel        [2]serialChannel
@@ -26,6 +30,10 @@ func (s *Port) pending() byte {
 		ch := &s.channel[i]
 		if ch.txPending && ch.wr[1]&2 != 0 {
 			irq |= 2 << (3 * i)
+		}
+		// WR1 bits 3-4 select a receive interrupt mode; WR3 bit 0 enables the receiver.
+		if len(ch.rx) != 0 && ch.wr[1]&0x18 != 0 && ch.wr[3]&1 != 0 {
+			irq |= 4 << (3 * i)
 		}
 	}
 	return irq
@@ -46,6 +54,9 @@ func (s *Port) Access(offset uint64, value []byte, write bool, output io.Writer)
 		switch r {
 		case 0:
 			value[0] = 0x2c // CTS, DCD, empty transmitter
+			if len(ch.rx) != 0 {
+				value[0] |= 1 // receive character available
+			}
 		case 1:
 			value[0] = 1 // all sent
 		case 2:
@@ -58,8 +69,14 @@ func (s *Port) Access(offset uint64, value []byte, write bool, output io.Writer)
 			if i == 1 {
 				value[0] = s.pending()
 			}
-		case 8, 10:
-			value[0] = 0 // no received data or sync status
+		case 8:
+			value[0] = 0
+			if len(ch.rx) != 0 {
+				value[0] = ch.rx[0]
+				ch.rx = ch.rx[1:]
+			}
+		case 10:
+			value[0] = 0 // no sync status
 		case 12, 13, 15:
 			value[0] = ch.wr[r]
 		default:
@@ -109,6 +126,16 @@ func (s *Port) InitializeConsole() {
 	s.channel[1].wr = [16]byte{3: 0xc1, 4: 0x44, 5: 0xea, 11: 0x50, 12: 14, 14: 3}
 }
 
+// Receive queues characters typed on the console, channel A.
+func (s *Port) Receive(data []byte) {
+	ch := &s.channel[1]
+	room := receiveLimit - len(ch.rx)
+	if room <= 0 {
+		return
+	}
+	ch.rx = append(ch.rx, data[:min(len(data), room)]...)
+}
+
 func (s *Port) Interrupt() bool { return s.master&8 != 0 && s.pending() != 0 }
 
 func (s *Port) Registers() (a, other [16]byte, master, pending byte) {
@@ -116,11 +143,17 @@ func (s *Port) Registers() (a, other [16]byte, master, pending byte) {
 }
 
 func (s *Port) statusVector() byte {
+	// Highest priority first: A receive, A transmit, B receive, B transmit.
 	status := byte(3) // no pending interrupt
-	if s.pending()&0x10 != 0 {
-		status = 4 // A transmitter
-	} else if s.pending()&2 != 0 {
-		status = 0 // B transmitter
+	switch pending := s.pending(); {
+	case pending&0x20 != 0:
+		status = 6
+	case pending&0x10 != 0:
+		status = 4
+	case pending&0x04 != 0:
+		status = 2
+	case pending&0x02 != 0:
+		status = 0
 	}
 	if s.master&0x10 == 0 {
 		return s.vector&^0x0e | status<<1

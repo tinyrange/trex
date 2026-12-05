@@ -1530,3 +1530,27 @@ func TestSTFIWXStoresRawLowWord(t *testing.T) {
 		t.Fatalf("stfiwx result %#x, stop %v", got, r)
 	}
 }
+
+// A read watch stops after the load that touches the range, with its PC
+// and the loaded value retired; loads outside it and stores do not stop.
+func TestReadWatchStopsAfterLoad(t *testing.T) {
+	m := machineWith(t,
+		dForm(14, 4, 0, 0x2000), // li r4,0x2000
+		dForm(32, 5, 4, 0),      // lwz r5,0(r4)    outside
+		dForm(36, 5, 4, 8),      // stw r5,8(r4)    store into range
+		dForm(32, 6, 4, 8),      // lwz r6,8(r4)    inside
+		dForm(14, 7, 0, 1),      // li r7,1
+	)
+	binary.BigEndian.PutUint32(m.Mem[0x2000:], 0x12345678)
+	m.SetJIT(true)
+	m.WatchReads(0x2008, 0x200c)
+	r := runUntilStop(t, m, 100)
+	c := m.CPUs[0]
+	if r.Kind != "watch" || c.PC != 0x1010 || c.GPR[6] != 0x12345678 || c.GPR[7] != 0 {
+		t.Fatalf("stop %+v at pc %#x r6 %#x r7 %d", r, c.PC, c.GPR[6], c.GPR[7])
+	}
+	m.WatchReads(0, 0)
+	if r := runUntilStop(t, m, 1); r.Kind == "watch" || c.GPR[7] != 1 {
+		t.Fatalf("cleared watch: %+v r7 %d", r, c.GPR[7])
+	}
+}

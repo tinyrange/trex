@@ -61,6 +61,16 @@ func (p *pc) handleMMIO(ex hypervisor.X86Exit) error {
 	if ex.Address >= inputAddress && ex.Address < inputAddress+0x1000 {
 		return p.input.mmio(ex, p.cpu)
 	}
+	// The TPM TIS window. This PC has no TPM: the bus floats high, as on a
+	// board without the module, so operating systems that probe it (NetBSD's
+	// loader and kernel do) see an absent device instead of a fault.
+	const tpmBase, tpmSize = 0xfed40000, 0x5000
+	if ex.Address >= tpmBase && ex.Address+uint64(ex.Size) <= tpmBase+tpmSize {
+		if !ex.Write {
+			p.cpu.CompleteMMIORead(^uint64(0)>>(64-8*uint64(ex.Size)), uint32(ex.Size))
+		}
+		return nil
+	}
 	// The PC BIOS decode window at the top of the 32-bit address space
 	// aliases the legacy E0000-FFFFF firmware bytes. Boot loaders scan this
 	// window for machine identification structures in protected mode.

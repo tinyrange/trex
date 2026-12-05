@@ -72,6 +72,9 @@ type Config struct {
 	MaxAWKTime time.Duration
 	// Sleep supplies a cancellable clock wait; nil uses a portable Go timer.
 	Sleep func(context.Context, time.Duration) error
+	// Dialect selects the language: "" or "posix", or "mksh" for Korn shell
+	// scripts such as the BSDs' MAKEDEV (indexed arrays, set -A, let, local).
+	Dialect string
 }
 type Result struct {
 	Status int
@@ -94,6 +97,8 @@ type shell struct {
 	ctx                      context.Context
 	execution                *execution
 	vars                     map[string]expand.Variable
+	lang                     syntax.LangVariant
+	locals                   []map[string]expand.Variable // saved values per function call for local
 	funcs                    map[string]*syntax.Stmt
 	traps                    map[string]string
 	fds                      map[int]descriptor
@@ -155,7 +160,11 @@ func Run(ctx context.Context, source io.Reader, name string, cfg Config) (Result
 	if len(data) > cfg.MaxSubstitutionBytes {
 		return Result{}, fmt.Errorf("shell: source budget exceeded")
 	}
-	file, err := syntax.NewParser(syntax.Variant(syntax.LangPOSIX)).Parse(bytes.NewReader(data), name)
+	variant, err := dialect(cfg.Dialect)
+	if err != nil {
+		return Result{}, err
+	}
+	file, err := syntax.NewParser(syntax.Variant(variant)).Parse(bytes.NewReader(data), name)
 	if err != nil {
 		return Result{}, err
 	}
@@ -165,6 +174,7 @@ func Run(ctx context.Context, source io.Reader, name string, cfg Config) (Result
 	run.nextJob.Store(1)
 	run.remaining.Store(cfg.MaxSteps)
 	s := &shell{cfg: cfg, ctx: ctx, execution: run, vars: map[string]expand.Variable{}, funcs: map[string]*syntax.Stmt{}, traps: map[string]string{}, fds: map[int]descriptor{}, params: append([]string(nil), cfg.Args...), dir: cfg.Dir, name: name, source: name}
+	s.lang = variant
 	s.umask = 0022
 	if cfg.Umask != nil {
 		if *cfg.Umask&^0777 != 0 {
@@ -231,6 +241,10 @@ func (s *shell) child() (*shell, error) {
 	c.lastJob = 0
 	c.vars = maps.Clone(s.vars)
 	c.funcs = maps.Clone(s.funcs)
+	c.locals = make([]map[string]expand.Variable, len(s.locals))
+	for i, frame := range s.locals {
+		c.locals[i] = maps.Clone(frame)
+	}
 	c.traps = map[string]string{}
 	for signal, action := range s.traps {
 		if action == "" {
@@ -548,6 +562,22 @@ func (s *shell) command(cmd syntax.Command, tested bool) error {
 		return nil
 	case *syntax.CallExpr:
 		return s.call(c, tested)
+	case *syntax.DeclClause:
+		return s.declare(c)
+	case *syntax.LetClause:
+		var last int64
+		for _, expr := range c.Exprs {
+			value, err := s.arithmetic(expr)
+			if err != nil {
+				return err
+			}
+			last = value
+		}
+		s.status = 0
+		if last == 0 {
+			s.status = 1
+		}
+		return nil
 	case *syntax.Block:
 		return s.list(c.Stmts, tested)
 	case *syntax.Subshell:
@@ -759,8 +789,17 @@ func (s *shell) call(c *syntax.CallExpr, tested bool) error {
 	}
 	subStatus := s.status
 	for _, a := range c.Assigns {
-		if a.Array != nil || a.Index != nil || a.Append {
-			return unsupported("array/append assignment")
+		if a.Array != nil || a.Index != nil {
+			if s.lang != syntax.LangMirBSDKorn || len(args) > 0 || a.Append {
+				return unsupported("array assignment outside the mksh dialect")
+			}
+			if err := s.assignArray(a); err != nil {
+				return err
+			}
+			continue
+		}
+		if a.Append {
+			return unsupported("append assignment")
 		}
 		if len(args) > 0 {
 			if _, ok := saved[a.Name.Value]; !ok {
@@ -794,7 +833,8 @@ func (s *shell) call(c *syntax.CallExpr, tested bool) error {
 		params := s.params
 		s.params = append([]string(nil), args[1:]...)
 		s.depth++
-		defer func() { s.params = params; s.depth-- }()
+		s.locals = append(s.locals, nil)
+		defer func() { s.params = params; s.depth--; s.popLocals() }()
 		err := s.stmt(body, tested)
 		if s.flow == "return" {
 			s.flow = ""

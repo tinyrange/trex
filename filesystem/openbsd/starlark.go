@@ -46,3 +46,43 @@ func Builtin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 		"partitions": starlark.NewList(values),
 	}), nil
 }
+
+// BuildBuiltin returns disklabel bytes for filesystem.openbsd_disklabel.
+func BuildBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var sectors, boundStart, boundEnd uint64
+	var partitions *starlark.List
+	uid := ""
+	if err := starlark.UnpackArgs("openbsd_disklabel", args, kwargs, "sectors", &sectors, "bound_start", &boundStart, "bound_end", &boundEnd, "partitions", &partitions, "uid?", &uid); err != nil {
+		return nil, err
+	}
+	var id [8]byte
+	if uid != "" {
+		raw, err := hex.DecodeString(uid)
+		if err != nil || len(raw) != 8 {
+			return nil, fmt.Errorf("openbsd_disklabel: uid must be 16 hex digits")
+		}
+		copy(id[:], raw)
+	}
+	var slots []Slot
+	for i := 0; i < partitions.Len(); i++ {
+		row, ok := partitions.Index(i).(starlark.Tuple)
+		if !ok || len(row) != 4 {
+			return nil, fmt.Errorf("openbsd_disklabel: partitions are (letter, start_sector, sectors, type) tuples")
+		}
+		var letter string
+		var start, count uint64
+		var kind int
+		if err := starlark.UnpackPositionalArgs("partition", row, nil, 4, &letter, &start, &count, &kind); err != nil {
+			return nil, err
+		}
+		if len(letter) != 1 || letter[0] < 'a' || letter[0] > 'p' || kind < 0 || kind > 255 {
+			return nil, fmt.Errorf("openbsd_disklabel: invalid partition %q", letter)
+		}
+		slots = append(slots, Slot{Index: int(letter[0] - 'a'), Start: start, Sectors: count, Type: uint8(kind)})
+	}
+	label, err := Build(sectors, boundStart, boundEnd, id, slots)
+	if err != nil {
+		return nil, err
+	}
+	return starlark.Bytes(label), nil
+}

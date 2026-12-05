@@ -47,6 +47,7 @@ func RunProgram(ctx context.Context, p Program) (err error) {
 	loader := newModuleLoaderFS(p.Files, environment)
 	thread := &starlark.Thread{Name: "application", Load: loader.Load}
 	thread.SetLocal(moduleLoaderKey, loader)
+	thread.SetLocal(starlarkProgramCancelledKey, ctx.Err)
 	resources := installRuntimeResources(thread)
 	resources.Derived = p.DerivedCache
 	installInternet(thread, p.AllowInternet)
