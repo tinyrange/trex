@@ -369,6 +369,9 @@ func (c *CPU) real(r uint64, n int) (uint64, bool) {
 // Load reads n (1, 2, 4, 8) bytes big-endian at ea, raising interrupts.
 func (c *CPU) Load(ea uint64, n int) (uint64, bool) {
 	ea = c.mask(ea)
+	if c.m.readHi > c.m.readLo {
+		return c.loadSlow(ea, n)
+	}
 	if c.MSR&MSRDR != 0 && ea&0xfff <= 0x1000-uint64(n) {
 		t := &c.tlb[c.tlbIndex(ea)]
 		if t.tag == c.tlbTag(ea, false) && t.gen == c.tlbGen^c.m.hptGen<<32 && t.ok&accessRead != 0 && c.m.slotCurrent(t.slot, t.slotVer) {
@@ -433,6 +436,9 @@ func (c *CPU) loadSlow(ea uint64, n int) (uint64, bool) {
 	}
 	if _, ok := c.real(r, n); !ok {
 		return 0, false
+	}
+	if c.m.readHi > c.m.readLo {
+		c.m.loaded(c, r, n)
 	}
 	return loadBE(c.m.Mem[r:], n), true
 }
