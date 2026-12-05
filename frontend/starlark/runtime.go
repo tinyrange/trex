@@ -32,6 +32,7 @@ import (
 	"github.com/tinyrange/trex/archive/deb"
 	"github.com/tinyrange/trex/archive/gzip"
 	"github.com/tinyrange/trex/archive/hunk"
+	"github.com/tinyrange/trex/archive/ibm9020"
 	"github.com/tinyrange/trex/archive/ibmisave"
 	"github.com/tinyrange/trex/archive/im4p"
 	"github.com/tinyrange/trex/archive/irix"
@@ -184,6 +185,7 @@ func predeclared() starlark.StringDict {
 				"vmsbackup_blocks":    starlark.NewBuiltin("vmsbackup_blocks", vmsbackup.BlocksBuiltin),
 				"vmsbackup":           starlark.NewBuiltin("vmsbackup", vmsbackup.FilesBuiltin),
 				"bff":                 starlark.NewBuiltin("bff", bff.Builtin),
+				"ibm9020_rld":         starlark.NewBuiltin("ibm9020_rld", ibm9020.RelocationsBuiltin),
 				"ibmi_save":           starlark.NewBuiltin("ibmi_save", ibmisave.Builtin),
 				"rms_variable":        starlark.NewBuiltin("rms_variable", rms.VariableBuiltin),
 				"gzip":                starlark.NewBuiltin("gzip", gzip.Builtin),
