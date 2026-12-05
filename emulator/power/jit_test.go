@@ -425,3 +425,31 @@ func TestJITSelfModifyingCode(t *testing.T) {
 		t.Fatalf("r3 = %d, want %d (stats %+v)", c.GPR[3], 1+4*100, m.JITStats())
 	}
 }
+
+func TestJITReenableDiscardsNativeTargets(t *testing.T) {
+	m := machineWith(t, 0x38600001) // li r3,1
+	if !m.SetJIT(true) {
+		t.Skip("no native JIT on this host")
+	}
+	c := m.CPUs[0]
+	start := c.PC
+	entry := c.jitLookup()
+	if entry == nil || entry.blk.code == 0 || c.jitInd[jitIndirectIndex(start)].code == 0 {
+		t.Fatal("test requires a cached native target")
+	}
+	m.SetJIT(false)
+	if c.jitCache != nil || c.jitInd != nil {
+		t.Fatal("released executable code is still cached by the CPU")
+	}
+	var instruction [4]byte
+	binary.BigEndian.PutUint32(instruction[:], 0x38600002) // li r3,2
+	if err := m.WriteReal(start, instruction[:]); err != nil {
+		t.Fatal(err)
+	}
+	if !m.SetJIT(true) {
+		t.Fatal("could not reenable the JIT")
+	}
+	if stop := runUntilStop(t, m, 1); stop.Kind != "budget" || c.GPR[3] != 2 || m.JITStats().NativeInstructions != 1 {
+		t.Fatalf("reenabled JIT retired the wrong instruction: %v, r3 = %d", stop, c.GPR[3])
+	}
+}

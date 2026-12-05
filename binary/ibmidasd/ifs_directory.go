@@ -12,22 +12,46 @@ import (
 	"github.com/tinyrange/trex/storage"
 )
 
-// IFSDirectoryLinkTable encodes the initial inline link table of an ordinary
-// RS540 2201 directory. The result occupies offsets 0xc20 through 0x1fff in
-// the directory segment. Two implicit links and thirteen ordinary entries
-// fit before the format needs another table section.
+const (
+	ifsLinkTableOffset      = 0xc20
+	ifsLinkSectionOffset    = 0xcd0
+	ifsFirstLinkOffset      = 0xda0
+	ifsLinkWidth            = 0x130
+	ifsInitialDirectorySize = 2 * PageBytes
+	ifsDirectoryGrowth      = 4 * PageBytes
+	ifsMaxDirectorySize     = (1 << 24) - ifsDirectoryGrowth
+	// MaxIFSDirectoryEntries bounds the inline table to its first segment.
+	MaxIFSDirectoryEntries = (ifsMaxDirectorySize-ifsFirstLinkOffset)/ifsLinkWidth - 2
+)
+
+func ifsDirectorySize(entries int) (int, error) {
+	// The inline section starts with two implicit links.
+	if entries < 0 || entries > MaxIFSDirectoryEntries {
+		return 0, fmt.Errorf("ibmi IFS: directory exceeds the inline section")
+	}
+	required := ifsFirstLinkOffset + (entries+2)*ifsLinkWidth
+	if required <= ifsInitialDirectorySize {
+		return ifsInitialDirectorySize, nil
+	}
+	// Expanded RS540 tables grow in four-page increments. A link can
+	// span a page boundary and keeps its address relative to the segment.
+	return (required + ifsDirectoryGrowth - 1) &^ (ifsDirectoryGrowth - 1), nil
+}
+
+// IFSDirectoryLinkTable encodes the inline link table of an ordinary RS540
+// 2201 directory, starting at offset 0xc20 of the directory segment.
 func IFSDirectoryLinkTable(directory, parent uint64, entries [][]byte) (storage.Reader, error) {
 	return ifsDirectoryLinkTable(directory, parent, entries, nil)
 }
 
 func ifsDirectoryLinkTable(directory, parent uint64, entries [][]byte, dot []byte) (storage.Reader, error) {
-	const table = 0xc20
-	const section = 0xcd0
-	const first = 0xda0
-	const width = 0x130
-	const end = 0x2000
-	if directory == 0 || parent == 0 || (directory == parent) != (dot != nil) || (directory|parent)&0xffffff != 0 || len(entries) > (end-first)/width-2 {
-		return nil, fmt.Errorf("ibmi IFS: invalid single-section directory placement")
+	const table, section, first, width = ifsLinkTableOffset, ifsLinkSectionOffset, ifsFirstLinkOffset, ifsLinkWidth
+	if directory == 0 || parent == 0 || (directory == parent) != (dot != nil) || (directory|parent)&0xffffff != 0 {
+		return nil, fmt.Errorf("ibmi IFS: invalid directory placement")
+	}
+	end, err := ifsDirectorySize(len(entries))
+	if err != nil {
+		return nil, err
 	}
 	body := make([]byte, end-table)
 	be := binary.BigEndian
@@ -36,10 +60,10 @@ func ifsDirectoryLinkTable(directory, parent uint64, entries [][]byte, dot []byt
 	be.PutUint64(body[24:], directory+section)
 	sect := body[section-table:]
 	copy(sect, []byte{0xe3, 0xc1, 0xc2, 0xd3, 0xc5, 0x40, 0xe2, 0xc5, 0xc3, 0xe3, 0xc9, 0xd6, 0xd5, 0x40, 0x40, 0x40}) // TABLE SECTION
-	be.PutUint32(sect[0x18:], end)
-	be.PutUint32(sect[0x1c:], end)
+	be.PutUint32(sect[0x18:], ifsInitialDirectorySize)
+	be.PutUint32(sect[0x1c:], uint32(end))
 	be.PutUint16(sect[0x20:], 0x1901)
-	be.PutUint32(sect[0x30:], 14)
+	be.PutUint32(sect[0x30:], uint32((end-first)/width-1))
 	be.PutUint32(sect[0x34:], 0xd787)
 	count := uint32(len(entries) + 2)
 	be.PutUint32(sect[0x38:], count)
@@ -89,11 +113,13 @@ func ifsDirectoryLinkTable(directory, parent uint64, entries [][]byte, dot []byt
 
 // IFSDirectoryPlacement identifies an ordinary, QSYS-owned installation
 // directory in the RS540 root filesystem. Children counts subdirectories.
+// Entries includes all ordinary links and determines the initial allocation.
 type IFSDirectoryPlacement struct {
 	Name                                 string
 	Address, Slot, Filesystem            uint64
 	FileNumber, Children, Mode           uint32
 	Created, Changed, Modified, Accessed uint64
+	Entries                              uint32
 }
 
 // NewIFSDirectoryLink constructs the US English, CCSID 37 directory entry
@@ -110,8 +136,12 @@ func ifsDirectoryLink(p IFSDirectoryPlacement, root bool) ([]byte, error) {
 	if len(name) > 32 || p.Address == 0 || p.Address&0xffffff != 0 || p.Slot&^uint64(0xffffff) == 0 ||
 		(p.Address == p.Slot&^uint64(0xffffff)) != root || p.Slot&15 != 0 ||
 		(root && p.Slot&0xffffff != 0xda0) || (!root && p.Slot&0xffffff < 0x1000) ||
-		p.Filesystem == 0 || p.FileNumber == 0 || p.Children > 13 {
+		p.Filesystem == 0 || p.FileNumber == 0 || (p.Entries != 0 && p.Entries < p.Children) {
 		return nil, fmt.Errorf("ibmi IFS: invalid inline directory placement")
+	}
+	size, err := ifsDirectorySize(int(max(p.Entries, p.Children)))
+	if err != nil {
+		return nil, err
 	}
 	row := make([]byte, 0x130)
 	be := binary.BigEndian
@@ -127,7 +157,7 @@ func ifsDirectoryLink(p IFSDirectoryPlacement, root bool) ([]byte, error) {
 	be.PutUint64(row[0x68:], p.Created)
 	be.PutUint64(row[0x70:], p.Modified)
 	be.PutUint64(row[0x78:], p.Accessed)
-	be.PutUint64(row[0x80:], 2*PageBytes)
+	be.PutUint64(row[0x80:], uint64(size))
 	mode := p.Mode
 	if mode == 0 {
 		mode = 0x45c5
@@ -140,7 +170,7 @@ func ifsDirectoryLink(p IFSDirectoryPlacement, root bool) ([]byte, error) {
 	be.PutUint64(row[0xaa:], p.Created)
 	row[0xb4] = 8
 	be.PutUint32(row[0xcc:], 37)
-	be.PutUint64(row[0xd0:], 2*PageBytes)
+	be.PutUint64(row[0xd0:], uint64(size))
 	be.PutUint32(row[0xe0:], p.FileNumber)
 	be.PutUint64(row[0xe4:], p.Filesystem)
 	if mode == 0x45c5 {
@@ -161,16 +191,25 @@ func ifsDirectoryLink(p IFSDirectoryPlacement, root bool) ([]byte, error) {
 	return row, nil
 }
 
-// NewIFSDirectory constructs an ordinary, single-section RS540 directory with
+// NewIFSDirectory constructs an ordinary RS540 directory with
 // a creation recorder. Its parent link supplies the UTF-16 name, filesystem
 // identity and timestamps. Journal and vnode are local installation bindings.
 func NewIFSDirectory(link []byte, entries [][]byte, owner, journal, vnode uint64, public uint16) (storage.Reader, error) {
-	return newIFSDirectory(link, entries, owner, journal, vnode, public, false)
+	return newIFSDirectory(link, entries, owner, journal, vnode, public, "")
 }
 
 // NewIFSSystemRoot constructs the two-page QP0DSystem Root directory. Its
 // primary metadata lives in the dot row and its creation has no parent.
 func NewIFSSystemRoot(address, owner, filesystem, created uint64, entries [][]byte) (storage.Reader, error) {
+	return newIFSRoot(address, owner, filesystem, created, entries, false)
+}
+
+// NewIFSOpenSysRoot constructs the independent case-sensitive QOpenSys root.
+func NewIFSOpenSysRoot(address, owner, filesystem, created uint64, entries [][]byte) (storage.Reader, error) {
+	return newIFSRoot(address, owner, filesystem, created, entries, true)
+}
+
+func newIFSRoot(address, owner, filesystem, created uint64, entries [][]byte, openSys bool) (storage.Reader, error) {
 	var children uint32
 	for _, row := range entries {
 		if len(row) != 0x130 {
@@ -180,16 +219,25 @@ func NewIFSSystemRoot(address, owner, filesystem, created uint64, entries [][]by
 			children++
 		}
 	}
-	link, err := ifsDirectoryLink(IFSDirectoryPlacement{Name: ".", Address: address, Slot: address + 0xda0, FileNumber: 0x15,
-		Filesystem: filesystem, Created: created, Changed: created, Modified: created, Accessed: created, Children: children}, true)
+	name, number := "QP0DSystem ", uint32(0x15)
+	if openSys {
+		name, number = "QOpenSys", 0x16
+	}
+	link, err := ifsDirectoryLink(IFSDirectoryPlacement{Name: ".", Address: address, Slot: address + 0xda0, FileNumber: number,
+		Filesystem: filesystem, Created: created, Changed: created, Modified: created, Accessed: created,
+		Children: children, Entries: uint32(len(entries))}, true)
 	if err != nil {
 		return nil, err
 	}
-	return newIFSDirectory(link, entries, owner, 0, 0, 0xff1c, true)
+	if openSys {
+		binary.BigEndian.PutUint32(link[0xf8:], 0x88008000)
+	}
+	return newIFSDirectory(link, entries, owner, 0, 0, 0xff1c, name)
 }
 
-func newIFSDirectory(link []byte, entries [][]byte, owner, journal, vnode uint64, public uint16, root bool) (storage.Reader, error) {
+func newIFSDirectory(link []byte, entries [][]byte, owner, journal, vnode uint64, public uint16, rootName string) (storage.Reader, error) {
 	be := binary.BigEndian
+	root := rootName != ""
 	if len(link) != 0x130 || owner == 0 || owner&0xffffff != 0 || journal&15 != 0 || vnode&15 != 0 {
 		return nil, fmt.Errorf("ibmi IFS: invalid directory bindings")
 	}
@@ -209,13 +257,19 @@ func newIFSDirectory(link []byte, entries [][]byte, owner, journal, vnode uint64
 		return nil, err
 	}
 	h := make([]byte, 0xc20)
-	be.PutUint64(h, 0x00010010039000b4)
+	size := int64(len(h)) + table.Size()
+	if be.Uint64(link[0x80:]) != uint64(size) || be.Uint64(link[0xd0:]) != uint64(size) {
+		return nil, fmt.Errorf("ibmi IFS: directory allocation differs from its parent link")
+	}
+	be.PutUint16(h, 1)
+	be.PutUint16(h[2:], uint16(size/512))
+	be.PutUint32(h[4:], 0x039000b4)
 	be.PutUint64(h[8:], addr)
 	be.PutUint32(h[0x10:], 0x00010100)
 	be.PutUint64(h[0x18:], 0x80200000ff000000)
 	be.PutUint32(h[0x20:], 0x818c2201)
 	if root {
-		for i, c := range "QP0DSystem " {
+		for i, c := range rootName {
 			be.PutUint16(h[0x24+i*2:], uint16(c))
 		}
 	} else {
@@ -223,7 +277,10 @@ func newIFSDirectory(link []byte, entries [][]byte, owner, journal, vnode uint64
 	}
 	copy(h[0x3a:0x3e], link[0xe4:0xe8])
 	be.PutUint32(h[0x3e:], 0x15)
-	be.PutUint32(h[0x48:], 16)
+	if root {
+		copy(h[0x3e:0x42], link[0xe0:0xe4])
+	}
+	be.PutUint32(h[0x48:], uint32(size/512))
 	be.PutUint16(h[0x4c:], public)
 	be.PutUint16(h[0x4e:], 1)
 	created := be.Uint64(link[0x68:])

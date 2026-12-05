@@ -141,4 +141,37 @@ func TestRS540IFSStream(t *testing.T) {
 		copy(b, original)
 		be.PutUint64(s[0x298:], 3)
 	}
+
+	// Option 33 saves place the catalog at 0x1000 and attach a separate
+	// auxiliary space. Either way, the stream is a view of the primary.
+	paged := make([]byte, 8192)
+	copy(paged[4096:], b)
+	be.PutUint64(paged[24:], base+4096)
+	be.PutUint32(paged[4096+800:], 4)
+	be.PutUint32(paged[4096+800+0x8c:], 1208)
+	be.PutUint16(paged[4096+563:], 0)
+	a.Objects[0].Sections[0].Data = &star.Bytes{Data: paged}
+	const primary = 0x67000000
+	aux := make([]byte, 8192)
+	be.PutUint16(aux, 0x28)
+	be.PutUint32(aux[4:], 0x039000a4)
+	be.PutUint64(aux[8:], primary)
+	a.Objects[1].Sections[0].Address = primary
+	a.Objects[1].Sections = append(a.Objects[1].Sections, Section{Data: &star.Bytes{Data: aux}})
+	rows, err = a.IFSEntries()
+	if err != nil || len(rows) != 2 || rows[1].Path != "/Docs/日本語" {
+		t.Fatal(rows, err)
+	}
+	data, err = star.ReadAll(rows[1].Data)
+	if err != nil || string(data) != "abc" {
+		t.Fatal(data, err)
+	}
+	link, err = rows[1].RestoreLink(placement)
+	if err != nil || be.Uint32(link[0xcc:]) != 1208 {
+		t.Fatal("lost the CCSID from the version 4 stream stat", err)
+	}
+	be.PutUint64(aux[8:], primary+0x1000000)
+	if _, err := a.IFSEntries(); err == nil {
+		t.Fatal("accepted an auxiliary space owned by a different stream")
+	}
 }

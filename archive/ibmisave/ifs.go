@@ -50,6 +50,13 @@ func ifsStatTOD(raw []byte) (uint64, error) {
 
 type ifsCatalog []byte
 
+// The PASE catalogs use stat version 4. The common fields through the
+// mode, size, and timestamps retain the version 3 layout.
+func supportedIFSStat(stat []byte) bool {
+	version := binary.BigEndian.Uint32(stat)
+	return version == 3 || version == 4
+}
+
 func (c ifsCatalog) at(offset, size uint64) ([]byte, error) {
 	if offset > uint64(len(c)) || size > uint64(len(c))-offset {
 		return nil, fmt.Errorf("ibmi save: IFS record exceeds catalog at %#x", offset)
@@ -86,7 +93,7 @@ func (c ifsCatalog) name(offset uint64) (string, error) {
 	return name, nil
 }
 
-// IFSEntries reads directories and ordinary stream files from RS540 inline
+// IFSEntries reads directories and ordinary stream files from RS540
 // IFS catalogs. Stream contents remain views of the original archive.
 func (a *Archive) IFSEntries() ([]IFSEntry, error) {
 	type objectKey struct {
@@ -116,11 +123,14 @@ func (a *Archive) IFSEntries() ([]IFSEntry, error) {
 		if _, err := star.ReadFullAt(s.Data, h[:], 0); err != nil {
 			return nil, err
 		}
-		if binary.BigEndian.Uint64(h[24:])-s.Address != 0x100 {
+		offset := binary.BigEndian.Uint64(h[24:]) - s.Address
+		// Agreements have an inline body. The PASE product saves put the
+		// same catalog records in the data space's first full page.
+		if offset != 0x100 && offset != pageSize {
 			continue
 		}
 		var pre [52]byte
-		if _, err := star.ReadFullAt(s.Data, pre[:], 0x100); err != nil {
+		if _, err := star.ReadFullAt(s.Data, pre[:], int64(offset)); err != nil {
 			return nil, err
 		}
 		if !bytes.Equal(pre[42:47], []byte{0xc8, 0xc4, 0xd9, 0, 7}) {
@@ -129,28 +139,16 @@ func (a *Archive) IFSEntries() ([]IFSEntry, error) {
 		if s.Data.Size() > 1<<24 {
 			return nil, fmt.Errorf("ibmi save: oversized IFS catalog")
 		}
-		body, err := star.ReadAll(&star.Slice{Base: s.Data, Offset: 0x100, Length: s.Data.Size() - 0x100})
+		body, err := star.ReadAll(&star.Slice{Base: s.Data, Offset: int64(offset), Length: s.Data.Size() - int64(offset)})
 		if err != nil {
 			return nil, err
 		}
 		entries, err := ifsCatalog(body).entries(func(id []byte) (*star.Slice, error) {
 			obj, ok := streams[objectKey{o.Group, string(id)}]
-			if !ok || len(obj.Sections) != 1 {
+			if !ok {
 				return nil, fmt.Errorf("ibmi save: IFS stream descriptor missing for %x", id)
 			}
-			data := obj.Sections[0].Data
-			if data == nil || data.Size() < pageSize {
-				return nil, fmt.Errorf("ibmi save: truncated stream file header")
-			}
-			var size [8]byte
-			if _, err := star.ReadFullAt(data, size[:], 0x298); err != nil {
-				return nil, err
-			}
-			n := binary.BigEndian.Uint64(size[:])
-			if n > uint64(data.Size()-pageSize) {
-				return nil, fmt.Errorf("ibmi save: truncated IFS stream data")
-			}
-			return &star.Slice{Base: data, Offset: pageSize, Length: int64(n)}, nil
+			return ifsStreamData(obj.Sections)
 		})
 		if err != nil {
 			return nil, err
@@ -158,6 +156,41 @@ func (a *Archive) IFSEntries() ([]IFSEntry, error) {
 		result = append(result, entries...)
 	}
 	return result, nil
+}
+
+func ifsStreamData(sections []Section) (*star.Slice, error) {
+	if len(sections) == 0 || len(sections) > 2 {
+		return nil, fmt.Errorf("ibmi save: unsupported IFS stream section count %d", len(sections))
+	}
+	data := sections[0].Data
+	if data == nil || data.Size() < pageSize {
+		return nil, fmt.Errorf("ibmi save: truncated stream file header")
+	}
+	if len(sections) == 2 {
+		// The product saves attach a 0028 auxiliary space. Its qualifier
+		// names the primary; the file bytes still follow the primary header.
+		aux := sections[1].Data
+		var header [16]byte
+		if aux == nil || aux.Size() < pageSize {
+			return nil, fmt.Errorf("ibmi save: truncated IFS auxiliary space")
+		}
+		if _, err := star.ReadFullAt(aux, header[:], 0); err != nil {
+			return nil, err
+		}
+		be := binary.BigEndian
+		if be.Uint16(header[:]) != 0x28 || be.Uint32(header[4:]) != 0x039000a4 || be.Uint64(header[8:]) != sections[0].Address {
+			return nil, fmt.Errorf("ibmi save: inconsistent IFS auxiliary space")
+		}
+	}
+	var size [8]byte
+	if _, err := star.ReadFullAt(data, size[:], 0x298); err != nil {
+		return nil, err
+	}
+	n := binary.BigEndian.Uint64(size[:])
+	if n > uint64(data.Size()-pageSize) {
+		return nil, fmt.Errorf("ibmi save: truncated IFS stream data")
+	}
+	return &star.Slice{Base: data, Offset: pageSize, Length: int64(n)}, nil
 }
 
 func (c ifsCatalog) entries(stream func([]byte) (*star.Slice, error)) ([]IFSEntry, error) {
@@ -218,7 +251,7 @@ func (c ifsCatalog) entries(stream func([]byte) (*star.Slice, error)) ([]IFSEntr
 					return nil, err
 				}
 				mode := binary.BigEndian.Uint32(attrs[16:])
-				if binary.BigEndian.Uint32(stat) != 3 || binary.BigEndian.Uint32(security) != 1 || mode&0xf000 != 0x4000 || mode != binary.BigEndian.Uint32(stat[0x40:]) {
+				if !supportedIFSStat(stat) || binary.BigEndian.Uint32(security) != 1 || mode&0xf000 != 0x4000 || mode != binary.BigEndian.Uint32(stat[0x40:]) {
 					return nil, fmt.Errorf("ibmi save: inconsistent directory attributes for %s", name)
 				}
 				accessed, err := ifsStatTOD(stat[0x28:])

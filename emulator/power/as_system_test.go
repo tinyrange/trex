@@ -5,6 +5,44 @@ import (
 	"testing"
 )
 
+func TestASTagsInactiveRequiresGuestSLB(t *testing.T) {
+	m := NewMachine(Config{Memory: 1 << 20, Extensions: []string{"as"}})
+	const ea, real = 0x93804f001002a000, 0x3000
+	if err := m.configureIdentitySegments(true, nil, []SegmentRange{{ea >> 28, ea>>28 + 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.MapPage(ea>>28, 0, ea&0xfffffff, 12, PTE{Real: real, Write: true, Execute: true}); err != nil {
+		t.Fatal(err)
+	}
+	const word = 0x38600002
+	binary.BigEndian.PutUint32(m.Mem[real:], word)
+	c := m.CPUs[0]
+	const relocated = MSRSF | MSRIR | MSRDR
+	c.MSR, c.PC = relocated|MSRTA, ea
+	if got, ok := c.fetch(); !ok || got != word {
+		t.Fatal("tagged instruction fetch", got, ok)
+	}
+	if got, ok := c.Load(ea, 4); !ok || got != word {
+		t.Fatal("tagged load", got, ok)
+	}
+	c.setMSR(relocated)
+	if _, ok := c.fetch(); ok || c.PC != VecInstrSegment || c.SRR0 != ea {
+		t.Fatalf("untagged fetch reused the tagged translation: pc=%x srr0=%x", c.PC, c.SRR0)
+	}
+	c.setMSR(relocated)
+	if _, ok := c.Load(ea, 4); ok || c.PC != VecDataSegment || c.DAR != ea {
+		t.Fatalf("untagged load reused the tagged translation: pc=%x dar=%x", c.PC, c.DAR)
+	}
+	if err := c.SLBMTE((ea>>28)<<12, (ea&^0xfffffff)|1<<27); err != nil {
+		t.Fatal(err)
+	}
+	c.setMSR(relocated)
+	c.PC = ea
+	if got, ok := c.fetch(); !ok || got != word {
+		t.Fatal("untagged instruction fetch through the installed SLB", got, ok)
+	}
+}
+
 // IBM PowerPC AS Books I/III (1999), not the later ISA 3.0 SCV facility:
 // https://wiki.raptorcs.com/w/images/f/f6/Book3tags.pdf, pp.12,62,71.
 func TestASVectoredCallAndReturn(t *testing.T) {

@@ -55,9 +55,14 @@ func (e IFSEntry) RestoreLink(p IFSLinkPlacement) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if be.Uint32(security) != 1 || be.Uint32(stat) != 3 || be.Uint16(attr[38:]) != 0x1e01 ||
+	ccsid := be.Uint16(attr[63:])
+	streamCCSID := be.Uint32(stat[0x8c:])
+	// Version 4 may leave the inline CCSID unset for a tagged stream.
+	validCCSID := ccsid == 1200 || (be.Uint32(stat) == 4 && streamCCSID != 0 && (ccsid == 0 || uint32(ccsid) == streamCCSID))
+	if be.Uint32(security) != 1 || !supportedIFSStat(stat) || be.Uint16(attr[38:]) != 0x1e01 ||
 		be.Uint32(stat[0x64:]) != 1 || be.Uint32(stat[0x40:])&0xf000 != 0x8000 || be.Uint32(stat[0x40:]) != be.Uint32(attr[16:]) ||
-		be.Uint16(attr[63:]) != 1200 || be.Uint64(stat[0x58:]) != uint64(e.Data.Size()) {
+		!validCCSID ||
+		be.Uint64(stat[0x58:]) != uint64(e.Data.Size()) {
 		return nil, fmt.Errorf("ibmi save: inconsistent single-link stream attributes for %s", e.Path)
 	}
 	row := make([]byte, 0x130)
@@ -65,8 +70,8 @@ func (e IFSEntry) RestoreLink(p IFSLinkPlacement) ([]byte, error) {
 	copy(row[8:], raw)
 	be.PutUint16(row[0x4e:], 0x1e01)
 	be.PutUint32(row[0x50:], length)
-	be.PutUint32(row[0x54:], uint32(be.Uint16(attr[63:])))
-	copy(row[0x58:], name[3:5]) // directory order is country, then language
+	be.PutUint32(row[0x54:], 1200) // the saved link name is UTF-16
+	copy(row[0x58:], name[3:5])    // directory order is country, then language
 	copy(row[0x5a:], name[:3])
 	be.PutUint64(row[0x60:], p.Restored)
 	if _, err := star.ReadFullAt(e.header, row[0x68:0x70], 0x50); err != nil {
@@ -129,10 +134,13 @@ func (e IFSEntry) RestoreStream(link []byte, s IFSStreamBindings) (storage.Reade
 	}
 	size := e.header.Size()
 	saved := be.Uint64(h[8:])
-	if saved == 0 || saved&segmentOffsetMask != 0 || be.Uint16(h) != 1 || be.Uint32(h[4:]) != 0x03908000 ||
-		int64(be.Uint16(h[2:]))*512 != size || size%pageSize != 0 || be.Uint32(h[32:]) != 0x80001e01 ||
-		be.Uint64(h[0x18:]) != 0xff000000 || be.Uint64(h[0x70:]) != saved || be.Uint64(h[0x400:]) != saved ||
-		be.Uint64(h[0x298:]) != uint64(e.Data.Size()) || be.Uint32(h[0x2e0:]) != 0x40 {
+	qualifier, space, kind, pageFlags := be.Uint32(h[4:]), be.Uint64(h[0x18:]), be.Uint32(h[32:]), be.Uint32(h[0x2e0:])
+	inlineSave := qualifier == 0x03908000 && space == 0xff000000 && kind == 0x80001e01 && pageFlags == 0x40
+	productSave := qualifier == 0x039000b4 && space == 0x80200000ff000000 && kind == 0x81001e01 && pageFlags == 0x100
+	if saved == 0 || saved&segmentOffsetMask != 0 || be.Uint16(h) != 1 || !(inlineSave || productSave) ||
+		int64(be.Uint16(h[2:]))*512 != size || size%pageSize != 0 ||
+		be.Uint64(h[0x70:]) != saved || be.Uint64(h[0x400:]) != saved ||
+		be.Uint64(h[0x298:]) != uint64(e.Data.Size()) {
 		return nil, fmt.Errorf("ibmi save: incompatible RS540 saved stream primary")
 	}
 	be.PutUint32(h[4:], 0x039000b4)

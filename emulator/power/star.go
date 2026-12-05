@@ -661,25 +661,29 @@ func (v *machineValue) Attr(name string) (starlark.Value, error) {
 	case "identity_segments":
 		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			on := true
-			var ranges *starlark.List
-			if err := starlark.UnpackArgs(name, args, kwargs, "enabled?", &on, "guest_ranges?", &ranges); err != nil {
+			var guest, untagged *starlark.List
+			if err := starlark.UnpackArgs(name, args, kwargs, "enabled?", &on, "guest_ranges?", &guest,
+				"untagged_guest_ranges?", &untagged); err != nil {
 				return nil, err
 			}
-			var guest []SegmentRange
-			if ranges != nil {
+			var segments [2][]SegmentRange
+			for list, ranges := range []*starlark.List{guest, untagged} {
+				if ranges == nil {
+					continue
+				}
 				for i := 0; i < ranges.Len(); i++ {
 					pair, ok := ranges.Index(i).(starlark.Tuple)
 					if !ok || len(pair) != 2 {
-						return nil, fmt.Errorf("power: guest_ranges requires (first_esid, end_esid) pairs")
+						return nil, fmt.Errorf("power: segment ranges require (first_esid, end_esid) pairs")
 					}
 					var r SegmentRange
 					if err := starlark.UnpackPositionalArgs("guest segment range", pair, nil, 2, &r.First, &r.End); err != nil {
 						return nil, err
 					}
-					guest = append(guest, r)
+					segments[list] = append(segments[list], r)
 				}
 			}
-			return starlark.None, m.SetIdentitySegments(on, guest)
+			return starlark.None, m.configureIdentitySegments(on, segments[0], segments[1])
 		}), nil
 	case "set_hashed_page_table":
 		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

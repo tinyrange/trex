@@ -173,3 +173,38 @@ func FuzzXCOFF64(f *testing.F) {
 		}
 	})
 }
+
+func TestExecutable64Imports(t *testing.T) {
+	code := []byte{0x38, 0x60, 0x00, 0x2a, 0x4e, 0x80, 0x00, 0x20}
+	image, err := Executable64(bytes.NewReader(code), 4, []Import64{
+		{Archive: "libc.a", Member: "shr_64.o", Symbol: "write"},
+		{Archive: "libc.a", Member: "shr_64.o", Symbol: "exit"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := Open64(image, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loader, err := f.ReadLoader(15, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.HasEntry || f.EntrySection != 2 || f.TOCSection != 2 ||
+		len(loader.Imports) != 2 || loader.Imports[1].Member != "shr_64.o" ||
+		len(loader.Symbols) != 3 || loader.Symbols[0].Value != f.EntryPoint ||
+		!loader.Symbols[0].EntryDescriptor ||
+		len(loader.Relocations) != 4 || loader.Relocations[2].Address != f.TOC ||
+		loader.Relocations[2].Symbol != "write" || loader.Relocations[3].Symbol != "exit" {
+		t.Fatalf("wrong executable layout: %+v, %+v", f, loader)
+	}
+	var descriptor [24]byte
+	if _, err := f.Sections[1].Stored.ReadAt(descriptor[:], int64(f.EntryPoint)); err != nil {
+		t.Fatal(err)
+	}
+	be := binary.BigEndian
+	if be.Uint64(descriptor[:]) != f.Sections[0].VirtualAddress+4 || be.Uint64(descriptor[8:]) != f.TOC {
+		t.Fatalf("wrong entry descriptor: %x", descriptor)
+	}
+}
