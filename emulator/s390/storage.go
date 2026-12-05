@@ -577,6 +577,9 @@ func (c *CPU) checkSpan(v, n uint32, acc access, b int) {
 }
 
 // PSA access helpers used by interruptions.
+func (c *CPU) lowWord(off uint32) uint32 {
+	return be.Uint32(c.S.Mem[c.lowAbs(off, accFetch):])
+}
 func (c *CPU) setLowWord(off uint32, x uint32) {
 	a := c.lowAbs(off, accStore)
 	be.PutUint32(c.S.Mem[a:], x)
