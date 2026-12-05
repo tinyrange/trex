@@ -34,6 +34,7 @@ type Surface struct {
 // WebSurface grants HTTP only to the selected running guest.
 type WebSurface struct {
 	Key       string
+	Scheme    string
 	Host      string
 	Transport http.RoundTripper
 }

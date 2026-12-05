@@ -67,6 +67,10 @@ func Run(args []string, extension Extension) error {
 	origin := flags.String("tailnet-origin", "", "HTTPS origin of the Tailscale Serve proxy")
 	user := flags.String("tailnet-user", "", "Tailscale login allowed to use this workspace")
 	stateFile := flags.String("state", "local/virtual-lab.json", "Saved editable lab definition")
+	runSaved := flags.Bool("run-saved", false, "Apply the saved lab definition at startup")
+	guestWeb := flags.String("guest-web", "", "Guest web surface to open separately, as node/surface")
+	guestListen := flags.String("guest-web-listen", "127.0.0.1:7377", "Loopback listener for the separate guest web surface")
+	guestOrigin := flags.String("guest-web-origin", "", "Separate Tailscale HTTPS origin for the guest web surface")
 	mediaConfig := flags.String("media-config", "", "Media configuration file (default local/lab-media.json)")
 	prepareIndy := flags.Bool("prepare-irix", false, "Prepare an in-memory login template from the default six IRIX discs")
 	flags.Func("media-root", "Original media library as name=directory (repeatable)", func(value string) error { return media.add(value) })
@@ -159,8 +163,28 @@ func Run(args []string, extension Extension) error {
 	}
 	manager := lab.NewManager(ctx, draft, guestRec, factory, store, media.check)
 	manager.SetExposure(serviceExposure(externalHost))
+	guestSite, guestListener, err := openGuestSite(manager, *guestWeb, *guestListen, *guestOrigin, externalHost, *user)
+	if err != nil {
+		return err
+	}
+	var guestServer *http.Server
+	if guestSite != nil {
+		defer guestListener.Close()
+		guestServer = &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: guestSite}
+		go func() {
+			if err := guestServer.Serve(guestListener); !errors.Is(err, http.ErrServerClosed) {
+				fmt.Fprintln(os.Stderr, "Guest web server:", err)
+				stop()
+			}
+		}()
+	}
+	if *runSaved && len(draft.Nodes) != 0 {
+		if _, err := manager.Apply(draft); err != nil {
+			fmt.Fprintln(os.Stderr, "Apply saved lab:", err)
+		}
+	}
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: httpApp{
-		ctx: ctx, manager: manager, media: media, catalog: guestRec, alpine: alpine,
+		ctx: ctx, manager: manager, media: media, catalog: guestRec, alpine: alpine, guestSite: guestSite,
 		templates: append([]lab.Template{}, extension.Templates...),
 		software:  lab.SoftwareLibrary(guestRec, extension.SoftwareAliases, extension.SoftwareReferences),
 		localHost: listener.Addr().String(), tailnetHost: externalHost, tailnetUser: *user,
@@ -171,6 +195,9 @@ func Run(args []string, extension Extension) error {
 		defer close(clean)
 		<-ctx.Done()
 		_ = server.Close()
+		if guestServer != nil {
+			_ = guestServer.Close()
+		}
 		manager.Shutdown()
 	}()
 	fmt.Printf("Virtual Lab Editor ready at http://%s\n", listener.Addr())
