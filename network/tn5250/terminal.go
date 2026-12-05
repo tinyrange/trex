@@ -193,6 +193,18 @@ func (t *Terminal) apply(record []byte, replies *[]byte) error {
 		t.Records++
 		return nil
 	}
+	if record[9] == 8 {
+		if !bytes.Equal(record[6+int(record[6]):], []byte{4, 0x62}) {
+			return fmt.Errorf("tn5250: invalid Read Screen Immediate command %x", record[6+int(record[6]):])
+		}
+		if replies != nil {
+			*replies = append(*replies, t.readScreenReply()...)
+		}
+		t.LastRecord = append([]byte(nil), record...)
+		t.forward = t.LastRecord
+		t.Records++
+		return nil
+	}
 	if record[9] == 4 && bytes.Equal(record[6+int(record[6]):], []byte{4, 2}) {
 		t.LastRecord = append([]byte(nil), record...)
 		t.forward = t.LastRecord
@@ -656,6 +668,20 @@ func (t *Terminal) queryReply() ([]byte, error) {
 		body[50] |= 1 // 3179-style color attributes
 	}
 	return append(quote(record), 255, 239), nil
+}
+
+// Read Screen Immediate returns the regeneration buffer in address order,
+// without cursor, AID, or field formatting. It preserves the pending read.
+func (t *Terminal) readScreenReply() []byte {
+	record := []byte{0, 0, 0x12, 0xa0, 0, 0, 4, 0, 0, 8}
+	for pos, value := range t.data {
+		if t.markers[pos] {
+			value = t.attributes[pos]
+		}
+		record = append(record, value)
+	}
+	binary.BigEndian.PutUint16(record, uint16(len(record)))
+	return append(quote(record), 255, 239)
 }
 
 // saveReply serializes the authoritative display as real5250 WTD orders.

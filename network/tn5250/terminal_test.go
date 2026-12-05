@@ -345,3 +345,23 @@ func TestInputInhibitsUntilTheHostReadsOrReportsAnError(t *testing.T) {
 		t.Fatalf("read did not reopen input: %v", err)
 	}
 }
+
+func TestReadScreenImmediate(t *testing.T) {
+	term := New()
+	record := gds([]byte{4, 0x40, 4, 0x11, 0, 0, 0x27, 0x10, 0, 3, 0xc1, 0, 0xff, 4, 0x52, 0, 0})
+	if err := term.Apply(record); err != nil {
+		t.Fatal(err)
+	}
+	cursor := term.cursor
+	req := gds([]byte{4, 0x62})
+	req[9] = 8
+	reply, err := term.Feed(append(req, 255, 239))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := bytes.Repeat([]byte{0x40}, 10+1920)
+	copy(want, []byte{0x07, 0x8a, 0x12, 0xa0, 0, 0, 4, 0, 0, 8, 0x27, 0xc1, 0, 0xff})
+	if !bytes.Equal(reply, append(quote(want), 255, 239)) || term.cursor != cursor || !term.ReadyForInput() {
+		t.Fatal("incorrect raw buffer or modified pending read")
+	}
+}

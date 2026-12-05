@@ -15,6 +15,7 @@ type foreignRelation struct {
 	child, parent string
 	name          []byte
 	stamp         uint64
+	childColumns  []string
 }
 
 func (f DatabaseFile) foreignRelations() ([]foreignRelation, error) {
@@ -55,7 +56,25 @@ func (f DatabaseFile) foreignRelations() ([]foreignRelation, error) {
 		if be.Uint32(entry[names:]) != uint32(size-names) || be.Uint32(entry[names+4:]) != 10 || n < 1 || n > 64 || n > size-names-0x4a || textIdentifier(entry[0x8a:0x94]) != f.Library {
 			return nil, fmt.Errorf("ibmi save: invalid foreign-key name or parent library")
 		}
-		refs = append(refs, foreignRelation{child: f.Name, parent: textIdentifier(entry[0x80:0x8a]), stamp: be.Uint64(entry[13:]), name: entry[names+0x4a : names+0x4a+n]})
+		const columnGroup = 0x100
+		const columnStart = 0x40
+		const columnWidth = 0x20
+		count := int(be.Uint32(entry[columnGroup+4:]))
+		length := int(be.Uint32(entry[columnGroup:]))
+		if count < 1 || count > (names-columnGroup-columnStart)/columnWidth ||
+			length != columnStart+count*columnWidth {
+			return nil, fmt.Errorf("ibmi save: invalid foreign-key column list for %s", f.Name)
+		}
+		columns := make([]string, count)
+		for i := range columns {
+			at := columnGroup + columnStart + i*columnWidth
+			columns[i] = textIdentifier(entry[at : at+10])
+			if columns[i] == "" {
+				return nil, fmt.Errorf("ibmi save: empty foreign-key column for %s", f.Name)
+			}
+		}
+		refs = append(refs, foreignRelation{child: f.Name, parent: textIdentifier(entry[0x80:0x8a]), stamp: be.Uint64(entry[13:]),
+			name: entry[names+0x4a : names+0x4a+n], childColumns: columns})
 	}
 	return refs, nil
 }

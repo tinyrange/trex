@@ -245,6 +245,13 @@ func (o Object) restoreLinkedMemberStorage(bindings map[uint64]uint64, updated u
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	if check := be.Uint64(h[0x188:]); check != 0 {
+		installed := bindings[check]
+		if installed == 0 {
+			return nil, nil, nil, fmt.Errorf("ibmi save: missing linked constraint control placement")
+		}
+		be.PutUint64(h[0x188:], installed)
+	}
 	if err := relocateMemberKeyChain(h, s[0].Address, p.Storage, bindings); err != nil {
 		return nil, nil, nil, err
 	}
