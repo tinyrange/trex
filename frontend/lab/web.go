@@ -30,6 +30,13 @@ func usableWebSurface(s *lab.WebSurface) bool {
 	return s != nil && s.Transport != nil && s.Key != "" && s.Host != ""
 }
 
+func webScheme(s *lab.WebSurface) string {
+	if s.Scheme == "https" {
+		return "https"
+	}
+	return "http"
+}
+
 func (a httpApp) openWeb(w http.ResponseWriter, r *http.Request, s lab.Surface) {
 	if !usableWebSurface(s.Web) {
 		http.NotFound(w, r)
@@ -44,8 +51,8 @@ func (a httpApp) webSession(w http.ResponseWriter, r *http.Request, s lab.Surfac
 		http.NotFound(w, r)
 		return
 	}
-	address := url.URL{Scheme: "http", Host: s.Web.Host, Path: "/"}
-	if ip := a.manager.NodeAddress(r.PathValue("id")); ip != "" {
+	address := url.URL{Scheme: webScheme(s.Web), Host: s.Web.Host, Path: "/"}
+	if ip := a.manager.NodeAddress(r.PathValue("id")); ip != "" && address.Scheme == "http" {
 		address.Host = ip
 		if port := (&url.URL{Host: s.Web.Host}).Port(); port != "" {
 			address.Host += ":" + port
@@ -82,7 +89,7 @@ func (a httpApp) browseWeb(w http.ResponseWriter, r *http.Request, s lab.Surface
 		http.Error(w, "Invalid website path.", http.StatusBadRequest)
 		return
 	}
-	target := url.URL{Scheme: "http", Host: s.Web.Host, Path: path, RawPath: rawPath, RawQuery: r.URL.RawQuery}
+	target := url.URL{Scheme: webScheme(s.Web), Host: s.Web.Host, Path: path, RawPath: rawPath, RawQuery: r.URL.RawQuery}
 
 	// The opaque-origin iframe can load resources and submit forms to its
 	// own unguessable runtime URL. These headers also sandbox direct visits.

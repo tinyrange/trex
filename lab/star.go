@@ -444,6 +444,14 @@ func (f StarFactory) run(life, apply context.Context, req StartRequest, guest *s
 		}
 		guest.message, _ = starlark.AsString(value(info, "message"))
 		guest.address, _ = starlark.AsString(value(info, "address"))
+		if settings := value(info, "https"); settings != nil {
+			surface, closeWeb, err := guestHTTPS(life, hardware, guest.address, settings)
+			if err != nil {
+				return nil, err
+			}
+			defer closeWeb()
+			guest.surfaces = append(guest.surfaces, surface)
+		}
 		if guest.message == "" {
 			guest.message = req.Recipe.Hint
 		}

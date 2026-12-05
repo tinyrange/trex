@@ -2095,6 +2095,11 @@ function createSurface(nodeId, s) {
 const surfacesOf = (id) => S.view?.nodes?.[id]?.surfaces || [];
 // Show one surface of one machine in the console view.
 function openSurface(nodeId, s) {
+  const guest = S.catalog.guestSite;
+  if (isWeb(s) && guest?.node === nodeId && guest.surface === s.id) {
+    window.open(guest.url, "_blank", "noopener,noreferrer");
+    return;
+  }
   CON.node = nodeId; CON.surface = s.id; CON.last[nodeId] = s.id;
   if (S.ui.view !== "console") setView("console"); else syncConsole();
   CON.sessions.get(sessionKey(nodeId, s.id))?.focus?.();
@@ -4147,7 +4152,7 @@ async function boot() {
   applyCam();
   try {
     const cat = await api("GET", "/api/catalog");
-    S.catalog = { recipes: cat.recipes || [], templates: cat.templates || [] };
+    S.catalog = { recipes: cat.recipes || [], templates: cat.templates || [], guestSite: cat.guestSite };
     S.recipes = new Map(S.catalog.recipes.map((r) => [r.id, r]));
   } catch (err) {
     toast(`Catalog unavailable: ${err.message}`, "err");

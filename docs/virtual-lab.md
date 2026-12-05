@@ -273,6 +273,13 @@ tailscale serve --bg --https=9444 http://127.0.0.1:7373
 
 Use a separate `-state` file for each workspace. Only configured media roots
 are browsable. The login identifies the single editor owner in this preview.
+Add `-run-saved` to apply the saved definition when the server starts.
+
+Web applications that require a top-level tab can use a separate origin.
+Pass `-guest-web node/web` with the desired node ID and `-guest-web-origin`
+with a different Tailscale Serve HTTPS endpoint. Proxy that endpoint to
+`-guest-web-listen`, which defaults to `127.0.0.1:7377`. The editor opens
+that surface in a separate tab and the same tailnet login protects it.
 
 ## Extend the catalog
 
@@ -284,6 +291,12 @@ for embedded Trex policy or a `//` label for a module under the workspace
 selected by `-root`. The module is trusted local policy. The recipe's
 function receives `(kind, config, media, lan, mac, trust)` and returns a
 record containing `vm` and any optional console, address or status message.
+
+For a guest HTTPS browser surface, return the guest's IPv4 `address` and an
+`https` record with `lan` (a virtual switch), `peer_ip` (the browser's IPv4
+address on that segment), `mac` (the guest NIC), `host` (the TLS name with
+port), and `ca` (the guest's PEM root certificate bytes). The browser connects
+through a virtual Ethernet peer and verifies the guest certificate.
 
 The extension can reuse a built-in guest ID to specialize its implementation.
 Definitions continue to refer to the same ID. Each launcher supplies its own

@@ -26,6 +26,7 @@ type httpApp struct {
 	templates                           []lab.Template
 	software                            []lab.SoftwareTitle
 	alpine                              *lab.AlpineRepository
+	guestSite                           *guestSite
 	localHost, tailnetHost, tailnetUser string
 }
 
@@ -33,10 +34,15 @@ func (a httpApp) handler(ui fs.FS) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /", http.FileServerFS(ui))
 	mux.HandleFunc("GET /api/catalog", func(w http.ResponseWriter, r *http.Request) {
+		var guest *guestSiteLink
+		if a.guestSite != nil {
+			guest = a.guestSite.link(r.Host == a.tailnetHost)
+		}
 		reply(w, struct {
 			Recipes   []lab.Recipe   `json:"recipes"`
 			Templates []lab.Template `json:"templates"`
-		}{a.catalog, a.templates})
+			GuestSite *guestSiteLink `json:"guestSite,omitempty"`
+		}{a.catalog, a.templates, guest})
 	})
 	mux.HandleFunc("GET /api/software", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, struct {
