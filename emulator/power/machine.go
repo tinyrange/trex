@@ -84,7 +84,9 @@ type Machine struct {
 	slotVer          []uint32
 	hashProcessTable hashProcessTable
 	prep             *prepBoard
+	cisco2600        *cisco2600Board
 	windows          []TranslationWindow
+	roms             []romRegion
 	instructions     uint64
 	tbOffset         uint64
 
@@ -172,6 +174,8 @@ func NewMachine(cfg Config) *Machine {
 	msr := uint64(MSRSF | MSRME)
 	if cfg.PVR>>16 == 1 || cfg.PVR>>16 == 3 {
 		msr = MSRME
+	} else if m.isMPC8xx() {
+		msr = 0
 	}
 	for i := 0; i < cfg.CPUs; i++ {
 		m.CPUs = append(m.CPUs, &CPU{m: m, Index: i, MSR: msr, SPR: map[int]uint64{}, decAt: math.MaxInt64})
@@ -255,6 +259,12 @@ func (m *Machine) loaded(c *CPU, r uint64, n int) {
 	}
 }
 
+func (m *Machine) observedStore(c *CPU, r uint64, n int) {
+	if r < m.watchHi && r+uint64(n) > m.watchLo && c != nil {
+		c.Stop("watch", fmt.Sprintf("store to real %x (%d bytes) at pc %016x", r, n, c.PC))
+	}
+}
+
 func (m *Machine) stored(c *CPU, r uint64, n int) {
 	if n <= 0 {
 		return
@@ -264,9 +274,7 @@ func (m *Machine) stored(c *CPU, r uint64, n int) {
 			m.tags[q>>6] &^= 1 << (q & 63)
 		}
 	}
-	if r < m.watchHi && r+uint64(n) > m.watchLo && c != nil {
-		c.Stop("watch", fmt.Sprintf("store to real %x (%d bytes) at pc %016x", r, n, c.PC))
-	}
+	m.observedStore(c, r, n)
 	if m.reservations {
 		m.clearReservations(c, r, n)
 	}
@@ -336,10 +344,27 @@ func (m *Machine) record(c *CPU, word uint32) {
 
 // Run executes up to budget instructions across all CPUs.
 func (m *Machine) Run(budget uint64) (StopReason, error) {
+	if b := m.cisco2600; b != nil && b.rommon.active {
+		return StopReason{Kind: "rommon", Detail: "waiting for monitor console input"}, nil
+	}
 	var done uint64
 	first := true
 	for done < budget {
 		before := done
+		if b := m.cisco2600; b != nil {
+			b.pollLAN(m.CPUs[0])
+			if b.timer.pitDeadline != 0 {
+				b.timer.poll(m.CPUs[0], &b.siu)
+			}
+			if b.cpmTimers.control&0x1111 != 0 {
+				b.pollCPM(m.CPUs[0])
+			}
+			if b.uart[0].RXCount != 0 || b.uart[1].RXCount != 0 {
+				if err := b.pollUART(m.CPUs[0]); err != nil {
+					return StopReason{Kind: "error"}, err
+				}
+			}
+		}
 		if m.prep != nil {
 			m.prep.pollNet(m)
 		}
@@ -364,6 +389,12 @@ func (m *Machine) Run(budget uint64) (StopReason, error) {
 			if c.stop != nil {
 				r := *c.stop
 				c.stop = nil
+				if r.Kind == "cisco2600-reset" && m.cisco2600 != nil {
+					if err := m.resetCisco2600(); err != nil {
+						return StopReason{Kind: "error", Detail: err.Error()}, err
+					}
+					r.Kind = "reset"
+				}
 				return r, nil
 			}
 		}
@@ -652,6 +683,10 @@ func (c *CPU) illegal(word uint32) {
 }
 
 func (c *CPU) hypercall() {
+	if c.m.cisco2600 != nil && c.PC == VecSystemCall {
+		c.m.cisco2600.monitor(c)
+		return
+	}
 	c.sync = true
 	m := c.m
 	if m.hypercallCounts == nil {
@@ -694,7 +729,9 @@ type Checkpoint struct {
 	mem              checkpointMemory
 	tags             []uint64
 	prep             *prepBoard
+	cisco2600        *cisco2600Board
 	windows          []TranslationWindow
+	roms             []romRegion
 	cpus             []CPU
 	hpt              map[PageKey]PTE
 	htab             *HashedPageTable
@@ -718,7 +755,9 @@ func (m *Machine) Checkpoint() *Checkpoint {
 	cp.crqs = cloneCRQs(m.crqs)
 	cp.tags = slices.Clone(m.tags)
 	cp.prep = m.prep.clone()
+	cp.cisco2600 = m.cisco2600.clone()
 	cp.windows = slices.Clone(m.windows)
+	cp.roms = slices.Clone(m.roms)
 	cp.hashProcessTable = m.hashProcessTable
 	for _, c := range m.CPUs {
 		s := *c
@@ -741,7 +780,9 @@ func (m *Machine) Restore(cp *Checkpoint) error {
 	}
 	copy(m.tags, cp.tags)
 	m.prep = cp.prep.clone()
+	m.cisco2600 = cp.cisco2600.clone()
 	m.windows = slices.Clone(cp.windows)
+	m.roms = slices.Clone(cp.roms)
 	m.hashProcessTable = cp.hashProcessTable
 	m.HPT = maps.Clone(cp.hpt)
 	m.HTAB = cp.htab.clone()

@@ -19,6 +19,7 @@ type UART struct {
 	rxDeadline                            time.Time
 	TX                                    []byte
 	Attached                              bool
+	IRQWithoutOUT2                        bool // Discrete boards can connect the interrupt output directly.
 	SetIRQ                                func(uint32, bool) error
 }
 
@@ -71,8 +72,10 @@ func (u *UART) Cause() byte {
 		return 1
 	}
 }
+func (u *UART) interruptConnected() bool { return u.IRQWithoutOUT2 || u.MCR&8 != 0 }
+
 func (u *UART) SyncIRQ() error {
-	level := u.MCR&8 != 0 && u.Cause() != 1
+	level := u.interruptConnected() && u.Cause() != 1
 	if level != u.IRQ {
 		if u.SetIRQ != nil {
 			if err := u.SetIRQ(4, level); err != nil {
@@ -90,7 +93,7 @@ func (u *UART) Poll(now time.Time) error {
 	return u.SyncIRQ()
 }
 func (u *UART) Deadline() time.Time {
-	if u.MCR&8 != 0 && u.IER&1 != 0 && u.RXCount > 0 && u.RXCount < u.trigger() && !u.Timeout && !u.IRQ {
+	if u.interruptConnected() && u.IER&1 != 0 && u.RXCount > 0 && u.RXCount < u.trigger() && !u.Timeout && !u.IRQ {
 		return u.rxDeadline
 	}
 	return time.Time{}
@@ -212,7 +215,7 @@ func (u *UART) Write(reg int, value byte, now time.Time, console func(byte)) err
 // StateBytes encodes the guest-visible register, FIFO and timing state.
 func (u *UART) StateBytes() []byte {
 	b := []byte{u.DLL, u.DLM, u.IER, u.fcr, u.LCR, u.MCR, u.scratch, u.Modem, u.delta, byte(u.rxHead), byte(u.RXCount)}
-	for _, flag := range []bool{u.Overrun, u.Timeout, u.THRE, u.IRQ, u.Attached} {
+	for _, flag := range []bool{u.Overrun, u.Timeout, u.THRE, u.IRQ, u.Attached, u.IRQWithoutOUT2} {
 		if flag {
 			b = append(b, 1)
 		} else {

@@ -85,7 +85,7 @@ func TestInitialiseTransmitAndReceive(t *testing.T) {
 	if first&0x8000_0000 != 0 || first>>16&stp == 0 || first>>16&enp != 0 {
 		t.Fatalf("first RMD1 %#x", first)
 	}
-	if second&0x8000_0000 != 0 || second>>16&enp == 0 || le.Uint32(m[rdra+24:])&0xfff != 1518 {
+	if second&0x8000_0000 != 0 || second>>16&(enp|rxPhysical) != enp|rxPhysical || le.Uint32(m[rdra+24:])&0xfff != 1518 {
 		t.Fatalf("last RMD1 %#x, message %d", second, le.Uint32(m[rdra+24:])&0xfff)
 	}
 	if !bytes.Equal(append(append([]byte{}, m[0x10000:0x10000+1024]...), m[0x10800:0x10800+490]...), in) {
@@ -130,5 +130,58 @@ func TestSixteenBitStyle(t *testing.T) {
 	}
 	if !bytes.Equal(m[0x4000:0x4000+14], frame) {
 		t.Fatalf("data %x", m[0x4000:0x4000+14])
+	}
+}
+
+func TestFastSoftwareResetPreservesBusControl(t *testing.T) {
+	sw := ethernet.NewSwitch()
+	c := NewFast([6]byte{}, nil, nil, sw.Connect())
+	c.Write(0x10, 4, 0) // DWIO
+	c.Write(0x14, 4, 20)
+	c.Write(0x1c, 4, 3) // SWSTYLE 3
+	c.Write(0x14, 4, 33)
+	c.Write(0x1c, 4, 1) // MII basic status register
+	c.csrWrite(0, csr0Strt)
+	c.csrWrite(5, csr5Suspend)
+	c.Read(0x18, 4)
+	if rap, status := c.Read(0x14, 4), c.Read(0x10, 4); rap != 0 || status != csr0Stop {
+		t.Fatalf("after S_RESET RAP=%#x CSR0=%#x", rap, status)
+	}
+	if style := c.csrRead(58); style != 0x103 {
+		t.Fatalf("after S_RESET CSR58=%#x", style)
+	}
+	if status := c.csrRead(5); status&csr5Suspend != 0 {
+		t.Fatalf("after S_RESET CSR5=%#x", status)
+	}
+	c.Write(0x14, 4, 34)
+	if status := c.Read(0x1c, 4); status&0x24 != 0x24 {
+		t.Fatalf("after S_RESET MII link or autonegotiation is down: %#x", status)
+	}
+}
+
+func TestFastUpdatesMulticastFilterWhileSuspended(t *testing.T) {
+	c := NewFast([6]byte{}, nil, nil, nil)
+	c.Write(0x10, 4, 0)
+	c.csrWrite(0, csr0Strt)
+	group := [6]byte{0x01, 0x00, 0x5e, 0, 0, 5}
+	// 01:00:5e:00:00:05 hashes to bit 55, in CSR11.
+	c.csrWrite(11, 0x0080)
+	if c.addressMatch(group) != 0 {
+		t.Fatal("running controller accepted a write to LADRF")
+	}
+	c.csrWrite(5, 1)
+	c.csrWrite(11, 0x0080)
+	c.csrWrite(5, 0)
+	if c.addressMatch(group) != rxLogical || c.csrRead(11) != 0x0080 {
+		t.Fatal("LADRF write during suspend did not affect receive matching")
+	}
+	c.csrWrite(5, csr5Suspend)
+	c.csrWrite(0, csr0Stop)
+	if status := c.csrRead(5); status&csr5Suspend != 0 {
+		t.Fatalf("after STOP CSR5=%#x", status)
+	}
+	c.csrWrite(5, csr5Suspend)
+	if status := c.csrRead(5); status&csr5Suspend != 0 {
+		t.Fatalf("while stopped CSR5=%#x", status)
 	}
 }

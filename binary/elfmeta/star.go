@@ -12,7 +12,9 @@ import (
 func Builtin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var source starlark.Value
 	options := Options{MaximumSymbols: 1000000, MaximumStringBytes: 16 << 20}
-	if err := starlark.UnpackArgs("elf_symbols", args, kwargs, "file", &source, "maximum_symbols?", &options.MaximumSymbols, "maximum_string_bytes?", &options.MaximumStringBytes, "maximum_relocations?", &options.MaximumRelocations); err != nil {
+	if err := starlark.UnpackArgs("elf_symbols", args, kwargs, "file", &source,
+		"maximum_symbols?", &options.MaximumSymbols, "maximum_string_bytes?", &options.MaximumStringBytes,
+		"maximum_relocations?", &options.MaximumRelocations, "program_headers_only?", &options.ProgramHeadersOnly); err != nil {
 		return nil, err
 	}
 	if options.MaximumSymbols <= 0 || options.MaximumStringBytes <= 0 {
@@ -52,6 +54,7 @@ func Builtin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 	}
 	return starfile.NewRecord(starlark.StringDict{
 		"type": starlark.MakeUint(uint(image.Type)), "machine": starlark.MakeUint(uint(image.Machine)),
+		"elf_class": starlark.MakeUint(uint(image.Class)), "flags": starlark.MakeUint(uint(image.Flags)),
 		"entry": starlark.MakeUint64(image.Entry), "little_endian": starlark.Bool(image.LittleEndian),
 		"symbols": starlark.NewList(symbols), "segments": starlark.NewList(segments), "relocations": starlark.NewList(relocations), "tls": tls,
 	}), nil

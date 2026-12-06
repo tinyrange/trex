@@ -54,6 +54,18 @@ func (m *Machine) StateDigest() string {
 				word(uint64(sr))
 			}
 		}
+		if m.isMPC8xx() {
+			word(uint64(c.legacyDECZero))
+		}
+		if c.mpc8xx.active {
+			for _, entries := range []*[32]mpc8xxTLBEntry{&c.mpc8xx.itlb, &c.mpc8xx.dtlb} {
+				for _, entry := range entries {
+					word(uint64(entry.epn))
+					word(uint64(entry.twc))
+					word(uint64(entry.rpn))
+				}
+			}
+		}
 		for _, e := range c.SLB {
 			word(e.ESID)
 			word(e.VSID)
