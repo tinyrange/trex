@@ -2,8 +2,11 @@ package lab
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tinyrange/trex/channel"
 )
@@ -46,17 +49,35 @@ func TestActivityIsLatestConsoleLine(t *testing.T) {
 }
 
 func TestLogTimesFollowEntries(t *testing.T) {
-	m := &Manager{nodeViews: map[string]NodeView{}}
-	for i := 0; i < 30; i++ {
-		m.appendLog("n", "entry")
+	m := &Manager{nodeViews: map[string]NodeView{}, active: Blank()}
+	total := nodeLogEntries + 30
+	for i := 0; i < total; i++ {
+		m.appendLog("n", fmt.Sprintf("entry %d", i))
 	}
+	m.appendLog("n", strings.Repeat("é", nodeLogLine))
 	info := m.nodeViews["n"]
-	if len(info.Log) != 24 || len(info.LogTimes) != 24 {
+	if len(info.Log) != nodeLogEntries || len(info.LogTimes) != nodeLogEntries {
 		t.Fatalf("log %d entries, %d times", len(info.Log), len(info.LogTimes))
 	}
 	for i := 1; i < len(info.LogTimes); i++ {
 		if info.LogTimes[i].Before(info.LogTimes[i-1]) || info.LogTimes[i].IsZero() {
 			t.Fatalf("time %d out of order", i)
 		}
+	}
+	entries, ok := m.Log("n")
+	if !ok || len(entries) != nodeLogEntries || entries[0].Text != "entry 31" || entries[0].Time.IsZero() {
+		t.Fatalf("retained log starts %+v (%d entries)", entries[:1], len(entries))
+	}
+	long := entries[len(entries)-1].Text
+	if !utf8.ValidString(long) || !strings.HasSuffix(long, logTrimmedEntry) || len(long) > nodeLogLine+len(logTrimmedEntry) {
+		t.Fatalf("long entry kept %d bytes, valid %v", len(long), utf8.ValidString(long))
+	}
+	if _, ok := m.Log("absent"); ok {
+		t.Fatal("log of an unknown node")
+	}
+	// The polled view carries only the recent tail, with matching times.
+	view := m.View().Nodes["n"]
+	if len(view.Log) != viewLogEntries || len(view.LogTimes) != viewLogEntries || view.Log[viewLogEntries-1] != long {
+		t.Fatalf("view log %d entries, %d times", len(view.Log), len(view.LogTimes))
 	}
 }

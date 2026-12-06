@@ -172,7 +172,7 @@ func (a httpApp) terminal(w http.ResponseWriter, r *http.Request, s lab.Surface)
 		http.NotFound(w, r)
 		return
 	}
-	reply(w, map[string]any{"text": s.Terminal.Text(), "waiting": true})
+	reply(w, map[string]any{"text": s.Terminal.Text()})
 }
 
 func (a httpApp) input(w http.ResponseWriter, r *http.Request, s lab.Surface) {

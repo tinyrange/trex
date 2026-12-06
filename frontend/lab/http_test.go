@@ -88,6 +88,28 @@ func TestBlankEditorAndTailnetAuthorization(t *testing.T) {
 	}
 }
 
+func TestExtensionRecordsEvidenceForBuiltInRecipes(t *testing.T) {
+	decl, err := lab.DecodeCatalog(nil, `{"recipes": [{"id": "example", "title": "Example OS", "module": "//example.star", "function": "start", "verified": "its own note"}],
+		"verified": {"alpine": "2026-01-02 · recorded boot"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipes, err := Extension{Recipes: decl.Recipes, Verified: decl.Verified}.catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := map[string]string{}
+	for _, r := range recipes {
+		evidence[r.ID] = r.Verified
+	}
+	if evidence["alpine"] != "2026-01-02 · recorded boot" || evidence["example"] != "its own note" || evidence["debian-live"] != "" {
+		t.Fatalf("evidence = %q, %q, %q", evidence["alpine"], evidence["example"], evidence["debian-live"])
+	}
+	if _, err := (Extension{Verified: map[string]string{"absent": "x"}}).catalog(); err == nil || !strings.Contains(err.Error(), `"absent"`) {
+		t.Fatalf("evidence for an unknown recipe = %v", err)
+	}
+}
+
 func TestMediaRootsRejectEscapes(t *testing.T) {
 	dir := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "private.iso")

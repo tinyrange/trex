@@ -485,6 +485,33 @@ func (f StarFactory) run(life, apply context.Context, req StartRequest, guest *s
 		if len(guest.surfaces) == 0 {
 			return nil, errors.New("recipe did not provide a console or display")
 		}
+		// A guest with no readiness text stays starting until its display
+		// has stopped changing, so a boot screen does not count as started.
+		var display vmm.DisplaySource
+		for _, surface := range guest.surfaces {
+			if surface.Display != nil {
+				display = surface.Display
+			}
+		}
+		if display != nil && !guest.booting.Load() && req.Phase != nil {
+			settle, watched, err := displayReadiness(value(info, "display_ready"))
+			if err != nil {
+				return nil, err
+			}
+			if watched {
+				message := guest.message
+				if message == "" {
+					message = "Machine started"
+				}
+				guest.booting.Store(true)
+				go func() {
+					if awaitDisplay(life, display, settle, displaySample) {
+						guest.booting.Store(false)
+						req.Phase("running", message)
+					}
+				}()
+			}
+		}
 		close(ready)
 
 		provision := value(info, "provision")

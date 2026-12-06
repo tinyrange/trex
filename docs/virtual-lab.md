@@ -65,8 +65,11 @@ or terminal yet to follow it in the console view, which lists each step with
 the time it took. Once the machine has a display or terminal, that opens with
 the progress in a strip above it. A system that reports readiness, such as a
 login prompt, stays in start OS until then. A display-only system such as
-MS-DOS or Windows is ready as soon as its virtual machine exists, so watch its
-display. A failed machine keeps its last console line and log.
+MS-DOS or Windows stays in start OS until its display shows a picture that has
+been still for ten seconds; a blinking cursor or a clock does not count as
+movement. A long pause on a boot screen can pass for a settled desktop, so
+check the display before relying on it. A failed machine keeps its last
+console line and log.
 
 An IBM i machine opens a native 5250 display station. Type into the input
 fields and move between them with Tab; the keyboard locks until the host
@@ -95,7 +98,9 @@ or a lease. Changes apply to a running machine at once.
 The details panel shows the same stages, the current message and console
 line, and a small live picture of the machine's display. Its **Runtime**
 section adds the login hints, the steps so far and the latest log entries. Press `L` to open the
-log panel under the view, and filter it by machine.
+log panel under the view, and filter it by machine. The panel shows each
+machine's last 200 entries. The lab retains 2,000 per machine; a
+[Starlark session](#operate-the-lab-from-starlark) reads them all.
 Select **Inspect failure** in the status bar, or a failed state in the list,
 to open the affected machine's startup details, including recipe messages and
 any script traceback.
@@ -298,9 +303,83 @@ address on that segment), `mac` (the guest NIC), `host` (the TLS name with
 port), and `ca` (the guest's PEM root certificate bytes). The browser connects
 through a virtual Ethernet peer and verifies the guest certificate.
 
+A recipe whose record has a `console` can add `ready`, the text (or list of
+texts) that the console prints once the system is usable. Without it, a
+recipe with a display is watched until the picture settles. Set
+`display_ready` to a number of seconds to change the quiet period, to a
+dictionary such as `{"quiet": 20, "width": 800, "height": 600}` to also require
+a video mode of at least that size, or to `False` to report the machine ready
+as soon as it exists.
+
+`Extension.Verified`, or a `verified` dictionary beside `recipes` in a
+scripted catalog, maps recipe IDs to evidence that the system has worked in
+the lab. The picker shows it on the check seal. It can name built-in recipes
+that the extension leaves as they are.
+
 The extension can reuse a built-in guest ID to specialize its implementation.
 Definitions continue to refer to the same ID. Each launcher supplies its own
 set of recipe modules and original-media requirements.
+
+## Operate the lab from Starlark
+
+Start the lab with `-repl` to serve Starlark sessions that operate it, for
+scripts and coding agents. Send Starlark with `trex lab repl` from the same
+workspace.
+
+```sh
+trex lab -repl
+trex lab repl -c 'lab.recipes("alpine")'
+```
+
+A session keeps its variables, and whatever they hold, between calls. Each
+call sends one chunk, streams what it prints, prints the value of a final
+expression and binds it to `_`. An error is reported with its traceback, the
+command exits with status 1, and the session carries on. Pass a script file,
+or `-` to read one from standard input; with a terminal and no script it
+prompts. `-session NAME` selects another session, `-list` shows them and
+`-close` ends one and releases what it holds. Interrupting the command
+abandons the running chunk and keeps the session.
+
+```python
+d = lab.definition()
+d["nodes"].append({"id": "box", "name": "Box", "recipe": "alpine",
+                   "x": 0, "y": 0, "config": {}, "media": {}})
+lab.plan(d)["issues"]       # [] when the lab can start
+lab.apply(d)
+lab.wait()                  # every machine running, or the reason one failed
+box = lab.node("box")
+box.expect("# ")            # console output up to the prompt
+box.send("uname -r\n")
+box.expect("# ")
+```
+
+| Call | Result |
+| --- | --- |
+| `lab.view()` | The state the editor polls: draft, running definition, machines. |
+| `lab.definition()` | The saved draft, as a dictionary you can change. |
+| `lab.recipes(query = "")`, `lab.recipe(id)` | A compact catalog listing; one recipe with its fields and media. |
+| `lab.plan(d)`, `lab.save(d)`, `lab.apply(d)`, `lab.run(d)`, `lab.stop()` | The editor's Plan, Save, Apply, per-machine Start/Stop, and Stop lab. |
+| `lab.wait(phase = "running", nodes = None, timeout = 600)` | Waits for the named machines, or all of them. Fails with the message and last log lines of a machine that failed or stopped. |
+| `lab.node(id)` | A machine. `phase`, `message`, `activity`, `address` and `surfaces` read its current state. |
+| `node.wait(phase, timeout)`, `node.view()`, `node.log(last = 0)` | Wait for one machine; its full state; its retained log. |
+| `node.expect(text, surface, timeout = 60)` | Waits for a text, or one of a list, in console output the session has not read, and returns the output up to it. |
+| `node.read(surface, timeout = 0)`, `node.text(surface)` | Output since the session last read; everything the console retains. |
+| `node.send(text, surface)` | Types on a terminal, or on the display when the machine has no terminal or `surface` names the display. |
+| `node.keys(keys)`, `node.input(event)` | A key chord such as `["ctrl", "alt", "delete"]`; one display event in the editor's form. |
+| `node.screenshot(surface)` | The display as PNG bytes; `write(path, data)` saves it. |
+| `node.expose(ports)` | Publishes guest TCP ports and returns where they listen. |
+
+Console text is returned without terminal control sequences. Waiting calls
+take a `timeout` in seconds and fail when it passes. Sessions load workspace
+modules with `load("//path/module.star", ...)` and have the regular Starlark
+libraries.
+
+Sessions run trusted code as the user who started the lab. They are served
+on a Unix socket, `local/lab-repl.sock` in the workspace, that only that user
+can open. The editor's listener and the tailnet proxy do not offer them.
+`-repl-socket` and `lab repl -socket` select another path. Close sessions
+you have finished with: a session keeps every file and machine its variables
+refer to.
 
 ## Add owner tools
 

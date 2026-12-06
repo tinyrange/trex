@@ -11,7 +11,10 @@ import (
 )
 
 type CatalogDeclarations struct {
-	Recipes            []Recipe
+	Recipes []Recipe
+	// Verified gives evidence for recipes by ID, including built-in ones
+	// that the declaration does not redefine.
+	Verified           map[string]string
 	Templates          []Template
 	SoftwareAliases    []SoftwareAlias
 	SoftwareReferences []SoftwareTitle
@@ -48,6 +51,7 @@ func DecodeCatalog(workspace fs.FS, data string) (CatalogDeclarations, error) {
 			Module, Function, Backend                                         string
 			ProvidesDomain, FixedComputerName, AbsolutePointer, ClusterMember bool
 		}
+		Verified           map[string]string
 		Templates          []Template
 		SoftwareAliases    []SoftwareAlias
 		SoftwareReferences []SoftwareTitle
@@ -55,7 +59,7 @@ func DecodeCatalog(workspace fs.FS, data string) (CatalogDeclarations, error) {
 	if err := json.Unmarshal([]byte(data), &wire); err != nil {
 		return CatalogDeclarations{}, err
 	}
-	c := CatalogDeclarations{Templates: wire.Templates, SoftwareAliases: wire.SoftwareAliases, SoftwareReferences: wire.SoftwareReferences}
+	c := CatalogDeclarations{Verified: wire.Verified, Templates: wire.Templates, SoftwareAliases: wire.SoftwareAliases, SoftwareReferences: wire.SoftwareReferences}
 	for _, decl := range wire.Recipes {
 		r := decl.Recipe
 		r.ClusterMember = decl.ClusterMember
