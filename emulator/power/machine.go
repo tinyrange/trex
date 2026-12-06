@@ -19,6 +19,8 @@ type Config struct {
 	// Extensions enables processor-specific instruction sets: "as" adds the
 	// PowerPC AS load/store multiple doubleword and string doubleword forms.
 	Extensions []string
+	// Engine selects the CPU execution engine ("", "go", or a registered name).
+	Engine string
 }
 
 // StopReason says why Run returned.
@@ -139,6 +141,7 @@ type Machine struct {
 	tags []uint64
 
 	jit *jitState
+	ext ExternalEngine
 
 	history    []HistoryEntry
 	historyPos int
@@ -181,6 +184,9 @@ func NewMachine(cfg Config) *Machine {
 		m.CPUs = append(m.CPUs, &CPU{m: m, Index: i, MSR: msr, SPR: map[int]uint64{}, decAt: math.MaxInt64})
 	}
 	m.jitInit()
+	if cfg.Engine != "" && cfg.Engine != "go" {
+		_ = m.SetEngine(cfg.Engine)
+	}
 	return m
 }
 
@@ -281,6 +287,11 @@ func (m *Machine) stored(c *CPU, r uint64, n int) {
 	if j := m.jit; j != nil {
 		if p := r >> 12; p < uint64(len(j.codePages)) && j.codePages[p] != 0 || (r+uint64(n)-1)>>12 != p {
 			m.jitInvalidate(r, n)
+		}
+	}
+	if e := m.ext; e != nil {
+		for p := r >> 12; p <= (r+uint64(n)-1)>>12; p++ {
+			e.InvalidatePage(p)
 		}
 	}
 }
@@ -525,7 +536,9 @@ func (c *CPU) run(n uint64, first bool) uint64 {
 			limit = min(limit, m.instructionsUntil(c.decAt))
 		}
 		c.sync = false
-		if m.jit != nil && m.readHi <= m.readLo {
+		if m.ext != nil && m.readHi <= m.readLo {
+			i += m.ext.RunCPU(m, c, limit, breaks)
+		} else if m.jit != nil && m.readHi <= m.readLo {
 			i += c.runJIT(limit, breaks)
 		} else {
 			var j uint64
