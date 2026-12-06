@@ -195,6 +195,8 @@ func (a *Application) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		defer a.mu.Unlock()
 		a.activity.enter(request.URL.Path)
 		defer a.activity.leave()
+		a.thread.SetLocal(requestContextKey, request.Context())
+		defer a.thread.SetLocal(requestContextKey, nil)
 		a.thread.SetLocal(requestPhasesKey, phases)
 		defer a.thread.SetLocal(requestPhasesKey, nil)
 		return starlark.Call(a.thread, a.handler, starlark.Tuple{value}, nil)
@@ -237,6 +239,13 @@ func starlarkWebRequest(request *http.Request) (starlark.Value, error) {
 		_ = cookies.SetKey(starlark.String(cookie.Name), starlark.String(cookie.Value))
 	}
 	return starvalue.NewRecord(starlark.StringDict{
+		"param": starlark.NewBuiltin("request.param", func(_ *starlark.Thread, b *starlark.Builtin, a starlark.Tuple, k []starlark.Tuple) (starlark.Value, error) {
+			var key string
+			if err := starlark.UnpackArgs(b.Name(), a, k, "name", &key); err != nil {
+				return nil, err
+			}
+			return starlark.String(request.PathValue(key)), nil
+		}),
 		"body":      starlark.Bytes(body),
 		"cookies":   cookies,
 		"headers":   headers,

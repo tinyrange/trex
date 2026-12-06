@@ -327,6 +327,30 @@ Returns bounded raw registry state below selected roots in one hive.
 
 Returns sorted added, changed, and removed values from keyed snapshots.
 
+## `lab/catalog.star`
+
+Common machine, field and media declarations.
+
+### `disk`
+
+Declares an input file for a machine recipe and gives the operator a media selection hint.
+
+### `field`
+
+Declares a grouped configuration field whose changes require rebuilding the guest.
+
+### `machine`
+
+Declares a catalog machine with its guest entry point, backend, configuration fields, media and ports.
+
+### `memory`
+
+Declares the guest RAM field with its default and allowed range in MiB.
+
+### `option`
+
+Pairs a stored choice value with its display label.
+
 ## `macos/softwareupdate.star`
 
 Discover macOS full installers from explicit Apple software-update catalogs.
@@ -4804,6 +4828,12 @@ Opens concatenated gzip streams as a lazy read-only file with a 1 MiB decoded ca
 
 Validates individual gzip members and returns exact compressed-member file views. CRC and size checks cover every member; maximum_bytes bounds total expanded data and maximum_members bounds indexing. No expanded payload is retained. Trailing junk is rejected.
 
+### `archive.has_tar_header`
+
+`archive.has_tar_header(file) -> bool`
+
+Checks whether a file begins with a readable tar member header.
+
 ### `archive.hunk_load`
 
 `archive.hunk_load(file, maximum_records=1M) -> record`
@@ -5448,7 +5478,7 @@ Constructs directory data and directory index records from the supplied entries.
 
 ### `binary.ibmi_ifs_directory_link`
 
-`binary.ibmi_ifs_directory_link(name, address, slot, filesystem, file_number, children, created, changed, modified, accessed, mode=0) -> bytes`
+`binary.ibmi_ifs_directory_link(name, address, slot, filesystem, file_number, children, created, changed, modified, accessed, mode=0, entries=0) -> bytes`
 
 Encodes a directory entry that links a name to its destination object.
 
@@ -5464,9 +5494,15 @@ Encodes the table of directory links from their names and object bindings.
 
 Builds the name index for a set of root directories.
 
+### `binary.ibmi_ifs_stream`
+
+`binary.ibmi_ifs_stream(name, address, slot, filesystem, owner, created, file_number, mode, ccsid, data) -> record`
+
+Places a stream file in the integrated file system and returns its directory link and data.
+
 ### `binary.ibmi_ifs_system_root`
 
-`binary.ibmi_ifs_system_root(address, owner, filesystem, created, entries) -> file`
+`binary.ibmi_ifs_system_root(address, owner, filesystem, created, entries, name='QP0DSystem Root') -> file`
 
 Builds the root directory from the supplied object addresses and directory entries.
 
@@ -5931,6 +5967,12 @@ Reads a DOS EXE load image from a v13 UPX PackHeader at the supplied offset. The
 `binary.view(value, offset=0, size=None) -> byte_view`
 
 Creates a bounded random-access byte view, optionally over a source slice. It supports byte search, comparisons and further slicing without requiring the entire source to be copied.
+
+### `binary.xcoff64_executable`
+
+`binary.xcoff64_executable(text, entry, imports) -> file`
+
+Builds a 64-bit XCOFF executable from text bytes, an entry offset and (path, archive, member, symbol[, class]) TOC imports.
 
 ### `binary.xml`
 
@@ -6875,6 +6917,24 @@ Parses bounded JSON input into Starlark dictionaries, lists and scalar values. I
 `json.encode(value, indent=None) -> string`
 
 Serializes a supported Starlark value as JSON text. Values that have no JSON representation fail rather than being stringified implicitly.
+
+### `openpgp.encrypt_symmetric`
+
+`openpgp.encrypt_symmetric(data, passphrase, signer?, armor=False, comment="") -> bytes`
+
+Encrypts content under a byte passphrase. An optional private key signs the literal. Armor and its single-line comment are optional.
+
+### `openpgp.generate_rsa`
+
+`openpgp.generate_rsa(name, email="", bits=3072) -> bytes`
+
+Generates an OpenPGP identity and returns its unarmored private key bytes. Supported RSA sizes are 2048, 3072 and 4096 bits.
+
+### `openpgp.read_key`
+
+`openpgp.read_key(source) -> openpgp.key`
+
+Reads one binary or armored identity from bytes or a file. The key exposes its fingerprint, public key bytes, can_decrypt and decrypt(message, maximum_bytes). Decryption validates ciphertext integrity before returning any bytes. It does not authenticate the sender.
 
 ### `os2.extended_attributes`
 
@@ -8813,6 +8873,12 @@ A breakpoint or watchpoint installed in a GDB target. remove deletes it and remo
 
 Methods and attributes: `address`, `kind`, `remove(timeout=30)`, `removed`, `size`, `with_disabled(callback, timeout=30)`.
 
+### `guest_https_client` value
+
+An HTTPS client for one guest service on a vmm switch. request(method, path, headers={}, body=b'', maximum=32MiB, timeout=60) sends one request to an absolute path and returns a struct with status, headers (lowercase names to value lists) and body bytes. Certificates are verified against the supplied authority. Cookies persist for the client; redirects are returned, not followed. Request bodies are limited to 32MiB and responses to maximum (at most 128MiB). close() stops the peer; runtime teardown also closes it.
+
+Methods and attributes: `close()`, `request()`.
+
 ### `installer` value
 
 A recognized installer container with payload files and detection metadata. plan returns declarative modifications using caller-supplied locations, variables and component selection. It does not apply the plan or run a host installer.
@@ -9046,6 +9112,12 @@ Methods and attributes: `architecture`, `boot`, `channels`, `cpus`, `disks`, `di
 A named portable guest-network request. kind selects networking behavior; required controls whether a backend may omit unsupported networking.
 
 Methods and attributes: `kind`, `name`, `required`.
+
+### `vmm_switch` value
+
+An isolated in-memory Ethernet switch. https_client(guest_ip, guest_mac, host, ca, local_ip, local_mac='02:54:52:00:00:fe') attaches a user-space TCP/IP peer at local_ip and returns a guest_https_client for one guest HTTPS service. host is the TLS server name and port; ca is the PEM authority trusted for it. No host socket is opened.
+
+Methods and attributes: `https_client()`.
 
 ### `web_tn5250` value
 

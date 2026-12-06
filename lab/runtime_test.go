@@ -13,6 +13,8 @@ import (
 
 type observedGuest struct{}
 
+var ethernetPort = Port{ID: "lan", Label: "NIC 1", Kind: "ethernet"}
+
 func (*observedGuest) Close() error        { return nil }
 func (*observedGuest) Surfaces() []Surface { return nil }
 
@@ -196,7 +198,7 @@ func TestNumberedSwitchPortsPreserveConnections(t *testing.T) {
 	legacy.Nodes[1].Recipe = "old-server"
 	delete(legacy.Nodes[1].Config, "role")
 	legacy.Links[0].A.Port = "lan"
-	migrated := legacy.normalized(catalog)
+	migrated := normalizedForTest(t, legacy, catalog)
 	if migrated.Nodes[1].Recipe != "server" || migrated.Nodes[1].Config["role"] != "domain-controller" {
 		t.Fatalf("domain alias did not migrate: %+v", migrated.Nodes[1])
 	}
@@ -221,7 +223,7 @@ func TestMultipleSoftwarePackagesAndLegacySelection(t *testing.T) {
 	node := Node{ID: "win", Name: "Windows", Recipe: "desktop", Config: map[string]any{"software": "editor"}}
 	old := Blank()
 	old.Nodes = append(old.Nodes, node)
-	draft := old.normalized(recipes)
+	draft := normalizedForTest(t, old, recipes)
 	if plan := Diff(draft, old, recipes, nil); len(plan.Issues) != 0 || len(plan.Changes) != 0 {
 		t.Fatalf("migrating the legacy choice changed the plan: %+v", plan)
 	}
@@ -280,4 +282,13 @@ func TestMediaActiveForAlternativeValues(t *testing.T) {
 			t.Errorf("source %q: active = %v, want %v", value, got, want)
 		}
 	}
+}
+
+func normalizedForTest(t *testing.T, d Definition, recipes map[string]Recipe) Definition {
+	t.Helper()
+	result, err := d.normalized(recipes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
 }

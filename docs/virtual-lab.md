@@ -301,3 +301,56 @@ through a virtual Ethernet peer and verifies the guest certificate.
 The extension can reuse a built-in guest ID to specialize its implementation.
 Definitions continue to refer to the same ID. Each launcher supplies its own
 set of recipe modules and original-media requirements.
+
+## Add owner tools
+
+The machine inspector and node menu list the forms bound to the machine’s
+recipe. Pass `-forms alpine=examples/preview.star` when starting the Lab
+to load a form module from the workspace. A Go launcher can supply the same
+source through `Extension.Tools.Modules`.
+
+Form declarations and handlers run as trusted Trex programs with the regular
+Starlark libraries and native builtins. The form and its imported helpers share
+the same bindings, including `lab.context`. Each submission gets a fresh runtime
+thread and closes its native resources when it finishes. Use
+`load(":format.star", ...)` for a sibling module, `load("//pkg:format.star", ...)`
+for a workspace module, and `load("@stdlib//pkg:module.star", ...)` for the
+embedded standard library. Go callers can supply workspace imports through
+`Module.Files`.
+
+A startup script can mark a form module optional with
+`lab.form_module(recipe, name, optional = True)`. If the module fails to load,
+the launcher logs the error and serves the other modules. Correcting the
+module makes its forms available on the next start.
+
+```python
+def preview(values):
+    return values["document"]
+
+lab.form(
+    id = "preview-text",
+    title = "Open text file",
+    run = preview,
+    response = "text",
+    output_extension = "txt",
+    submit_on_select = True,
+    fields = [lab.field(key = "document", kind = "file", label = "Text file")],
+)
+```
+
+The handler receives a dictionary keyed by field name. File and secret fields
+contain bytes. Text, multiline and choice fields contain strings. Empty optional
+fields are absent. Return a string or bytes to produce the result. A text
+response requires UTF-8. Use `response = "download"` for a binary result.
+A form can also dispatch to a host function registered in `Extension.Tools.Operations`
+by declaring `operation = "text.fold"` in place of `run`.
+
+Submission is explicit by default. In a read-only viewer, set
+`submit_on_select = True` to open a file as soon as it is chosen or dropped.
+This option requires a single required file field and a text response.
+
+The same owner check as the rest
+of the editor protects it. Each submission uses a token that is valid for one
+minute and for one call. The lab keeps the submitted values in memory for that
+request only and stores neither the values nor the result. The browser names
+the download from the tool ID and `output_extension`.

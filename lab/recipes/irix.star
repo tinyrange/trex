@@ -44,7 +44,7 @@ def indy(kind, cfg, media, lan, mac, trust):
         lab_phase("preparing", "Reading the installed IRIX disk and kernel")
         machine, _ = prepare(media["system"], "system", newport = True, single_user = False)
     else:
-        checkpoint = lab_indy_checkpoint(lambda: _prepare_indy(media))
+        checkpoint = lab_cached_media(media, lambda: _prepare_indy(media), prepared_only = True)
         if checkpoint == None:
             machine = _disc_indy(media)
         else:

@@ -13,13 +13,13 @@ func TestVMSMemberVoteChangesAndPartialApply(t *testing.T) {
 	if plan := Diff(def, def.Clone(), recipes, nil); len(plan.Changes) != 0 {
 		t.Fatalf("identical saved definitions: %+v", plan)
 	}
-	actual := def.normalized(recipes)
+	actual := normalizedForTest(t, def, recipes)
 	if issues := Validate(actual, recipes, nil); len(issues) != 0 {
 		t.Fatal(issues)
 	}
 	desired := def.Clone()
 	desired.Nodes[2].Config["votes"] = 0
-	desired = desired.normalized(recipes)
+	desired = normalizedForTest(t, desired, recipes)
 	// The first replacement succeeded. The second still has the original disk,
 	// and the third failed before reaching its console.
 	partial := actual.Clone()

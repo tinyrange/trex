@@ -4,6 +4,7 @@ import (
 	hexenc "encoding/hex"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"strings"
 	"time"
@@ -53,6 +54,7 @@ import (
 	"github.com/tinyrange/trex/archive/sunbar"
 	"github.com/tinyrange/trex/archive/svr4pkg"
 	"github.com/tinyrange/trex/archive/szdd"
+	tararchive "github.com/tinyrange/trex/archive/tar"
 	"github.com/tinyrange/trex/archive/tome"
 	"github.com/tinyrange/trex/archive/udif"
 	"github.com/tinyrange/trex/archive/vmsbackup"
@@ -126,27 +128,9 @@ import (
 	"go.starlark.net/starlark"
 )
 
-func predeclared() starlark.StringDict {
-	nativeIO := storagenative.Builtins()
-	vmmstar.RegisterBackend("rfe.v1", (&rfeapi.Backend{}).Capabilities())
-	channelBuiltins := channelstar.Builtins()
-	channelBuiltins["stdout_pipe"] = starlark.NewBuiltin("stdout_pipe", channelnative.StdoutPipeBuiltin)
-	channelBuiltins["expose_tcp"] = starlark.NewBuiltin("expose_tcp", channelnative.ExposeTCPBuiltin)
-	channelBuiltins["serve_tn5250"] = starlark.NewBuiltin("serve_tn5250", channelnative.ServeTN5250Builtin)
-	channelBuiltins["serve_tn5250_telnet"] = starlark.NewBuiltin("serve_tn5250_telnet", channelnative.ServeTN5250TelnetBuiltin)
-	if ccapi.Available() {
-		vmmstar.RegisterBackend("cc.v1", ccapi.Capabilities())
-	}
-	if qemuapi.Available() {
-		vmmstar.RegisterBackend("qemu.v1", qemuapi.Capabilities())
-	}
-	windowsBuiltins := windowsapi.Builtins()
-	windowsBuiltins["kd"] = starlark.NewBuiltin("kd", kd.Builtin)
-	windowsBuiltins["kd_early"] = starlark.NewBuiltin("kd_early", kd.EarlyBuiltin)
+// dataBuiltins constructs the in-memory data libraries shared by Trex evaluators.
+func dataBuiltins() starlark.StringDict {
 	return starlark.StringDict{
-		"scs":       namespace{name: "scs", attrs: scsstar.Builtins(scsnative.CreateOptimized, scsnative.Open, scsnative.GitTransport)},
-		"auto":      starlark.NewBuiltin("auto", autostar.Builtin),
-		"auto_plan": starlark.NewBuiltin("auto_plan", autostar.PlanBuiltin),
 		"archive": namespace{
 			name: "archive",
 			attrs: starlark.StringDict{
@@ -173,6 +157,7 @@ func predeclared() starlark.StringDict {
 				"sfp":                 starlark.NewBuiltin("sfp", sfp.Builtin),
 				"szdd":                starlark.NewBuiltin("szdd", szdd.Builtin),
 				"tar":                 starlark.NewBuiltin("tar", filesystemapi.TarBuiltin),
+				"has_tar_header":      starlark.NewBuiltin("has_tar_header", tararchive.HasHeaderBuiltin),
 				"tar_stream":          starlark.NewBuiltin("tar_stream", autostar.TarStreamBuiltin),
 				"wim":                 starlark.NewBuiltin("wim", wim.Builtin),
 				"xz":                  starlark.NewBuiltin("xz", xz.Builtin),
@@ -239,6 +224,70 @@ func predeclared() starlark.StringDict {
 			},
 		},
 		"binary": namespace{name: "binary", attrs: binarystar.Builtins()},
+		"crypto": namespace{name: "crypto", attrs: starcrypto.Builtins()},
+		"json":   namespace{name: "json", attrs: starjson.Builtins()},
+		"html": namespace{
+			name: "html",
+			attrs: starlark.StringDict{
+				"escape":   starlark.NewBuiltin("escape", htmlEscapeBuiltin),
+				"unescape": starlark.NewBuiltin("unescape", htmlUnescapeBuiltin),
+			},
+		},
+		"regexp": namespace{
+			name: "regexp",
+			attrs: starlark.StringDict{
+				"compile": starlark.NewBuiltin("compile", regexpCompileBuiltin),
+			},
+		},
+		"url": namespace{
+			name: "url",
+			attrs: starlark.StringDict{
+				"path_escape":   starlark.NewBuiltin("path_escape", urlPathEscapeBuiltin),
+				"path_unescape": starlark.NewBuiltin("path_unescape", urlPathUnescapeBuiltin),
+			},
+		},
+		"path": namespace{
+			name: "path",
+			attrs: starlark.StringDict{
+				"base":         starlark.NewBuiltin("base", filesystemapi.PathBaseBuiltin),
+				"clean":        starlark.NewBuiltin("clean", filesystemapi.PathCleanBuiltin),
+				"dir":          starlark.NewBuiltin("dir", filesystemapi.PathDirBuiltin),
+				"ext":          starlark.NewBuiltin("ext", filesystemapi.PathExtBuiltin),
+				"from_windows": starlark.NewBuiltin("from_windows", filesystemapi.PathFromWindowsBuiltin),
+				"join":         starlark.NewBuiltin("join", filesystemapi.PathJoinBuiltin),
+			},
+		},
+		"error":        starlark.NewBuiltin("error", errorBuiltin),
+		"directory":    starlark.NewBuiltin("directory", filesystemapi.DirectoryBuiltin),
+		"bytes_concat": starlark.NewBuiltin("bytes_concat", bytesConcatBuiltin),
+		"digest":       starlark.NewBuiltin("digest", digestBuiltin),
+		"digest_many":  starlark.NewBuiltin("digest_many", digestManyBuiltin),
+		"hex":          starlark.NewBuiltin("hex", hexBuiltin),
+	}
+}
+
+func predeclared() starlark.StringDict {
+	nativeIO := storagenative.Builtins()
+	vmmstar.RegisterBackend("rfe.v1", (&rfeapi.Backend{}).Capabilities())
+	channelBuiltins := channelstar.Builtins()
+	channelBuiltins["stdout_pipe"] = starlark.NewBuiltin("stdout_pipe", channelnative.StdoutPipeBuiltin)
+	channelBuiltins["expose_tcp"] = starlark.NewBuiltin("expose_tcp", channelnative.ExposeTCPBuiltin)
+	channelBuiltins["serve_tn5250"] = starlark.NewBuiltin("serve_tn5250", channelnative.ServeTN5250Builtin)
+	channelBuiltins["serve_tn5250_telnet"] = starlark.NewBuiltin("serve_tn5250_telnet", channelnative.ServeTN5250TelnetBuiltin)
+	if ccapi.Available() {
+		vmmstar.RegisterBackend("cc.v1", ccapi.Capabilities())
+	}
+	if qemuapi.Available() {
+		vmmstar.RegisterBackend("qemu.v1", qemuapi.Capabilities())
+	}
+	windowsBuiltins := windowsapi.Builtins()
+	windowsBuiltins["kd"] = starlark.NewBuiltin("kd", kd.Builtin)
+	windowsBuiltins["kd_early"] = starlark.NewBuiltin("kd_early", kd.EarlyBuiltin)
+	environment := dataBuiltins()
+	maps.Copy(environment, starlark.StringDict{
+		"scs":       namespace{name: "scs", attrs: scsstar.Builtins(scsnative.CreateOptimized, scsnative.Open, scsnative.GitTransport)},
+		"auto":      starlark.NewBuiltin("auto", autostar.Builtin),
+		"auto_plan": starlark.NewBuiltin("auto_plan", autostar.PlanBuiltin),
 		"database": namespace{name: "database", attrs: starlark.StringDict{
 			"ese":               starlark.NewBuiltin("ese", databaseese.Builtin),
 			"msi":               starlark.NewBuiltin("msi", msi.Builtin),
@@ -335,46 +384,14 @@ func predeclared() starlark.StringDict {
 		"qemu":     namespace{name: "qemu", attrs: qemuapi.Builtins()},
 		"runtime":  runtimeNamespace(),
 		"vmm":      namespace{name: "vmm", attrs: vmmstar.Builtins()},
-		"crypto":   namespace{name: "crypto", attrs: starcrypto.Builtins()},
+		"openpgp":  namespace{name: "openpgp", attrs: openpgparchive.MessageBuiltins()},
 		"tn3270":   namespace{name: "tn3270", attrs: tn3270.Builtins()},
 		"debug":    namespace{name: "debug", attrs: debugapi.Builtins()},
 		"channel":  namespace{name: "channel", attrs: channelBuiltins},
 		"emulator": namespace{name: "emulator", attrs: emulatorapi.Builtins()},
-		"json":     namespace{name: "json", attrs: starjson.Builtins()},
-		"html": namespace{
-			name: "html",
-			attrs: starlark.StringDict{
-				"escape":   starlark.NewBuiltin("escape", htmlEscapeBuiltin),
-				"unescape": starlark.NewBuiltin("unescape", htmlUnescapeBuiltin),
-			},
-		},
-		"regexp": namespace{
-			name: "regexp",
-			attrs: starlark.StringDict{
-				"compile": starlark.NewBuiltin("compile", regexpCompileBuiltin),
-			},
-		},
-		"url": namespace{
-			name: "url",
-			attrs: starlark.StringDict{
-				"path_escape":   starlark.NewBuiltin("path_escape", urlPathEscapeBuiltin),
-				"path_unescape": starlark.NewBuiltin("path_unescape", urlPathUnescapeBuiltin),
-			},
-		},
 		"web": namespace{
 			name:  "web",
 			attrs: webstar.Builtins(),
-		},
-		"path": namespace{
-			name: "path",
-			attrs: starlark.StringDict{
-				"base":         starlark.NewBuiltin("base", filesystemapi.PathBaseBuiltin),
-				"clean":        starlark.NewBuiltin("clean", filesystemapi.PathCleanBuiltin),
-				"dir":          starlark.NewBuiltin("dir", filesystemapi.PathDirBuiltin),
-				"ext":          starlark.NewBuiltin("ext", filesystemapi.PathExtBuiltin),
-				"from_windows": starlark.NewBuiltin("from_windows", filesystemapi.PathFromWindowsBuiltin),
-				"join":         starlark.NewBuiltin("join", filesystemapi.PathJoinBuiltin),
-			},
 		},
 		"renvo": namespace{
 			name:  "renvo",
@@ -386,12 +403,6 @@ func predeclared() starlark.StringDict {
 			name:  "windows",
 			attrs: windowsBuiltins,
 		},
-		"error":          starlark.NewBuiltin("error", errorBuiltin),
-		"directory":      starlark.NewBuiltin("directory", filesystemapi.DirectoryBuiltin),
-		"bytes_concat":   starlark.NewBuiltin("bytes_concat", bytesConcatBuiltin),
-		"digest":         starlark.NewBuiltin("digest", digestBuiltin),
-		"digest_many":    starlark.NewBuiltin("digest_many", digestManyBuiltin),
-		"hex":            starlark.NewBuiltin("hex", hexBuiltin),
 		"help":           starlark.NewBuiltin("help", helpBuiltin),
 		"http_file":      nativeIO["http_file"],
 		"http_post_json": nativeIO["http_post_json"],
@@ -405,7 +416,8 @@ func predeclared() starlark.StringDict {
 		"launcher":       starlark.NewBuiltin("launcher", launcherBuiltin),
 		"stdout":         nativeIO["stdout"],
 		"write":          nativeIO["write"],
-	}
+	})
+	return environment
 }
 
 func digestBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

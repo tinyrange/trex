@@ -105,7 +105,8 @@ func (g *guestSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	upstream := target.Scheme + "://" + target.Host
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
-	h.Set("Referrer-Policy", "no-referrer")
+	// Same-origin forms must keep their Origin header for the check above.
+	h.Set("Referrer-Policy", "same-origin")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "default-src 'self' data: blob:; connect-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; form-action 'self'; base-uri 'self'")
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
@@ -128,7 +129,7 @@ func (g *guestSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			jar.SetCookies(&target, resp.Cookies())
-			resp.Header = copyWebHeaders(resp.Header, []string{"Content-Type", "Content-Encoding", "Content-Length", "Accept-Ranges", "Content-Range", "Location"})
+			resp.Header = copyWebHeaders(resp.Header, []string{"Content-Type", "Content-Encoding", "Content-Length", "Content-Disposition", "Accept-Ranges", "Content-Range", "Location"})
 			if location := resp.Header.Get("Location"); location != "" {
 				local, ok := localWebURL(&target, "/", location)
 				if !ok {
