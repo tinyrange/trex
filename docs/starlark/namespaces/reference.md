@@ -5478,7 +5478,7 @@ Constructs directory data and directory index records from the supplied entries.
 
 ### `binary.ibmi_ifs_directory_link`
 
-`binary.ibmi_ifs_directory_link(name, address, slot, filesystem, file_number, children, created, changed, modified, accessed, mode=0) -> bytes`
+`binary.ibmi_ifs_directory_link(name, address, slot, filesystem, file_number, children, created, changed, modified, accessed, mode=0, entries=0) -> bytes`
 
 Encodes a directory entry that links a name to its destination object.
 
@@ -5494,9 +5494,15 @@ Encodes the table of directory links from their names and object bindings.
 
 Builds the name index for a set of root directories.
 
+### `binary.ibmi_ifs_stream`
+
+`binary.ibmi_ifs_stream(name, address, slot, filesystem, owner, created, file_number, mode, ccsid, data) -> record`
+
+Places a stream file in the integrated file system and returns its directory link and data.
+
 ### `binary.ibmi_ifs_system_root`
 
-`binary.ibmi_ifs_system_root(address, owner, filesystem, created, entries) -> file`
+`binary.ibmi_ifs_system_root(address, owner, filesystem, created, entries, name='QP0DSystem Root') -> file`
 
 Builds the root directory from the supplied object addresses and directory entries.
 
@@ -5961,6 +5967,12 @@ Reads a DOS EXE load image from a v13 UPX PackHeader at the supplied offset. The
 `binary.view(value, offset=0, size=None) -> byte_view`
 
 Creates a bounded random-access byte view, optionally over a source slice. It supports byte search, comparisons and further slicing without requiring the entire source to be copied.
+
+### `binary.xcoff64_executable`
+
+`binary.xcoff64_executable(text, entry, imports) -> file`
+
+Builds a 64-bit XCOFF executable from text bytes, an entry offset and (path, archive, member, symbol[, class]) TOC imports.
 
 ### `binary.xml`
 
