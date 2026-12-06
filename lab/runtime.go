@@ -171,8 +171,9 @@ func (m *Manager) view() View {
 	}
 	for id := range m.nodeViews {
 		info := m.nodeAddress(id, m.switches[m.active.Network(id)])
-		info.Log = append([]string(nil), info.Log...)
-		info.LogTimes = append([]time.Time(nil), info.LogTimes...)
+		recent := max(0, len(info.Log)-viewLogEntries)
+		info.Log = append([]string(nil), info.Log[recent:]...)
+		info.LogTimes = append([]time.Time(nil), info.LogTimes[min(recent, len(info.LogTimes)):]...)
 		if info.Phase == "running" || info.Phase == "starting" {
 			info.Activity = activity(info.Surfaces)
 		}
@@ -444,19 +445,53 @@ func activity(surfaces []Surface) string {
 // ansiSequence matches terminal control sequences and OSC strings.
 var ansiSequence = regexp.MustCompile("\x1b(\\[[0-?]*[ -/]*[@-~]|\\][^\x07\x1b]*(\x07|\x1b\\\\)|[@-Z\\\\-_])")
 
+// A node retains its last nodeLogEntries log entries, so a long image
+// construction or a script traceback keeps the lines that explain a failure.
+// The polled view carries the last viewLogEntries; Log returns them all.
+const (
+	nodeLogEntries  = 2000
+	nodeLogLine     = 2000
+	viewLogEntries  = 200
+	logTrimmedEntry = "…"
+)
+
+// LogEntry is one retained line of a node's log.
+type LogEntry struct {
+	Time time.Time `json:"time,omitzero"`
+	Text string    `json:"text"`
+}
+
+// Log returns every log entry the lab retains for a node, oldest first.
+func (m *Manager) Log(id string) ([]LogEntry, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	info, ok := m.nodeViews[id]
+	if !ok {
+		return nil, false
+	}
+	entries := make([]LogEntry, len(info.Log))
+	for i, text := range info.Log {
+		entries[i].Text = text
+		if i < len(info.LogTimes) {
+			entries[i].Time = info.LogTimes[i]
+		}
+	}
+	return entries, true
+}
+
 func (m *Manager) appendLog(id, entry string) {
 	info := m.nodeViews[id]
-	if len(entry) > 500 {
-		entry = entry[:500] + "…"
+	if len(entry) > nodeLogLine {
+		entry = strings.ToValidUTF8(entry[:nodeLogLine], "") + logTrimmedEntry
 	}
 	if len(info.LogTimes) != len(info.Log) {
 		info.LogTimes = make([]time.Time, len(info.Log)) // entries recorded before times were kept
 	}
-	if len(info.Log) >= 24 {
+	if len(info.Log) >= nodeLogEntries {
 		copy(info.Log, info.Log[1:])
-		info.Log = info.Log[:23]
+		info.Log = info.Log[:nodeLogEntries-1]
 		copy(info.LogTimes, info.LogTimes[1:])
-		info.LogTimes = info.LogTimes[:23]
+		info.LogTimes = info.LogTimes[:nodeLogEntries-1]
 	}
 	info.Log = append(info.Log, entry)
 	info.LogTimes = append(info.LogTimes, time.Now())
@@ -681,4 +716,22 @@ func (m *Manager) ensureNode(ctx context.Context, draft Definition, n Node, back
 		}()
 	}
 	return nil
+}
+
+// PlainText removes terminal control sequences and control characters from
+// console output, keeping line breaks and tabs.
+func PlainText(text string) string {
+	text = strings.ReplaceAll(ansiSequence.ReplaceAllString(text, ""), "\r\n", "\n")
+	return strings.Map(func(r rune) rune {
+		if (r < 0x20 && r != '\n' && r != '\t') || r == 0x7f {
+			return -1
+		}
+		return r
+	}, text)
+}
+
+// Node returns one node's current state as the polled view reports it.
+func (m *Manager) Node(id string) (NodeView, bool) {
+	view, ok := m.View().Nodes[id]
+	return view, ok
 }

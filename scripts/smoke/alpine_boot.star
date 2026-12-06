@@ -1,7 +1,7 @@
 """Fresh Linux boots from native-built newc and ext4, with serial evidence.
 
 Run: go run ./cmd/trex scripts/smoke/alpine_boot.star [initramfs|ext4|both] [tcg|kvm]
-Needs QEMU on a Linux host and the pinned network APKs; no extracted host files.
+Needs QEMU on a Linux host and network access for the current Alpine packages; no extracted host files.
 Guest tools only exercise already constructed images, never build/install them.
 """
 

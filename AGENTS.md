@@ -30,3 +30,10 @@
   does not permit a wrapper, reduced scope, external fallback, or
   filesystem-based workaround. Implement and verify missing capabilities
   directly.
+- Do not write down the version, size, or digest of a package from a rolling
+  repository such as an Alpine release mirror. The mirror removes a version
+  soon after its successor is published, so the pin stops working without a
+  code change. Name the package and take the version the signed index lists
+  (`archive.alpine_packages`, or `current_packages` in
+  `@stdlib//unix:alpine.star`). Do not add a pin for reproducibility or
+  regression identity either: authenticate against the signed index.

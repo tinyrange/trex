@@ -2240,7 +2240,7 @@ function renderConsole(node, list, active) {
       stageTrack(node.id, st, { labels: true }),
       el("div", { class: "su-activity" }, el("span", { class: "k", text: st.phase === "failed" ? "last console line" : "console" }), activityEl(node.id, st)),
       historyList(node.id, 16),
-      st.phase === "failed" && st.rt?.log?.length ? el("pre", { class: "d-log err", tabindex: "0", text: st.rt.log.join("\n") }) : null,
+      st.phase === "failed" && st.rt?.log?.length ? el("pre", { class: "d-log err", tabindex: "0", text: st.rt.log.slice(-24).join("\n") }) : null,
       el("div", { class: "su-acts" },
         st.phase === "failed" && !labBusy() ? el("button", { class: "btn small", text: "Start again", onclick: () => power("start", [node.id]) }) : null,
         st.rt ? el("button", { class: "btn small", text: "Logs", onclick: () => openLogs(node.id) }) : null,

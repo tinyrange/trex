@@ -37,16 +37,40 @@ type Extension struct {
 	Templates          []lab.Template
 	SoftwareAliases    []lab.SoftwareAlias
 	SoftwareReferences []lab.SoftwareTitle
+	// Verified records evidence that a recipe has worked in the lab, by
+	// recipe ID. It can name built-in recipes the extension leaves as they are.
+	Verified map[string]string
 	// Tools provides recipe forms and any native operations they use.
 	Tools labtools.Config
 }
 
 func (e Extension) catalog() ([]lab.Recipe, error) {
-	return lab.OverlayCatalog(lab.Catalog(), e.Recipes)
+	recipes, err := lab.OverlayCatalog(lab.Catalog(), e.Recipes)
+	if err != nil {
+		return nil, err
+	}
+	known := 0
+	for i := range recipes {
+		if evidence, ok := e.Verified[recipes[i].ID]; ok {
+			recipes[i].Verified = evidence
+			known++
+		}
+	}
+	if known != len(e.Verified) {
+		for id := range e.Verified {
+			if !slices.ContainsFunc(recipes, func(r lab.Recipe) bool { return r.ID == id }) {
+				return nil, fmt.Errorf("evidence names the unknown recipe %q", id)
+			}
+		}
+	}
+	return recipes, nil
 }
 
 // Run serves one lab with the built-in recipes and optional extension.
 func Run(args []string, extension Extension) error {
+	if len(args) != 0 && args[0] == "repl" {
+		return replClient(args[1:], os.Stdin, os.Stdout, os.Stderr)
+	}
 	var media mediaLibrary
 	defer func() { media.close() }()
 	flags := flag.NewFlagSet("trex lab", flag.ContinueOnError)
@@ -60,6 +84,8 @@ func Run(args []string, extension Extension) error {
 	guestListen := flags.String("guest-web-listen", "127.0.0.1:7377", "Loopback listener for the separate guest web surface")
 	guestOrigin := flags.String("guest-web-origin", "", "Separate Tailscale HTTPS origin for the guest web surface")
 	mediaConfig := flags.String("media-config", "", "Media configuration file (default local/lab-media.json)")
+	repl := flags.Bool("repl", false, "Serve Starlark sessions that operate this lab to this user, for \"lab repl\"")
+	replSocket := flags.String("repl-socket", defaultREPLSocket, "Unix socket of the -repl sessions")
 	guestRec, err := extension.catalog()
 	if err != nil {
 		return err
@@ -183,18 +209,32 @@ func Run(args []string, extension Extension) error {
 			fmt.Fprintln(os.Stderr, "Apply saved lab:", err)
 		}
 	}
-	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: httpApp{
+	app := httpApp{
 		ctx: ctx, manager: manager, media: media, catalog: guestRec, alpine: alpine, guestSite: guestSite, tools: tools,
 		templates: append([]lab.Template{}, extension.Templates...),
 		software:  lab.SoftwareLibrary(guestRec, extension.SoftwareAliases, extension.SoftwareReferences),
 		localHost: listener.Addr().String(), tailnetHost: externalHost, tailnetUser: *user,
-	}.handler(ui.Files)}
+	}
+	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: app.handler(ui.Files)}
+	closeREPL := func() {}
+	if *repl {
+		// The sessions run trusted host code, so they are offered on a socket
+		// only this user can open and never through the editor's listener.
+		path := workspacePath(*root, *replSocket)
+		socket, err := listenREPL(path)
+		if err != nil {
+			return err
+		}
+		closeREPL = app.serveREPL(ctx, socket, path, recipeFS(workspace))
+		fmt.Printf("Lab REPL ready at %s\n", path)
+	}
 
 	clean := make(chan struct{})
 	go func() {
 		defer close(clean)
 		<-ctx.Done()
 		_ = server.Close()
+		closeREPL()
 		if guestServer != nil {
 			_ = guestServer.Close()
 		}

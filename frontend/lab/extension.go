@@ -31,7 +31,7 @@ func ScriptedExtension(ctx context.Context, files fs.FS, entry string, capabilit
 		if err != nil {
 			return nil, err
 		}
-		ext.Recipes, ext.Templates = decl.Recipes, decl.Templates
+		ext.Recipes, ext.Templates, ext.Verified = decl.Recipes, decl.Templates, decl.Verified
 		ext.SoftwareAliases, ext.SoftwareReferences = decl.SoftwareAliases, decl.SoftwareReferences
 		recipes = make(map[string]*lab.Recipe, len(decl.Recipes))
 		for i := range ext.Recipes {

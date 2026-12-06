@@ -451,6 +451,14 @@ media. Embedded signatures are retained for inspection. Repository-backed APKs
 are checked against their index and data hash. The image recipe owns policy:
 install scripts/triggers are returned and never silently executed or discarded.
 
+### `current_packages`
+
+Read the named packages at the versions Alpine's signed index lists now.
+
+    Versions are never written down: the mirror removes one soon after its
+    successor is published. directory names a host directory that already
+    holds those versions as <name>-<version>.apk.
+
 ### `install_plan`
 
 Return dependency-ordered payloads and explicit install-effect records.
@@ -4655,6 +4663,12 @@ Opens a symmetric profile-1 AEA1 archive natively. key is 32 raw bytes; None sel
 `archive.aea_metadata(file) -> record`
 
 Reads bounded AEA1 header metadata without decrypting or authenticating it. Returns profile, scrypt_strength, borrowed auth_data and values (key to binary bytes). Rejects malformed or duplicate records. Metadata may contain encryption keys; inspect names before printing values. Never contacts a key service.
+
+### `archive.alpine_packages`
+
+`archive.alpine_packages(names, dependencies=False, external=[], fetch=True) -> tuple[dict]`
+
+Fetches the named Alpine v3.22 x86_64 packages at the versions the release's signed index lists now, checking the index and each package against Alpine's embedded signing keys. A name is 'package', found in main then community, or 'repository/package'. dependencies adds the dependency closure, treating external capabilities as provided. Returns source records with file, sha256 and the expected index identity for read_package; fetch=False returns the identities without files. Callers never name a version: the mirror removes one soon after its successor is published.
 
 ### `archive.apk_installed`
 

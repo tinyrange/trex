@@ -1,28 +1,18 @@
-"""Pinned Alpine boot image policy; construction stays native and in memory.
+"""Alpine boot image policy; construction stays native and in memory.
 
-The pins establish regression byte identity, not APK signature authentication.
-This minimal image deliberately replaces BusyBox install-link effects with
-explicit entries and the initramfs-generator capability with native construction.
-It is not an installed apk database or a general Alpine service installation.
+The packages are whichever versions Alpine's signed index lists when the image
+is built, checked against Alpine's signing keys. This minimal image
+deliberately replaces BusyBox install-link effects with explicit entries and
+the initramfs-generator capability with native construction. It is not an
+installed apk database or a general Alpine service installation.
 """
 
-load("@stdlib//unix:alpine.star", "read_package", "install_plan")
+load("@stdlib//unix:alpine.star", "current_packages", "install_plan")
 load("@stdlib//unix:kernel.star", "select", "modules")
 load("@stdlib//unix:initramfs.star", initramfs = "build")
 
-PACKAGES = [
-    ("busybox-1.37.0-r20", 506116, "7cc34c2dda2520b456ab4a55abc37fe245ac90f98ab9f1c7a9be3aec035df48e"),
-    ("musl-1.2.5-r12", 412252, "4990a5e0ba312e478f94cfe431a70efef1538004eb361c8ae424516848be45bb"),
-    ("linux-virt-6.12.112-r0", 40705466, "6694e66849759265135a930306452c944bf2159f259b8c8f1c8731e474f2830b"),
-]
-
 def packages():
-    base = "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/"
-    out = []
-    for name, size, sha in PACKAGES:
-        source = http_file([base + name + ".apk"], size = size, cache_bytes = 64 << 20)
-        out.append(read_package(source, sha))
-    return out
+    return current_packages(["busybox", "musl", "linux-virt"])
 
 _PREAMBLE = """#!/bin/sh
 B=/bin/busybox
