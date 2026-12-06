@@ -4,14 +4,6 @@ load("@stdlib//unix:alpine.star", "install_plan", "merge", "read_package")
 load("@stdlib//unix:kernel.star", "select", "modules")
 load("@stdlib//unix:initramfs.star", initramfs = "build")
 
-# Alpine 3.22 byte identities. If the package mirror retires a version,
-# update this set together and rerun the networked shell smoke.
-_APK_BASE = "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/"
-_APK_SOURCES = [
-    ("busybox-1.37.0-r20", 506116, "7cc34c2dda2520b456ab4a55abc37fe245ac90f98ab9f1c7a9be3aec035df48e"),
-    ("musl-1.2.5-r13", 412387, "359890bc7c4dc5fee7a85192de60a471c987e4664767288578beca60a44db2c8"),
-    ("linux-virt-6.12.119-r0", 40781462, "e38b6ba4c80d4c99f1130418154d8d4dd02d9adc1fbb9eaeae330e8430de8875"),
-]
 _NON_INSTALL_EFFECTS = [".pre-upgrade", ".post-upgrade", ".pre-deinstall", ".post-deinstall"]
 
 _DHCP_CLIENT = """#!/bin/sh
@@ -35,8 +27,7 @@ esac
 """
 
 def _packages(sources):
-    return [read_package(http_file([_APK_BASE + name + ".apk"], size = size, cache_bytes = 64 << 20), digest)
-            for name, size, digest in sources]
+    return [read_package(source["file"], source["sha256"], expected = source["expected"]) for source in sources]
 
 def _install_links(packages, links):
     # Alpine supplies the applet paths in the package. Reproduce busybox's
@@ -45,7 +36,7 @@ def _install_links(packages, links):
     occupied.update({e["path"]: True for e in links})
     for package in packages:
         name = package["name"]
-        if name in ["busybox", "busybox-extras"] and package["version"] == "1.37.0-r20":
+        if name in ["busybox", "busybox-extras"]:
             paths = [e["data"].read() for e in package["entries"] if e["path"] == "etc/busybox-paths.d/" + name]
             if len(paths) != 1:
                 fail("Alpine package " + name + " is missing its applet paths")
@@ -67,20 +58,22 @@ def _start(kernel, initrd, command, cfg, lan, mac, media = None):
     return {"vm": vm, "console": vm.channel("console")}
 
 def alpine(kind, cfg, media, lan, mac, trust):
-    lab_phase("preparing", "Reading pinned Alpine packages")
+    lab_phase("preparing", "Reading the current Alpine boot packages")
     applets = "sh ash ls cat cp mv rm mkdir rmdir pwd grep find sed awk less head tail sort wc chmod ps dmesg top mount umount hostname uname ip ifconfig ping nslookup sleep date tar gzip vi stty env which df du clear id whoami tty".split()
     links = [{"path": "bin/" + name, "mode": 0o120777, "target": "busybox"} for name in applets]
-    base = _packages(_APK_SOURCES)
+    # The signed repository index names the versions; none is recorded here,
+    # because the mirror removes a version soon after its successor appears.
+    base = _packages(lab_alpine_base())
     plan = install_plan(base, external = ["initramfs-generator"])
     kernel = select(plan["entries"])
     packages = base
     if cfg.get("packages"):
         lab_phase("preparing", "Resolving and verifying Alpine packages")
         additional = []
-        for source in lab_alpine_packages(tuple(base)):
-            package = read_package(source["file"], source["sha256"], expected = source["expected"])
+        for package in _packages(lab_alpine_packages(tuple(base))):
             effects = [name for name in sorted(package["effects"]) if name not in _NON_INSTALL_EFFECTS]
-            if package["name"] == "busybox-extras" and package["version"] == "1.37.0-r20":
+            # _install_links reproduces the applet links this hook would make.
+            if package["name"] == "busybox-extras":
                 effects = [name for name in effects if name != ".post-install"]
             if effects:
                 fail("Alpine package " + package["name"] + " needs unsupported installation effects: " + ", ".join(effects))

@@ -149,6 +149,15 @@ func (g *starGuest) reserve(ctx context.Context, trust *machineTrust) error {
 	return nil
 }
 
+// alpine is the lab's shared repository, or a private one for a factory
+// that was given none.
+func (f StarFactory) alpine() (*AlpineRepository, error) {
+	if f.Alpine != nil {
+		return f.Alpine, nil
+	}
+	return NewAlpineRepository()
+}
+
 func (f StarFactory) Start(ctx context.Context, request StartRequest) (Guest, error) {
 	return f.start(ctx, request, false)
 }
@@ -360,16 +369,22 @@ func (f StarFactory) run(life, apply context.Context, req StartRequest, guest *s
 		if len(ids) == 0 {
 			return starlark.Tuple{}, nil
 		}
-		repository := f.Alpine
-		if repository == nil {
-			var err error
-			repository, err = NewAlpineRepository()
-			if err != nil {
-				return nil, err
-			}
+		repository, err := f.alpine()
+		if err != nil {
+			return nil, err
 		}
 		memoryMiB, _ := starlark.AsInt32(cfg["memoryMiB"])
-		return repository.materialize(life, base, ids, memoryMiB)
+		return repository.materialize(life, base, ids, memoryMiB, req.Log)
+	})
+	builtins["lab_alpine_base"] = starlark.NewBuiltin("lab_alpine_base", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs); err != nil {
+			return nil, err
+		}
+		repository, err := f.alpine()
+		if err != nil {
+			return nil, err
+		}
+		return repository.base(life)
 	})
 	builtins["lab_phase"] = starlark.NewBuiltin("lab_phase", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var phase, message string

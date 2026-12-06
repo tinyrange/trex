@@ -172,7 +172,7 @@ Connect a guest adapter to a numbered switch port. The editor shows the ports
 in use and the next available one. Numbers are saved with the definition and
 older graphs with a single shared port receive distinct numbers on load.
 
-Linux profiles include an Alpine serial shell built from pinned upstream
+Linux profiles include an Alpine serial shell built from the current upstream
 packages, Debian and Ubuntu live media, and Fedora Server rescue media. The
 original-media profiles boot the kernel and initramfs from the supplied ISO
 on CC. The live system reads the same ISO through a read-only disk. These
@@ -184,14 +184,19 @@ the year open.
 
 ### Alpine package selection
 
+The guest boots the BusyBox, musl and kernel packages that the Alpine 3.22
+repository lists when it is built. The lab reads the signed repository index
+and checks each package against it, so no version is fixed in the recipe and
+a guest built next month may run a newer kernel.
+
 In **Alpine Linux 3.22 → Software**, search the upstream x86-64 main and
 community repositories and select packages to include. Apply the lab to
 resolve dependencies, verify the signed repository and package identities,
 and build a fresh initramfs in memory. The serial console opens in the
-resulting guest. The lab definition records the exact versions selected in
-the picker. If an upstream mirror retires a selected version, select its
-replacement. Packages that require an unimplemented install hook report the
-package and hook during apply.
+resulting guest. The lab definition records the versions shown in the picker.
+When the mirror has replaced one of them, the guest gets the version it lists
+now and the machine's log says so. Packages that require an unimplemented
+install hook report the package and hook during apply.
 
 ### Web Server and embedded browser
 

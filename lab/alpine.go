@@ -37,8 +37,14 @@ type AlpineRepository struct {
 	mu     sync.Mutex
 	load   chan struct{}
 	index  []apk.Package
+	loaded time.Time
 	expiry time.Time
 }
+
+// alpineBase names the packages every Alpine guest boots from. The lab takes
+// whichever version the release's signed main index lists when the guest is
+// built: the mirror removes a version soon after its successor is published.
+var alpineBase = []string{"busybox", "musl", "linux-virt"}
 
 func NewAlpineRepository() (*AlpineRepository, error) {
 	entries, err := alpineKeyFiles.ReadDir("alpinekeys")
@@ -112,7 +118,7 @@ func (a *AlpineRepository) snapshot(ctx context.Context) ([]apk.Package, error) 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err == nil {
-		a.index, a.expiry = index, time.Now().Add(time.Hour)
+		a.index, a.loaded, a.expiry = index, time.Now(), time.Now().Add(time.Hour)
 	}
 	close(a.load)
 	a.load = nil
@@ -225,48 +231,142 @@ func baseAlpinePackages(base starlark.Tuple) ([]apk.Package, error) {
 	return packs, nil
 }
 
-func (a *AlpineRepository) materialize(ctx context.Context, base starlark.Tuple, ids []string, memoryMiB int) (starlark.Value, error) {
+// withIndex runs build on the index snapshot. The mirror can publish a new
+// version and remove the old one while a snapshot is cached, so a failure on
+// a cached snapshot is retried once on a fresh index.
+func (a *AlpineRepository) withIndex(ctx context.Context, build func([]apk.Package) (starlark.Value, error)) (starlark.Value, error) {
 	index, err := a.snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
+	a.mu.Lock()
+	cached := time.Since(a.loaded) > time.Minute
+	a.mu.Unlock()
+	result, err := build(index)
+	if err == nil || !cached || ctx.Err() != nil {
+		return result, err
+	}
+	a.mu.Lock()
+	a.expiry = time.Time{}
+	a.mu.Unlock()
+	if index, err = a.snapshot(ctx); err != nil {
+		return nil, err
+	}
+	return build(index)
+}
+
+// currentPackage finds the version of a package that the index lists.
+func currentPackage(index []apk.Package, repository, name string) (apk.Package, bool) {
+	i := slices.IndexFunc(index, func(p apk.Package) bool { return p.Repository == repository && p.Name == name })
+	if i < 0 {
+		return apk.Package{}, false
+	}
+	return index[i], true
+}
+
+// currentSelections keeps each selected package and moves a version the
+// index no longer lists to the one it lists now. moved describes each change.
+func currentSelections(index []apk.Package, ids []string) (selected, moved []string, err error) {
+	listed := make(map[string]bool, len(index))
+	for _, pkg := range index {
+		listed[pkg.ID()] = true
+	}
+	for _, id := range ids {
+		if !listed[id] {
+			repository, spec, _ := strings.Cut(id, "/")
+			name, version, _ := strings.Cut(spec, "=")
+			current, ok := currentPackage(index, repository, name)
+			if !ok {
+				return nil, nil, fmt.Errorf("Alpine package %s is no longer in the %s repository", name, repository)
+			}
+			moved = append(moved, fmt.Sprintf("%s %s is no longer published; using %s", name, version, current.Version))
+			id = current.ID()
+		}
+		if !slices.Contains(selected, id) {
+			selected = append(selected, id)
+		}
+	}
+	return selected, moved, nil
+}
+
+// fetch downloads one indexed package and checks it against the signed index.
+func (a *AlpineRepository) fetch(ctx context.Context, pkg apk.Package) (starlark.Value, error) {
+	file, err := storagenative.HTTPGet(ctx, a.client, alpineURL(pkg.Repository, pkg.Name+"-"+pkg.Version+".apk"), pkg.Size)
+	if err != nil {
+		return nil, fmt.Errorf("Alpine package %s: %w", pkg.Name, err)
+	}
+	if err := apk.VerifyPackage(file, pkg.Record, a.keys, 512<<20); err != nil {
+		return nil, fmt.Errorf("Alpine package %s: %w", pkg.Name, err)
+	}
+	sum := sha256.Sum256(file.Data)
+	return dictionary(map[string]starlark.Value{
+		"file": file, "sha256": starlark.String(hex.EncodeToString(sum[:])),
+		"expected": dictionary(map[string]starlark.Value{
+			"name": starlark.String(pkg.Name), "version": starlark.String(pkg.Version),
+			"arch": starlark.String(pkg.Architecture), "size": starlark.MakeInt64(pkg.Size),
+			"checksum": starlark.String(pkg.Checksum),
+		}),
+	}), nil
+}
+
+// base returns the boot packages at the versions the signed index lists.
+func (a *AlpineRepository) base(ctx context.Context) (starlark.Value, error) {
+	return a.withIndex(ctx, func(index []apk.Package) (starlark.Value, error) {
+		records := make(starlark.Tuple, len(alpineBase))
+		for i, name := range alpineBase {
+			pkg, ok := currentPackage(index, "main", name)
+			if !ok {
+				return nil, fmt.Errorf("the Alpine main repository does not list %s", name)
+			}
+			if pkg.Size > 128<<20 {
+				return nil, fmt.Errorf("Alpine package %s exceeds the image builder size limit", pkg.Name)
+			}
+			record, err := a.fetch(ctx, pkg)
+			if err != nil {
+				return nil, err
+			}
+			records[i] = record
+		}
+		return records, nil
+	})
+}
+
+func (a *AlpineRepository) materialize(ctx context.Context, base starlark.Tuple, ids []string, memoryMiB int, log func(string)) (starlark.Value, error) {
 	preinstalled, err := baseAlpinePackages(base)
 	if err != nil {
 		return nil, err
 	}
-	selected, err := apk.Resolve(index, preinstalled, ids, []string{"initramfs-generator"})
-	if err != nil {
-		return nil, err
-	}
-	var size, installed int64
-	for _, pkg := range selected {
-		if pkg.Size > 128<<20 || pkg.InstalledSize < 0 || pkg.InstalledSize > 512<<20 {
-			return nil, fmt.Errorf("Alpine package %s exceeds the image builder size limit", pkg.Name)
-		}
-		size += pkg.Size
-		installed += pkg.InstalledSize
-	}
-	if size > 192<<20 || installed > min(384<<20, int64(memoryMiB)<<19) {
-		return nil, fmt.Errorf("the selected Alpine packages exceed this guest's image budget")
-	}
-	records := make(starlark.Tuple, len(selected))
-	for i, pkg := range selected {
-		file, err := storagenative.HTTPGet(ctx, a.client, alpineURL(pkg.Repository, pkg.Name+"-"+pkg.Version+".apk"), pkg.Size)
+	return a.withIndex(ctx, func(index []apk.Package) (starlark.Value, error) {
+		wanted, moved, err := currentSelections(index, ids)
 		if err != nil {
-			return nil, fmt.Errorf("Alpine package %s: %w", pkg.Name, err)
+			return nil, err
 		}
-		if err := apk.VerifyPackage(file, pkg.Record, a.keys, 512<<20); err != nil {
-			return nil, fmt.Errorf("Alpine package %s: %w", pkg.Name, err)
+		selected, err := apk.Resolve(index, preinstalled, wanted, []string{"initramfs-generator"})
+		if err != nil {
+			return nil, err
 		}
-		sum := sha256.Sum256(file.Data)
-		records[i] = dictionary(map[string]starlark.Value{
-			"file": file, "sha256": starlark.String(hex.EncodeToString(sum[:])),
-			"expected": dictionary(map[string]starlark.Value{
-				"name": starlark.String(pkg.Name), "version": starlark.String(pkg.Version),
-				"arch": starlark.String(pkg.Architecture), "size": starlark.MakeInt64(pkg.Size),
-				"checksum": starlark.String(pkg.Checksum),
-			}),
-		})
-	}
-	return records, nil
+		var size, installed int64
+		for _, pkg := range selected {
+			if pkg.Size > 128<<20 || pkg.InstalledSize < 0 || pkg.InstalledSize > 512<<20 {
+				return nil, fmt.Errorf("Alpine package %s exceeds the image builder size limit", pkg.Name)
+			}
+			size += pkg.Size
+			installed += pkg.InstalledSize
+		}
+		if size > 192<<20 || installed > min(384<<20, int64(memoryMiB)<<19) {
+			return nil, fmt.Errorf("the selected Alpine packages exceed this guest's image budget")
+		}
+		records := make(starlark.Tuple, len(selected))
+		for i, pkg := range selected {
+			if records[i], err = a.fetch(ctx, pkg); err != nil {
+				return nil, err
+			}
+		}
+		if log != nil {
+			for _, note := range moved {
+				log(note)
+			}
+		}
+		return records, nil
+	})
 }
