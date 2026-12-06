@@ -18,6 +18,13 @@
 - Keep stable APIs independent of operating-system paths, processes, and
   sockets so the core can be ported to browsers and other constrained
   environments. Native details belong behind backend interfaces.
+- Persistent caches are shared infrastructure, not debugging tools. Reuse the
+  existing ones (the `open()` host file cache in `local/cache`, the native
+  source-range and derived caches, in-memory byte caches). Do not create new
+  cache directories, per-run or per-experiment cache roots, cache-key variants,
+  or larger budgets to speed up or isolate an investigation. A new persistent
+  cache needs a cost repeated across real runs, stores only original source
+  bytes or verified outputs, and has a size bound with eviction.
 - These are completion requirements, not preferences. Implementation
   difficulty, a missing library, or the availability of an easier host tool
   does not permit a wrapper, reduced scope, external fallback, or

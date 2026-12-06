@@ -130,9 +130,16 @@ func existsBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple,
 
 func openBuiltin(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var name string
-	if err := starlark.UnpackArgs("open", args, kwargs, "name", &name); err != nil {
+	var cacheValue starlark.Value = starlark.None
+	if err := starlark.UnpackArgs("open", args, kwargs, "name", &name, "cache?", &cacheValue); err != nil {
 		return nil, err
 	}
+	switch cacheValue {
+	case starlark.None, starlark.True, starlark.False:
+	default:
+		return nil, fmt.Errorf("open: cache must be None, True or False, got %s", cacheValue.Type())
+	}
+	forceCache, autoCache := cacheValue == starlark.True, cacheValue == starlark.None
 
 	file, err := os.Open(name)
 	if err != nil {
@@ -148,9 +155,34 @@ func openBuiltin(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tup
 		_ = file.Close()
 		return nil, err
 	}
-	result := &osFile{name: name, file: file, size: size}
+	base := &osFile{name: name, file: file, size: size}
+	var result interface {
+		File
+		lifecycle.Resource
+	} = base
+	// Only regular files have a meaningful version identity; devices change
+	// underneath without a new modification time.
+	if info.Mode().IsRegular() && (forceCache || (autoCache && isNetworkFilesystem(file))) {
+		cache, err := configuredHostFileCache()
+		if err != nil {
+			_ = file.Close()
+			return nil, fmt.Errorf("open: host file cache: %w", err)
+		}
+		if cache == nil && forceCache {
+			_ = file.Close()
+			return nil, fmt.Errorf("open: cache=True but the host file cache is disabled")
+		}
+		if cache != nil {
+			cached, err := newCachedHostFile(base, cache, info)
+			if err != nil {
+				_ = file.Close()
+				return nil, fmt.Errorf("open: host file cache: %w", err)
+			}
+			result = cached
+		}
+	}
 	if resources, err := lifecycle.ForThread(thread); err == nil {
-		result.metrics = resources.Metrics()
+		base.metrics = resources.Metrics()
 		if _, err := resources.Add(result); err != nil {
 			_ = result.Close()
 			return nil, fmt.Errorf("open: register file: %w", err)

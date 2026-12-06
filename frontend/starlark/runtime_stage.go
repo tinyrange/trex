@@ -57,6 +57,8 @@ func runtimeStatsBuiltin(thread *starlark.Thread, _ *starlark.Builtin, args star
 		"heap_released_bytes":       starlark.MakeUint64(memory.HeapReleased),
 		"stack_sys_bytes":           starlark.MakeUint64(memory.StackSys),
 		"metadata_sys_bytes":        starlark.MakeUint64(memory.MSpanSys + memory.MCacheSys + memory.BuckHashSys + memory.GCSys + memory.OtherSys),
+		"host_cache_disk_bytes":     starlark.MakeUint64(resources.Metrics().HostCacheDiskBytes.Load()),
+		"host_cache_fetch_bytes":    starlark.MakeUint64(resources.Metrics().HostCacheFetchBytes.Load()),
 		"nbd_read_bytes":            starlark.MakeUint64(resources.Metrics().NBDReadBytes.Load()),
 		"nbd_write_bytes":           starlark.MakeUint64(resources.Metrics().NBDWriteBytes.Load()),
 		"source_read_bytes":         starlark.MakeUint64(resources.Metrics().SourceReadBytes.Load()),
