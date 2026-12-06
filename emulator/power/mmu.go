@@ -138,7 +138,11 @@ func (c *CPU) translateEA(ea uint64, instruction bool, access int, update bool) 
 		bit = MSRIR
 	}
 	if c.MSR&bit == 0 {
-		return ea & (1<<60 - 1), true, PageKey{}, false, nil
+		return c.m.realRAMAddress(ea & (1<<60 - 1)), true, PageKey{}, false, nil
+	}
+	if c.mpc8xx.active {
+		real, writable, err := c.mpc8xxTranslate(ea, instruction, access)
+		return real, writable, PageKey{}, false, err
 	}
 	if c.m.cfg.PVR>>16 == 3 {
 		if real, writable, found, err := c.translate603BAT(ea, instruction, access); found {
@@ -236,7 +240,7 @@ const tlbTagShift = 4
 // address bits) do not collide, and MSR[PR], part of the tag, so a page's
 // problem- and privileged-state translations do not evict each other.
 func (c *CPU) tlbIndex(ea uint64) uint64 {
-	return ((ea>>12)<<1 | c.MSR>>MSRPRShift&1) * tlbHash >> (64 - tlbBits)
+	return ((ea>>c.accessPageShift())<<1 | c.MSR>>MSRPRShift&1) * tlbHash >> (64 - tlbBits)
 }
 
 const (
@@ -249,7 +253,7 @@ const (
 // distinguishes AS single-level storage translations from untagged SLB
 // translations even if the guest changes mode without flushing the SLB.
 func (c *CPU) tlbTag(ea uint64, instruction bool) uint64 {
-	tag := (ea>>12)<<tlbTagShift | tlbModeTag(c.MSR)
+	tag := (ea>>c.accessPageShift())<<tlbTagShift | tlbModeTag(c.MSR)
 	if instruction {
 		tag |= 2
 	}
@@ -273,12 +277,17 @@ func (c *CPU) translateAccess(ea uint64, access int, mmio bool) (uint64, bool) {
 		bit = MSRIR
 	}
 	if c.MSR&bit == 0 {
-		r := ea & (1<<60 - 1)
+		r := c.m.realRAMAddress(ea & (1<<60 - 1))
 		if mmio && c.m.citrine.contains(r) {
+			return r, true
+		}
+		if access&accessWrite == 0 && c.m.romBytes(r, 1) != nil {
 			return r, true
 		}
 		return c.real(r, 1)
 	}
+	page := c.accessPageSize()
+	pageMask := page - 1
 	tag := c.tlbTag(ea, instruction)
 	t := &c.tlb[c.tlbIndex(ea)]
 	if instruction {
@@ -287,11 +296,15 @@ func (c *CPU) translateAccess(ea uint64, access int, mmio bool) (uint64, bool) {
 	if t.tag == tag && t.gen == c.tlbGen^c.m.hptGen<<32 && t.ok&uint8(access) != 0 && c.m.slotCurrent(t.slot, t.slotVer) {
 		// Reference and change bits were set when the entry was filled
 		// for this access kind; clearing them changes hptGen.
-		return t.real | ea&0xfff, true
+		return t.real | ea&pageMask, true
 	}
 	r, writable, key, paged, err := c.translateEA(ea, instruction, access, true)
 	if err != nil {
 		te := err.(*TranslateError)
+		if c.mpc8xx.active {
+			c.mpc8xxFault(ea, instruction, access&accessWrite != 0, te.Protect)
+			return 0, false
+		}
 		switch {
 		case instruction && te.Segment:
 			c.Interrupt(VecInstrSegment, c.PC, 0)
@@ -323,7 +336,7 @@ func (c *CPU) translateAccess(ea uint64, access int, mmio bool) (uint64, bool) {
 		ok |= accessRead
 	}
 	slot := uint64(0)
-	cacheable := r&^0xfff+0x1000 <= uint64(len(c.m.Mem))
+	cacheable := r&^pageMask+page <= uint64(len(c.m.Mem))
 	if c.m.HTAB != nil && paged {
 		if index, found := c.m.HPTESlot(key); found {
 			slot = index + 1
@@ -339,11 +352,14 @@ func (c *CPU) translateAccess(ea uint64, access int, mmio bool) (uint64, bool) {
 	if cacheable {
 		// Only pages wholly inside real memory are cached, so cached
 		// accesses need no further bounds check.
-		*t = tlbEntry{tag: tag, gen: c.tlbGen ^ c.m.hptGen<<32, real: r &^ 0xfff, slot: slot, verPtr: c.m.slotVersionAddress(slot),
+		*t = tlbEntry{tag: tag, gen: c.tlbGen ^ c.m.hptGen<<32, real: r &^ pageMask, slot: slot, verPtr: c.m.slotVersionAddress(slot),
 			slotVer: c.m.slotVersion(slot), ok: ok}
 	}
 	c.referenceHPTE(slot, access)
 	if mmio && c.m.citrine.contains(r) {
+		return r, true
+	}
+	if access&accessWrite == 0 && c.m.romBytes(r, 1) != nil {
 		return r, true
 	}
 	return c.real(r, 1)
@@ -377,10 +393,11 @@ func (c *CPU) Load(ea uint64, n int) (uint64, bool) {
 	if c.m.readHi > c.m.readLo {
 		return c.loadSlow(ea, n)
 	}
-	if c.MSR&MSRDR != 0 && ea&0xfff <= 0x1000-uint64(n) {
+	page := c.accessPageSize()
+	if c.MSR&MSRDR != 0 && ea&(page-1) <= page-uint64(n) {
 		t := &c.tlb[c.tlbIndex(ea)]
 		if t.tag == c.tlbTag(ea, false) && t.gen == c.tlbGen^c.m.hptGen<<32 && t.ok&accessRead != 0 && c.m.slotCurrent(t.slot, t.slotVer) {
-			return loadBE(c.m.Mem[t.real|ea&0xfff:], n), true
+			return loadBE(c.m.Mem[t.real|ea&(page-1):], n), true
 		}
 	} else if c.MSR&MSRDR == 0 && ea < uint64(len(c.m.Mem)) && uint64(len(c.m.Mem))-ea >= uint64(n) {
 		return loadBE(c.m.Mem[ea:], n), true
@@ -414,7 +431,7 @@ func storeBE(mem []byte, n int, v uint64) {
 }
 
 func (c *CPU) loadSlow(ea uint64, n int) (uint64, bool) {
-	if ea&0xfff+uint64(n) > 0x1000 {
+	if c.crossesAccessPage(ea, n) {
 		var v uint64
 		for i := 0; i < n; i++ {
 			b, ok := c.Load(ea+uint64(i), 1)
@@ -432,11 +449,26 @@ func (c *CPU) loadSlow(ea uint64, n int) (uint64, bool) {
 			}
 		}
 	}
+	if c.m.cisco2600 != nil {
+		if r, err := c.Translate(ea, false, accessRead); err == nil {
+			if value, ok := c.m.cisco2600.access(c, r, n, false, 0); ok {
+				c.m.loaded(c, r, n)
+				return value, true
+			}
+			if value, ok := c.mpc8xxPCMCIA(r, n); ok {
+				c.m.loaded(c, r, n)
+				return value, true
+			}
+		}
+	}
 	r, ok := c.translateAccess(ea, accessRead, true)
 	if !ok {
 		return 0, false
 	}
 	if r >= uint64(len(c.m.Mem)) {
+		if data := c.m.romBytes(r, n); data != nil {
+			return loadBE(data, n), true
+		}
 		return c.citrineAccess(r, n, false, 0)
 	}
 	if _, ok := c.real(r, n); !ok {
@@ -451,10 +483,11 @@ func (c *CPU) loadSlow(ea uint64, n int) (uint64, bool) {
 // Store writes n bytes big-endian at ea, raising interrupts.
 func (c *CPU) Store(ea uint64, n int, v uint64) bool {
 	ea = c.mask(ea)
-	if c.MSR&MSRDR != 0 && ea&0xfff <= 0x1000-uint64(n) {
+	page := c.accessPageSize()
+	if c.MSR&MSRDR != 0 && ea&(page-1) <= page-uint64(n) {
 		t := &c.tlb[c.tlbIndex(ea)]
 		if t.tag == c.tlbTag(ea, false) && t.gen == c.tlbGen^c.m.hptGen<<32 && t.ok&accessWrite != 0 && c.m.slotCurrent(t.slot, t.slotVer) {
-			r := t.real | ea&0xfff
+			r := t.real | ea&(page-1)
 			storeBE(c.m.Mem[r:], n, v)
 			c.m.stored(c, r, n)
 			return true
@@ -468,7 +501,7 @@ func (c *CPU) Store(ea uint64, n int, v uint64) bool {
 }
 
 func (c *CPU) storeSlow(ea uint64, n int, v uint64) bool {
-	if ea&0xfff+uint64(n) > 0x1000 {
+	if c.crossesAccessPage(ea, n) {
 		// Translate both pages before writing any byte.
 		if _, ok := c.translate(ea, accessWrite); !ok {
 			return false
@@ -490,6 +523,17 @@ func (c *CPU) storeSlow(ea uint64, n int, v uint64) bool {
 			}
 		}
 	}
+	if c.m.cisco2600 != nil {
+		if r, err := c.Translate(ea, false, accessWrite); err == nil {
+			if _, ok := c.m.cisco2600.access(c, r, n, true, v); ok {
+				c.m.observedStore(c, r, n)
+				return true
+			}
+			if _, ok := c.mpc8xxPCMCIA(r, n); ok {
+				return true // PIPR is read-only.
+			}
+		}
+	}
 	r, ok := c.translateAccess(ea, accessWrite, true)
 	if !ok {
 		return false
@@ -506,6 +550,20 @@ func (c *CPU) storeSlow(ea uint64, n int, v uint64) bool {
 	return true
 }
 
+func (c *CPU) accessPageShift() uint {
+	if c.mpc8xx.active {
+		return 10 // An MPC8xx TLB entry can specify permissions per 1 KiB subpage.
+	}
+	return 12
+}
+
+func (c *CPU) accessPageSize() uint64 { return 1 << c.accessPageShift() }
+
+func (c *CPU) crossesAccessPage(ea uint64, n int) bool {
+	size := c.accessPageSize()
+	return ea&(size-1)+uint64(n) > size
+}
+
 // ReadEffective copies memory through the current translation without
 // raising interrupts.
 func (c *CPU) ReadEffective(ea uint64, n int) ([]byte, error) {
@@ -515,7 +573,14 @@ func (c *CPU) ReadEffective(ea uint64, n int) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		chunk := min(n, int(0x1000-ea&0xfff))
+		page := c.accessPageSize()
+		chunk := min(n, int(page-ea&(page-1)))
+		if data := c.m.romBytes(r, chunk); data != nil {
+			out = append(out, data...)
+			ea += uint64(chunk)
+			n -= chunk
+			continue
+		}
 		if r+uint64(chunk) > uint64(len(c.m.Mem)) {
 			return nil, fmt.Errorf("real address %x outside memory", r)
 		}
@@ -534,7 +599,8 @@ func (c *CPU) WriteEffective(ea uint64, data []byte) error {
 		if err != nil {
 			return err
 		}
-		chunk := min(len(data), int(0x1000-ea&0xfff))
+		page := c.accessPageSize()
+		chunk := min(len(data), int(page-ea&(page-1)))
 		if r+uint64(chunk) > uint64(len(c.m.Mem)) {
 			return fmt.Errorf("real address %x outside memory", r)
 		}
@@ -549,7 +615,7 @@ func (c *CPU) WriteEffective(ea uint64, data []byte) error {
 func (c *CPU) fetch() (uint32, bool) {
 	ea := c.mask(c.PC)
 	if c.fetchKey(ea) == c.fetchPage && c.fetchGen == c.tlbGen^c.m.hptGen<<32 && c.m.slotCurrent(c.fetchSlot, c.fetchSlotVer) {
-		return binary.BigEndian.Uint32(c.m.Mem[c.fetchReal|ea&0xfff:]), true
+		return binary.BigEndian.Uint32(c.m.Mem[c.fetchReal|ea&(c.accessPageSize()-1):]), true
 	}
 	return c.fetchSlow(ea)
 }
@@ -562,7 +628,7 @@ func (c *CPU) fetchKey(ea uint64) uint64 {
 // fetchSlow translates a new instruction page. The cache holds only the
 // translation, so writes to executable memory are immediately visible.
 func (c *CPU) fetchSlow(ea uint64) (uint32, bool) {
-	r := ea & (1<<60 - 1)
+	r := c.m.realRAMAddress(ea & (1<<60 - 1))
 	slot, cache := uint64(0), true
 	if c.MSR&MSRIR != 0 {
 		var ok bool
@@ -575,12 +641,16 @@ func (c *CPU) fetchSlow(ea uint64) (uint32, bool) {
 		cache = t.tag == c.tlbTag(ea, true) && t.gen == c.tlbGen^c.m.hptGen<<32
 		slot = t.slot
 	}
+	if data := c.m.romBytes(r, 4); data != nil {
+		return binary.BigEndian.Uint32(data), true
+	}
 	if r >= uint64(len(c.m.Mem)) || uint64(len(c.m.Mem))-r < 4 {
 		c.real(r, 4)
 		return 0, false
 	}
-	if cache && r&^0xfff+0x1000 <= uint64(len(c.m.Mem)) {
-		c.fetchPage, c.fetchReal, c.fetchGen = c.fetchKey(ea), r&^0xfff, c.tlbGen^c.m.hptGen<<32
+	page := c.accessPageSize()
+	if cache && r&^(page-1)+page <= uint64(len(c.m.Mem)) {
+		c.fetchPage, c.fetchReal, c.fetchGen = c.fetchKey(ea), r&^(page-1), c.tlbGen^c.m.hptGen<<32
 		c.fetchSlot, c.fetchSlotVer = slot, c.m.slotVersion(slot)
 	}
 	return binary.BigEndian.Uint32(c.m.Mem[r : r+4]), true

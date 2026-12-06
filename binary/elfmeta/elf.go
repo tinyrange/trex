@@ -17,10 +17,14 @@ type Options struct {
 	// MaximumRelocations enables reading allocated dynamic RELA and RELR records.
 	// Zero leaves relocation tables unread.
 	MaximumRelocations int
+	// ProgramHeadersOnly reads the load layout without interpreting section headers.
+	ProgramHeadersOnly bool
 }
 type Image struct {
 	Type         elf.Type
 	Machine      elf.Machine
+	Class        elf.Class
+	Flags        uint32
 	Entry        uint64
 	LittleEndian bool
 	Symbols      []Symbol
@@ -41,7 +45,8 @@ func Open(r storage.Reader, options Options) (*Image, error) {
 		options.MaximumStringBytes = 16 << 20
 	}
 	if options.MaximumSymbols < 1 || options.MaximumSymbols > 1000000 || options.MaximumStringBytes < 1 || options.MaximumStringBytes > 64<<20 ||
-		options.MaximumRelocations < 0 || options.MaximumRelocations > 1000000 {
+		options.MaximumRelocations < 0 || options.MaximumRelocations > 1000000 ||
+		(options.ProgramHeadersOnly && options.MaximumRelocations != 0) {
 		return nil, fmt.Errorf("elf_symbols: invalid resource limits")
 	}
 	if r == nil || r.Size() < 52 {
@@ -102,12 +107,53 @@ func Open(r storage.Reader, options Options) (*Image, error) {
 	phentsize, phnum := uint64(order.Uint16(sizes[2:])), uint64(order.Uint16(sizes[4:]))
 	shentsize, shnum := uint64(order.Uint16(sizes[6:])), uint64(order.Uint16(sizes[8:]))
 	shstr := uint64(order.Uint16(sizes[10:]))
-	// Reject extended numbering explicitly; bound counts BEFORE debug/elf can
-	// allocate tables or read its section-name string table.
-	if phnum > 4096 || shnum > 4096 || shstr == 0xffff || (shnum == 0 && shoff != 0) || (shnum != 0 && shstr >= shnum) {
+	if phnum > 4096 || (phnum != 0 && (phentsize != progSize || !within(phoff, phnum*progSize))) {
+		return nil, fmt.Errorf("elf_symbols: invalid header table extent")
+	}
+	out := &Image{
+		Type: elf.Type(order.Uint16(h[16:])), Machine: elf.Machine(order.Uint16(h[18:])),
+		Class: elf.Class(h[4]), Flags: order.Uint32(h[offEntrySizes-4:]),
+		Entry: word(h[24:]), LittleEndian: h[5] == 1,
+	}
+	for i := uint64(0); i < phnum; i++ {
+		var b [56]byte
+		if err := read(phoff+i*progSize, b[:progSize]); err != nil {
+			return nil, err
+		}
+		p := elf.ProgHeader{Type: elf.ProgType(order.Uint32(b[:]))}
+		if p.Type != elf.PT_LOAD && p.Type != elf.PT_TLS {
+			continue
+		}
+		if out.Class == elf.ELFCLASS32 {
+			p.Flags = elf.ProgFlag(order.Uint32(b[24:]))
+			p.Off, p.Vaddr, p.Paddr = word(b[4:]), word(b[8:]), word(b[12:])
+			p.Filesz, p.Memsz, p.Align = word(b[16:]), word(b[20:]), word(b[28:])
+		} else {
+			p.Flags = elf.ProgFlag(order.Uint32(b[4:]))
+			p.Off, p.Vaddr, p.Paddr = word(b[8:]), word(b[16:]), word(b[24:])
+			p.Filesz, p.Memsz, p.Align = word(b[32:]), word(b[40:]), word(b[48:])
+		}
+		if !within(p.Off, p.Filesz) || p.Filesz > p.Memsz || p.Memsz > ^uint64(0)-p.Vaddr {
+			return nil, fmt.Errorf("elf_symbols: invalid %s segment", p.Type)
+		}
+		if p.Type == elf.PT_LOAD {
+			out.Segments = append(out.Segments, p)
+			continue
+		}
+		if out.TLS != nil || p.Align&(p.Align-1) != 0 {
+			return nil, fmt.Errorf("elf_symbols: invalid TLS segment")
+		}
+		out.TLS = &p
+	}
+	if options.ProgramHeadersOnly {
+		return out, nil
+	}
+
+	// Bound section counts before reading their tables or using debug/elf.
+	if shnum > 4096 || shstr == 0xffff || (shnum == 0 && shoff != 0) || (shnum != 0 && shstr >= shnum) {
 		return nil, fmt.Errorf("elf_symbols: extended or over-limit header tables")
 	}
-	if (phnum != 0 && (phentsize != progSize || !within(phoff, phnum*progSize))) || (shnum != 0 && (shentsize != secSize || !within(shoff, shnum*secSize))) {
+	if shnum != 0 && (shentsize != secSize || !within(shoff, shnum*secSize)) {
 		return nil, fmt.Errorf("elf_symbols: invalid header table extent")
 	}
 	strings, symbols := uint64(0), uint64(0)
@@ -188,30 +234,12 @@ func Open(r storage.Reader, options Options) (*Image, error) {
 			}
 		}
 	}
+	out.Symbols = parsed
 	f, err := elf.NewFile(io.NewSectionReader(r, 0, r.Size()))
 	if err != nil {
 		return nil, fmt.Errorf("elf_symbols: %w", err)
 	}
 	defer f.Close()
-	out := &Image{Type: f.Type, Machine: f.Machine, Entry: f.Entry, LittleEndian: h[5] == 1}
-	out.Symbols = parsed
-	for _, p := range f.Progs {
-		if p.Type == elf.PT_TLS {
-			if out.TLS != nil || !within(p.Off, p.Filesz) || p.Filesz > p.Memsz ||
-				p.Memsz > ^uint64(0)-p.Vaddr || p.Align&(p.Align-1) != 0 {
-				return nil, fmt.Errorf("elf_symbols: invalid TLS segment")
-			}
-			tls := p.ProgHeader
-			out.TLS = &tls
-		}
-		if p.Type != elf.PT_LOAD {
-			continue
-		}
-		if !within(p.Off, p.Filesz) || p.Filesz > p.Memsz || p.Memsz > ^uint64(0)-p.Vaddr {
-			return nil, fmt.Errorf("elf_symbols: invalid load segment")
-		}
-		out.Segments = append(out.Segments, p.ProgHeader)
-	}
 	if options.MaximumRelocations > 0 {
 		out.Relocations, err = readDynamicRelocations(f, parsed, options.MaximumRelocations)
 		if err != nil {

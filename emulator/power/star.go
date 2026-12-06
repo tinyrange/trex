@@ -58,8 +58,8 @@ func (v *machineValue) Freeze()               {}
 func (v *machineValue) Truth() starlark.Bool  { return starlark.True }
 func (v *machineValue) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: power machine") }
 
-var machineMethods = []string{"attach_prep_40p", "prep_scsi_state", "prep_serial_write", "prep_serial_read", "citrine_load_firmware_directory", "citrine_interrupt", "citrine_completions", "citrine_attach_storage", "citrine_change_optical_media", "citrine_open_optical_tray", "configure_citrine", "crq_attach_disk", "crq_attach_optical", "crq_change_optical_media", "crq_request", "crq_register", "crq_post", "crq_unregister", "create_tce_table", "tce_read", "tce_write", "tce_write_many", "dma_read", "dma_write", "break_at", "checkpoint", "clear_breaks", "cpu", "disassemble", "events", "history", "hpte_find", "hpte_probe", "hpte_read", "hpte_write", "identity_segments", "instructions", "interrupts",
-	"map_page", "map_window", "set_hashed_page_table", "set_idle_skip", "idle_skips", "set_mips", "mips", "on_hcall", "on_illegal", "pages", "pointer_tags", "read", "read_effective", "restore", "run", "step", "state_digest", "stop_on_interrupts", "time_base", "hcall_native", "hcall_counts", "jit_stats", "set_jit", "unmap_page",
+var machineMethods = []string{"attach_cisco2600", "cisco2600_console_read", "cisco2600_console_write", "cisco2600_nvram_read", "cisco2600_nvram_seed", "cisco2600_lan_stats", "attach_prep_40p", "prep_scsi_state", "prep_serial_write", "prep_serial_read", "citrine_load_firmware_directory", "citrine_interrupt", "citrine_completions", "citrine_attach_storage", "citrine_change_optical_media", "citrine_open_optical_tray", "configure_citrine", "crq_attach_disk", "crq_attach_optical", "crq_change_optical_media", "crq_request", "crq_register", "crq_post", "crq_unregister", "create_tce_table", "tce_read", "tce_write", "tce_write_many", "dma_read", "dma_write", "break_at", "checkpoint", "clear_breaks", "cpu", "disassemble", "events", "history", "hpte_find", "hpte_probe", "hpte_read", "hpte_write", "identity_segments", "instructions", "interrupts",
+	"cisco2600_connect_lan", "cisco2600_install_module", "cisco2600_install_wic1t", "cisco2600_connect_module", "cisco2600_flash_seed", "cisco2600_start_monitor", "map_page", "map_window", "map_rom", "set_hashed_page_table", "set_idle_skip", "idle_skips", "set_mips", "mips", "on_hcall", "on_illegal", "pages", "pointer_tags", "read", "read_effective", "restore", "run", "step", "state_digest", "stop_on_interrupts", "time_base", "hcall_native", "hcall_counts", "jit_stats", "set_jit", "unmap_page",
 	"watch", "write", "write_effective", "register_hash_process_table", "hash_process_table", "rpa_block_list"}
 
 func (v *machineValue) AttrNames() []string { return machineMethods }
@@ -549,11 +549,219 @@ func (v *machineValue) Attr(name string) (starlark.Value, error) {
 			return starlark.Bool(m.WriteDMA(index, address, data, lp) == nil), nil
 		}), nil
 
+	case "cisco2600_nvram_read":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+				return nil, err
+			}
+			data, err := m.ReadCisco2600NVRAM()
+			return starlark.Bytes(data), err
+		}), nil
+	case "cisco2600_nvram_seed":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var data starlark.Bytes
+			if err := starlark.UnpackArgs(name, args, kwargs, "data", &data); err != nil {
+				return nil, err
+			}
+			return starlark.None, m.SeedCisco2600NVRAM([]byte(data))
+		}), nil
+	case "cisco2600_console_write":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var data starlark.Bytes
+			if err := starlark.UnpackArgs(name, args, kwargs, "data", &data); err != nil {
+				return nil, err
+			}
+			count, err := m.WriteCisco2600Console([]byte(data))
+			return starlark.MakeInt(count), err
+		}), nil
+	case "cisco2600_console_read":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+				return nil, err
+			}
+			if m.cisco2600 == nil {
+				return nil, fmt.Errorf("no Cisco 2600 board attached")
+			}
+			data, err := m.ReadCisco2600Console()
+			return starlark.Bytes(data), err
+		}), nil
+	case "cisco2600_lan_stats":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+				return nil, err
+			}
+			out := starlark.NewList(nil)
+			if m.cisco2600 != nil {
+				for _, lan := range m.cisco2600.pci.lan {
+					if lan.chip != nil {
+						out.Append(starfile.NewRecord(starlark.StringDict{
+							"transmitted": starlark.MakeUint64(lan.chip.Transmitted),
+							"received":    starlark.MakeUint64(lan.chip.Received),
+							"missed":      starlark.MakeUint64(lan.chip.Missed),
+							"interrupt":   starlark.Bool(lan.chip.Interrupt()),
+						}))
+					}
+				}
+			}
+			return out, nil
+		}), nil
+	case "attach_cisco2600", "cisco2600_connect_lan":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var chassis string
+			var mac starlark.Bytes
+			var links [2]starlark.Value
+			params := []any{"lan0?", &links[0], "lan1?", &links[1]}
+			attach := name == "attach_cisco2600"
+			if attach {
+				params = append([]any{"chassis?", &chassis}, params...)
+				params = append(params, "mac?", &mac)
+			}
+			if err := starlark.UnpackArgs(name, args, kwargs, params...); err != nil {
+				return nil, err
+			}
+			if attach && chassis != "" {
+				if _, ok := cisco2600Models[chassis]; !ok {
+					return nil, fmt.Errorf("%s: unknown chassis %q", name, chassis)
+				}
+			}
+			if len(mac) != 0 && (len(mac) != 6 || chassis == "") {
+				return nil, fmt.Errorf("%s: mac requires six bytes and a named Cisco 2600 chassis", name)
+			}
+			var switches [2]interface{ ConnectEthernet() ethernet.Endpoint }
+			for i, link := range links {
+				if link == nil || link == starlark.None {
+					continue
+				}
+				switcher, ok := link.(interface{ ConnectEthernet() ethernet.Endpoint })
+				if !ok || attach && chassis == "" {
+					return nil, fmt.Errorf("%s: lan%d requires an Ethernet switch and a named Cisco 2600 chassis", name, i)
+				}
+				switches[i] = switcher
+			}
+			if attach {
+				if err := m.AttachCisco2600(); err != nil {
+					return nil, err
+				}
+				if chassis == "" {
+					return starlark.None, nil
+				}
+				var baseMAC [6]byte
+				copy(baseMAC[:], mac)
+				if err := m.SetCisco2600Mainboard(chassis, baseMAC); err != nil {
+					return nil, err
+				}
+			}
+			var ports [2]ethernet.Endpoint
+			for i, switcher := range switches {
+				if switcher != nil {
+					ports[i] = switcher.ConnectEthernet()
+				}
+			}
+			if err := m.ConnectCisco2600LAN(ports); err != nil {
+				for _, port := range ports {
+					if port != nil {
+						_ = port.Close()
+					}
+				}
+				return nil, err
+			}
+			return starlark.None, nil
+		}), nil
+	case "cisco2600_start_monitor":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var interrupt bool
+			if err := starlark.UnpackArgs(name, args, kwargs, "interrupt?", &interrupt); err != nil {
+				return nil, err
+			}
+			return starlark.None, m.StartCisco2600Monitor(interrupt)
+		}), nil
+	case "cisco2600_flash_seed":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var filename string
+			var value starlark.Value
+			if err := starlark.UnpackArgs(name, args, kwargs, "name", &filename, "source", &value); err != nil {
+				return nil, err
+			}
+			source, ok := value.(storage.Reader)
+			if !ok {
+				return nil, fmt.Errorf("%s: expected a file source", name)
+			}
+			return starlark.None, m.SeedCisco2600Flash(filename, source)
+		}), nil
+	case "cisco2600_install_wic1t":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var slot int
+			if err := starlark.UnpackArgs(name, args, kwargs, "slot", &slot); err != nil {
+				return nil, err
+			}
+			return starlark.None, m.InstallCisco2600WIC1T(slot)
+		}), nil
+	case "cisco2600_install_module":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var module string
+			if err := starlark.UnpackArgs(name, args, kwargs, "module", &module); err != nil {
+				return nil, err
+			}
+			return starlark.None, m.InstallCisco2600EthernetModule(module)
+		}), nil
+	case "cisco2600_connect_module":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var links *starlark.List
+			if err := starlark.UnpackArgs(name, args, kwargs, "links", &links); err != nil {
+				return nil, err
+			}
+			if links.Len() > 16 {
+				return nil, fmt.Errorf("%s: at most sixteen module links", name)
+			}
+			switches := make([]interface{ ConnectEthernet() ethernet.Endpoint }, links.Len())
+			for i := range switches {
+				link := links.Index(i)
+				if link == starlark.None {
+					continue
+				}
+				switcher, ok := link.(interface{ ConnectEthernet() ethernet.Endpoint })
+				if !ok {
+					return nil, fmt.Errorf("%s: link %d requires an Ethernet switch", name, i)
+				}
+				switches[i] = switcher
+			}
+			ports := make([]ethernet.Endpoint, len(switches))
+			for i, switcher := range switches {
+				if switcher != nil {
+					ports[i] = switcher.ConnectEthernet()
+				}
+			}
+			if err := m.ConnectCisco2600ModuleLAN(ports); err != nil {
+				for _, port := range ports {
+					if port != nil {
+						_ = port.Close()
+					}
+				}
+				return nil, err
+			}
+			return starlark.None, nil
+		}), nil
+	case "map_rom":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var address, source starlark.Value
+			if err := starlark.UnpackArgs(name, args, kwargs, "address", &address, "file", &source); err != nil {
+				return nil, err
+			}
+			base, err := U64(address)
+			if err != nil {
+				return nil, err
+			}
+			file, ok := source.(storage.Reader)
+			if !ok {
+				return nil, fmt.Errorf("map_rom: expected file")
+			}
+			return starlark.None, m.MapROM(base, file)
+		}), nil
 	case "map_window":
 		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var effective, real, size starlark.Value
 			w := TranslationWindow{Write: true}
-			if err := starlark.UnpackArgs(name, args, kwargs, "effective", &effective, "real", &real, "size", &size, "write?", &w.Write, "execute?", &w.Execute, "user?", &w.User); err != nil {
+			if err := starlark.UnpackArgs(name, args, kwargs, "effective", &effective, "real", &real, "size", &size, "write?", &w.Write, "execute?", &w.Execute, "user?", &w.User, "physical_alias?", &w.PhysicalAlias); err != nil {
 				return nil, err
 			}
 			var err error

@@ -7,6 +7,7 @@ import (
 
 	"github.com/tinyrange/trex/vmm/ethernet"
 	"go.starlark.net/starlark"
+	"go.starlark.net/starlarkstruct"
 )
 
 type switchValue struct{ switcher *ethernet.Switch }
@@ -21,6 +22,41 @@ func (*switchValue) Type() string                         { return "vmm_switch" 
 func (*switchValue) Freeze()                              {}
 func (*switchValue) Truth() starlark.Bool                 { return true }
 func (*switchValue) Hash() (uint32, error)                { return 0, fmt.Errorf("unhashable vmm switch") }
+func (*switchValue) AttrNames() []string                  { return []string{"connect"} }
+
+func (v *switchValue) Attr(name string) (starlark.Value, error) {
+	if name != "connect" {
+		return nil, nil
+	}
+	return starlark.NewBuiltin(name, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+			return nil, err
+		}
+		port := v.switcher.Connect()
+		return starlarkstruct.FromStringDict(starlark.String("ethernet_port"), starlark.StringDict{
+			"send": starlark.NewBuiltin("send", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+				var frame starlark.Bytes
+				if err := starlark.UnpackArgs("send", args, kwargs, "frame", &frame); err != nil {
+					return nil, err
+				}
+				return starlark.None, port.Send([]byte(frame))
+			}),
+			"receive": starlark.NewBuiltin("receive", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+				if err := starlark.UnpackArgs("receive", args, kwargs); err != nil {
+					return nil, err
+				}
+				return starlark.Bytes(port.Receive()), nil
+			}),
+			"close": starlark.NewBuiltin("close", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+				if err := starlark.UnpackArgs("close", args, kwargs); err != nil {
+					return nil, err
+				}
+				return starlark.None, port.Close()
+			}),
+		}), nil
+	}), nil
+}
+
 func switchBuiltin(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var internet bool
 	mac := "02:54:52:00:00:01"

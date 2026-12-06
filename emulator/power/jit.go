@@ -271,8 +271,20 @@ func (m *Machine) jitInvalidate(r uint64, n int) {
 // (including any fetch that would raise an interrupt).
 func (c *CPU) jitLookup() *jitCacheEntry {
 	m := c.m
+	if c.mpc8xx.active {
+		return nil
+	}
 	ea := c.mask(c.PC)
 	mode := c.MSR & jitModeMask
+	// Native real-mode fast paths assume that bus and backing addresses
+	// are identical. Keep aliased machines on the interpreter in this mode.
+	if mode&(MSRIR|MSRDR) != MSRIR|MSRDR {
+		for _, window := range m.windows {
+			if window.PhysicalAlias {
+				return nil
+			}
+		}
+	}
 	gen := c.tlbGen ^ m.hptGen<<32
 	if c.jitCache == nil {
 		c.jitCache = new([jitCacheSize]jitCacheEntry)

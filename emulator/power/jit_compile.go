@@ -584,6 +584,9 @@ func (j *jitCompiler) timeBase() {
 // readSPR loads mfspr n into RAX, as CPU.mfspr; false leaves it to the
 // interpreter.
 func (j *jitCompiler) readSPR(n uint32) bool {
+	if j.m.isMPC8xx() && (n == 22 || n == 268 || n == 269) {
+		return false
+	}
 	a := &j.a
 	if n&0x10 != 0 && j.mode&MSRPR != 0 && !userReadableSPR(int(n)) {
 		return false // privileged
@@ -675,7 +678,7 @@ func (j *jitCompiler) setCA(ca, ca32 int) {
 	a := &j.a
 	a.load64(rDX, memXER)
 	a.aluRI(aluAnd, rDX, ^int32(XERCA|XERCA32))
-	if j.m.CPUs[0].legacySegments() {
+	if j.m.CPUs[0].is32BitCore() {
 		a.shiftRI(shShl, ca32, 29)
 		a.aluRR(aluOr, rDX, ca32)
 		a.store64(memXER, rDX)
@@ -1525,7 +1528,7 @@ func (j *jitCompiler) rfid(msrFrom, pcFrom int32, keep uint64) bool {
 // mtDEC compiles mtspr DEC as CPU.SetDEC (decAt = TB + the signed low
 // word), ending the block with CPU.sync set for the new deadline.
 func (j *jitCompiler) mtDEC(w uint32) bool {
-	if j.mode&MSRPR != 0 {
+	if j.m.isMPC8xx() || j.mode&MSRPR != 0 {
 		return false
 	}
 	a := &j.a
@@ -1995,8 +1998,8 @@ func (j *jitCompiler) op31(w uint32) bool {
 		a.movRR32(rAX, r11)
 		j.crField(0)
 	case 1014: // dcbz
-		if j.m.CPUs[0].legacySegments() {
-			return false // 32-byte cache block on the 601 and 603
+		if j.m.CPUs[0].is32BitCore() {
+			return false // Cache block size differs from the 128-byte implementation below.
 		}
 		j.loadRA0(rSI, ra)
 		a.aluRM(aluAdd, rSI, gpr(rb))

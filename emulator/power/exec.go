@@ -31,7 +31,7 @@ func (c *CPU) ra0(ra uint32) uint64 {
 }
 
 func (c *CPU) setCA(ca, ca32 bool) {
-	if c.legacySegments() {
+	if c.is32BitCore() {
 		ca, ca32 = ca32, false
 	}
 	c.XER &^= XERCA | XERCA32
@@ -44,7 +44,7 @@ func (c *CPU) setCA(ca, ca32 bool) {
 }
 
 func (c *CPU) setOV(ov, ov32 bool) {
-	if c.legacySegments() {
+	if c.is32BitCore() {
 		ov, ov32 = ov32, false
 	}
 	c.XER &^= XEROV | XEROV32
@@ -444,7 +444,7 @@ func (c *CPU) exec19(w uint32) {
 			c.nextPC = c.branchTarget(target)
 		}
 	case 50: // rfi, 32-bit PowerPC
-		if !c.legacySegments() {
+		if !c.is32BitCore() {
 			c.illegal(w)
 			return
 		}
@@ -590,6 +590,10 @@ func (c *CPU) legacySegments() bool {
 	version := c.m.cfg.PVR >> 16
 	return version == 1 || version == 3 // PowerPC 601 and 603
 }
+
+func (m *Machine) isMPC8xx() bool { return m.cfg.PVR>>16 == 0x50 }
+
+func (c *CPU) is32BitCore() bool { return c.legacySegments() || c.m.isMPC8xx() }
 
 func (c *CPU) exec31(w uint32) {
 	// AS TX-form has a six-bit extended opcode (36); the preceding four
@@ -1056,7 +1060,9 @@ func (c *CPU) exec31(w uint32) {
 	case 86, 54, 278, 246, 982, 598, 854, 30, 62: // dcbf dcbst dcbt dcbtst icbi sync eieio wait
 	case 1014: // dcbz
 		block := uint64(128)
-		if c.legacySegments() {
+		if c.m.isMPC8xx() {
+			block = 16
+		} else if c.legacySegments() {
 			block = 32
 		}
 		ea := (c.ra0(ra) + c.GPR[rb]) &^ (block - 1)
@@ -1204,6 +1210,12 @@ func (c *CPU) exec31(w uint32) {
 		}
 		c.SetCRField(0, v)
 	case 306: // tlbie, broadcast a classic PowerPC invalidation
+		if c.m.isMPC8xx() {
+			if c.privileged() {
+				c.mpc8xxInvalidate(uint32(c.GPR[rb]), false)
+			}
+			return
+		}
 		if !c.legacySegments() {
 			c.illegal(w)
 			return
@@ -1213,6 +1225,12 @@ func (c *CPU) exec31(w uint32) {
 				cpu.tlbGen++
 			}
 			c.sync = true
+		}
+	case 370: // tlbia
+		if !c.m.isMPC8xx() {
+			c.illegal(w)
+		} else if c.privileged() {
+			c.mpc8xxInvalidate(0, true)
 		}
 	case 274, 566: // tlbiel, tlbsync: translation caches are host-owned
 		if c.privileged() {
@@ -1581,6 +1599,17 @@ func (c *CPU) mfspr(n int) (uint64, bool) {
 		c.program(ProgPrivileged)
 		return 0, false
 	}
+	if c.m.isMPC8xx() {
+		switch n {
+		case 268:
+			return uint64(uint32(mpc8xxClockTicks(c.m.TB()))), true
+		case 269:
+			return mpc8xxClockTicks(c.m.TB()) >> 32, true
+		}
+		if value, ok := c.mpc8xxReadSPR(n); ok {
+			return value, true
+		}
+	}
 	if c.m.cfg.PVR>>16 == 1 {
 		sec, ns := c.rtc601()
 		switch n {
@@ -1648,6 +1677,9 @@ func (m *Machine) xerWriteMask() uint64 {
 	if m.cfg.PVR>>16 == 1 {
 		return XERSO | XEROV | XERCA | 0xff7f
 	}
+	if m.isMPC8xx() {
+		return XERSO | XEROV | XERCA | 0x7f
+	}
 	return XERSO | XEROV | XERCA | XEROV32 | XERCA32 | 0x7f
 }
 
@@ -1656,6 +1688,9 @@ func (m *Machine) xerWriteMask() uint64 {
 func (c *CPU) mtspr(n int, v uint64) {
 	if n&0x10 != 0 && c.MSR&MSRPR != 0 {
 		c.program(ProgPrivileged)
+		return
+	}
+	if c.m.isMPC8xx() && c.mpc8xxWriteSPR(n, v) {
 		return
 	}
 	if c.m.cfg.PVR>>16 == 1 && (n == 20 || n == 21) {

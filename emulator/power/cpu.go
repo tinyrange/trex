@@ -32,6 +32,14 @@ const (
 	MSRLE  = uint64(1) << 0
 )
 
+// MPC860 User's Manual, figure 4-3 and table 6-10.
+const (
+	msr8xxIP   = uint64(1 << 6)
+	msr8xxILE  = uint64(1 << 16)
+	msr8xxMask = 1<<18 | msr8xxILE | MSREE | MSRPR | MSRFP | MSRME |
+		1<<10 | 1<<9 | msr8xxIP | MSRIR | MSRDR | MSRRI | MSRLE
+)
+
 const (
 	MSRPRShift = 14
 	MSRIRShift = 5
@@ -135,6 +143,7 @@ type CPU struct {
 	decAt                                              int64 // time base value at which DEC becomes negative
 
 	segmentRegisters [16]uint32
+	mpc8xx           mpc8xxMMU
 	SLB              [64]SLBEntry
 	slbNext          uint64
 	slbHint          uint8
@@ -242,7 +251,9 @@ func (c *CPU) SetExternalInterrupt(asserted bool) { c.external, c.sync = asserte
 // SetDEC writes the decrementer.
 func (c *CPU) SetDEC(v uint64) {
 	now := int64(c.m.TB())
-	if c.legacySegments() {
+	if c.m.isMPC8xx() {
+		c.setMPC8xxDEC(uint32(v))
+	} else if c.legacySegments() {
 		old := int32(c.DEC())
 		c.legacyDECZero = now + int64(uint32(v))
 		if c.decAt > now {
@@ -259,6 +270,9 @@ func (c *CPU) SetDEC(v uint64) {
 
 // DEC reads the decrementer.
 func (c *CPU) DEC() uint64 {
+	if c.m.isMPC8xx() {
+		return uint64(uint32(uint64(c.legacyDECZero) - mpc8xxClockTicks(c.m.TB())))
+	}
 	zero := c.decAt
 	if c.legacySegments() {
 		zero = c.legacyDECZero
@@ -332,9 +346,14 @@ func (c *CPU) setCR0(v uint64) {
 // continues at the vector in real mode. srr0 is the address to resume at.
 func (c *CPU) Interrupt(vector, srr0, srr1 uint64) {
 	c.Waiting = false
-	if c.legacySegments() && vector == VecDecrementer {
-		// A 60x interrupt acknowledges all pending 0 -> 1 sign transitions.
-		c.decAt = int64(c.m.TB()) + int64(c.DEC()) + 1
+	if vector == VecDecrementer {
+		if c.m.isMPC8xx() {
+			next := mpc8xxClockTicks(c.m.TB()) + c.DEC() + 1
+			c.decAt = mpc8xxClockDeadline(next)
+		} else if c.legacySegments() {
+			// A 60x interrupt acknowledges all pending 0 -> 1 sign transitions.
+			c.decAt = int64(c.m.TB()) + int64(c.DEC()) + 1
+		}
 	}
 	const set = 0x0000_0000_783f_0000 // SRR1 bits 33:36 and 42:47
 	c.SRR0 = srr0
@@ -344,7 +363,12 @@ func (c *CPU) Interrupt(vector, srr0, srr1 uint64) {
 		// AS Book III Figure30: interrupt delivery does not change TA.
 		keep |= MSRTA
 	}
-	if c.legacySegments() {
+	if c.m.isMPC8xx() {
+		if c.MSR&msr8xxIP != 0 {
+			vector |= 0xfff00000
+		}
+		c.MSR = c.MSR&(MSRME|msr8xxIP|msr8xxILE) | (c.MSR&msr8xxILE)>>16
+	} else if c.legacySegments() {
 		const ip = 0x40
 		if c.MSR&ip != 0 {
 			vector |= 0xfff00000
@@ -394,7 +418,10 @@ func (c *CPU) mask(ea uint64) uint64 {
 }
 
 func (c *CPU) setMSR(v uint64) {
-	if c.legacySegments() {
+	if c.m.isMPC8xx() {
+		v &= msr8xxMask
+	}
+	if c.is32BitCore() {
 		c.MSR = uint64(uint32(v))
 		c.sync = true
 		return
