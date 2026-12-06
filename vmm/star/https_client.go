@@ -26,15 +26,6 @@ const (
 	httpsResponseLimit = 128 << 20
 )
 
-func (v *switchValue) Attr(name string) (starlark.Value, error) {
-	if name == "https_client" {
-		return starlark.NewBuiltin("https_client", v.httpsClient), nil
-	}
-	return nil, nil
-}
-
-func (*switchValue) AttrNames() []string { return []string{"https_client"} }
-
 // httpsClient attaches a user-space TCP/IP peer to the switch and returns a
 // client for one guest HTTPS service. Cookies are kept per client.
 func (v *switchValue) httpsClient(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
