@@ -175,6 +175,9 @@ func (m *Machine) SetJIT(enabled bool) bool {
 
 // JITStats returns code-cache counters (zero without native execution).
 func (m *Machine) JITStats() JITStats {
+	if sp, ok := m.ext.(interface{ JITStats() JITStats }); ok {
+		return sp.JITStats()
+	}
 	if m.jit == nil {
 		return JITStats{}
 	}
@@ -211,6 +214,9 @@ func (m *Machine) JITStats() JITStats {
 // jitFlush discards every block, for example after a checkpoint restore
 // replaced memory.
 func (m *Machine) jitFlush() {
+	if m.ext != nil {
+		m.ext.Flush()
+	}
 	j := m.jit
 	if j == nil {
 		return

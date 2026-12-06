@@ -25,7 +25,8 @@ import (
 func Builtin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	memory, cpus, mips, pvr := 256<<20, 1, 100, 0
 	var extensions *starlark.List
-	if err := starlark.UnpackArgs("power", args, kwargs, "memory?", &memory, "cpus?", &cpus, "mips?", &mips, "pvr?", &pvr, "extensions?", &extensions); err != nil {
+	var engine string
+	if err := starlark.UnpackArgs("power", args, kwargs, "memory?", &memory, "cpus?", &cpus, "mips?", &mips, "pvr?", &pvr, "extensions?", &extensions, "engine?", &engine); err != nil {
 		return nil, err
 	}
 	var ext []string
@@ -41,7 +42,7 @@ func Builtin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 	if memory < 1<<20 || memory > 64<<30 || memory%4096 != 0 || cpus < 1 || cpus > 64 || mips < 1 {
 		return nil, fmt.Errorf("power: memory 1M..64G in pages, cpus 1..64 and positive mips required")
 	}
-	return &machineValue{m: NewMachine(Config{Memory: memory, CPUs: cpus, MIPS: mips, PVR: uint32(pvr), Extensions: ext})}, nil
+	return &machineValue{m: NewMachine(Config{Memory: memory, CPUs: cpus, MIPS: mips, PVR: uint32(pvr), Extensions: ext, Engine: engine})}, nil
 }
 
 type machineValue struct {
@@ -60,7 +61,7 @@ func (v *machineValue) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable
 
 var machineMethods = []string{"attach_cisco2600", "cisco2600_console_read", "cisco2600_console_write", "cisco2600_nvram_read", "cisco2600_nvram_seed", "cisco2600_lan_stats", "attach_prep_40p", "prep_scsi_state", "prep_serial_write", "prep_serial_read", "citrine_load_firmware_directory", "citrine_interrupt", "citrine_completions", "citrine_attach_storage", "citrine_change_optical_media", "citrine_open_optical_tray", "configure_citrine", "crq_attach_disk", "crq_attach_optical", "crq_change_optical_media", "crq_request", "crq_register", "crq_post", "crq_unregister", "create_tce_table", "tce_read", "tce_write", "tce_write_many", "dma_read", "dma_write", "break_at", "checkpoint", "clear_breaks", "cpu", "disassemble", "events", "history", "hpte_find", "hpte_probe", "hpte_read", "hpte_write", "identity_segments", "instructions", "interrupts",
 	"cisco2600_connect_lan", "cisco2600_install_module", "cisco2600_install_wic1t", "cisco2600_connect_module", "cisco2600_flash_seed", "cisco2600_start_monitor", "map_page", "map_window", "map_rom", "set_hashed_page_table", "set_idle_skip", "idle_skips", "set_mips", "mips", "on_hcall", "on_illegal", "pages", "pointer_tags", "read", "read_effective", "restore", "run", "step", "state_digest", "stop_on_interrupts", "time_base", "hcall_native", "hcall_counts", "jit_stats", "set_jit", "unmap_page",
-	"watch", "write", "write_effective", "register_hash_process_table", "hash_process_table", "rpa_block_list"}
+	"watch", "write", "write_effective", "register_hash_process_table", "hash_process_table", "rpa_block_list", "engine", "set_engine"}
 
 func (v *machineValue) AttrNames() []string { return machineMethods }
 
@@ -1423,6 +1424,21 @@ func (v *machineValue) Attr(name string) (starlark.Value, error) {
 				return nil, err
 			}
 			return starlark.Bool(m.SetJIT(enabled)), nil
+		}), nil
+	case "engine":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			return starlark.String(m.Engine()), starlark.UnpackArgs(name, args, kwargs)
+		}), nil
+	case "set_engine":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var eng string
+			if err := starlark.UnpackArgs(name, args, kwargs, "name", &eng); err != nil {
+				return nil, err
+			}
+			if err := m.SetEngine(eng); err != nil {
+				return nil, err
+			}
+			return starlark.String(m.Engine()), nil
 		}), nil
 	case "state_digest":
 		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
