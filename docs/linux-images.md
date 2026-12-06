@@ -155,16 +155,17 @@ fixtures with superblock/GDT/inode/directory/extent corruption.
 
 ```sh
 go run ./cmd/trex test.star linux
-# Optional network-backed fixed-content construction smoke:
+# Optional network-backed construction smoke:
 go run ./cmd/trex scripts/smoke/alpine_formats.star
 ```
 
-The optional smoke uses fixed BusyBox 1.37.0-r20, musl 1.2.5-r12 and linux-virt
-6.12.112-r0 bytes from Alpine v3.22. It checked **947 regular-file hashes** after
-ext4 round-trip and each selected initramfs file, retaining all three BusyBox
-effects. The initramfs was 2,164,456 bytes and the sparse ext4 image 256 MiB.
-These hashes are regression identities, not independently established APK
-signature trust. Packages can disappear from that mutable repository.
+The optional smoke reads BusyBox, musl and linux-virt at the versions Alpine
+v3.22's signed index lists when it runs, through `archive.alpine_packages`,
+which checks the index and every package against Alpine's signing keys. It
+compares each regular file's hash after the ext4 round trip and in the
+initramfs, and retains the BusyBox effects unapplied. Scripts name packages
+and never versions: the mirror removes a version soon after its successor is
+published, so a recorded version or digest stops working without warning.
 
 The format smoke is a construction/reader proof, not an e2fsck check. The
 separate fresh-VM boot smoke below verifies Linux mount and runtime behavior.
@@ -190,7 +191,7 @@ and unchanged until the VM closes. QEMU currently supports this intent only on
 kernel/initramfs descriptors, not extracted host payload files. Disks use the
 existing block transport. No BIOS/UEFI bootloader is installed by this API.
 
-`scripts/images/alpine.star:image` provides an executable policy using the fixed
+`scripts/images/alpine.star:image` provides an executable policy using the
 packages above. It explicitly replaces the external initramfs-generator effect,
 preserves other package effects unapplied, and supplies BusyBox/musl userspace.
 For ext4 startup it natively decompresses the selected gzip modules before

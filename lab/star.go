@@ -149,8 +149,8 @@ func (g *starGuest) reserve(ctx context.Context, trust *machineTrust) error {
 	return nil
 }
 
-// alpine is the lab's shared repository, or a private one for a factory
-// that was given none.
+// alpine is the lab's repository, or the process's for a factory that was
+// given none.
 func (f StarFactory) alpine() (*AlpineRepository, error) {
 	if f.Alpine != nil {
 		return f.Alpine, nil

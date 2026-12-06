@@ -12,6 +12,7 @@ import (
 	"github.com/tinyrange/trex/archive/adcr"
 	"github.com/tinyrange/trex/archive/aea"
 	"github.com/tinyrange/trex/archive/apk"
+	"github.com/tinyrange/trex/archive/apk/alpine"
 	"github.com/tinyrange/trex/archive/applearchive"
 	"github.com/tinyrange/trex/archive/appx"
 	ararchive "github.com/tinyrange/trex/archive/ar"
@@ -202,6 +203,7 @@ func dataBuiltins() starlark.StringDict {
 				"irix_product":        starlark.NewBuiltin("irix_product", irix.ProductBuiltin),
 				"irix_image":          starlark.NewBuiltin("irix_image", irix.ImageBuiltin),
 				"irix_idb":            starlark.NewBuiltin("irix_idb", irix.IDBBuiltin),
+				"alpine_packages":     starlark.NewBuiltin("alpine_packages", alpine.PackagesBuiltin),
 				"apk_resolve":         starlark.NewBuiltin("apk_resolve", apk.ResolveBuiltin),
 				"apk_installed":       starlark.NewBuiltin("apk_installed", apk.InstalledBuiltin),
 				"apk_script_database": starlark.NewBuiltin("apk_script_database", apk.ScriptDatabaseBuiltin),

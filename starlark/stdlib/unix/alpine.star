@@ -157,6 +157,20 @@ def read_package(source, sha256, expected = None, maximum_bytes = 512 << 20, max
         entries.append(e)
     return {"name": name, "version": version, "arch": arch, "metadata": metadata, "depends": metadata.get("depend", []), "provides": metadata.get("provides", []), "entries": entries, "effects": effects, "signatures": signature, "sha256": sha256.lower() if sha256 != None else None}
 
+def current_packages(names, dependencies = False, external = [], directory = ""):
+    """Read the named packages at the versions Alpine's signed index lists now.
+
+    Versions are never written down: the mirror removes one soon after its
+    successor is published. directory names a host directory that already
+    holds those versions as <name>-<version>.apk.
+    """
+    packages = []
+    for source in archive.alpine_packages(names, dependencies = dependencies, external = external, fetch = not directory):
+        expected = source["expected"]
+        file = open("%s/%s-%s.apk" % (directory, expected["name"], expected["version"])) if directory else source["file"]
+        packages.append(read_package(file, source["sha256"], expected = expected))
+    return packages
+
 def merge(packages, modifications = [], allow_effects = False):
     """Merge package payloads; conflicting files/effects require explicit policy."""
     out = {}

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/tinyrange/trex/archive/apk"
+	"github.com/tinyrange/trex/archive/apk/alpine"
 )
 
 func TestAlpineSelectionsFollowTheIndex(t *testing.T) {
@@ -15,10 +16,10 @@ func TestAlpineSelectionsFollowTheIndex(t *testing.T) {
 		{Repository: "community", Record: apk.Record{Name: "curl", Version: "9.0.0-r0"}},
 		{Repository: "community", Record: apk.Record{Name: "htop", Version: "3.4.1-r0"}},
 	}
-	if pkg, ok := currentPackage(index, "main", "curl"); !ok || pkg.Version != "8.14.1-r2" {
+	if pkg, ok := alpine.Current(index, "main", "curl"); !ok || pkg.Version != "8.14.1-r2" {
 		t.Fatalf("current main curl = %+v, %v", pkg, ok)
 	}
-	if _, ok := currentPackage(index, "community", "musl"); ok {
+	if _, ok := alpine.Current(index, "community", "musl"); ok {
 		t.Fatal("a package was found in a repository that does not list it")
 	}
 	// A listed version is kept, a retired one moves to its successor in the
