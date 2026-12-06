@@ -251,7 +251,7 @@ var nativeStarlarkSignatures = map[string]string{
 	"http_file":                         "http_file(urls, size=None, name='HTTP range file', chunk_bytes=4MiB, cache_bytes=256MiB) -> file; omitted size uses HEAD discovery",
 	"mirror_file":                       "mirror_file(urls, cache, key, sha256='', size=-1, maximum=64GiB, timeout=3600, retries=0, validate=None, background=False) -> file or request",
 	"exists":                            "exists(name) -> bool",
-	"open":                              "open(name) -> file",
+	"open":                              "open(name, cache=None) -> file",
 	"create_output":                     "create_output(name, size) -> file with flush() and close()",
 	"repl":                              "repl() -> None",
 	"load_fresh":                        "load_fresh(module) -> dict",

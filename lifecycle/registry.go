@@ -16,10 +16,14 @@ const ResourcesKey = "trex.runtime.resources"
 
 type Metrics struct {
 	SourceReadBytes atomic.Uint64
-	Decompressed    atomic.Uint64
-	Streamed        atomic.Uint64
-	NBDReadBytes    atomic.Uint64
-	NBDWriteBytes   atomic.Uint64
+	// HostCacheFetchBytes were read from slow host files into the persistent
+	// host file cache; HostCacheDiskBytes were served from that cache.
+	HostCacheFetchBytes atomic.Uint64
+	HostCacheDiskBytes  atomic.Uint64
+	Decompressed        atomic.Uint64
+	Streamed            atomic.Uint64
+	NBDReadBytes        atomic.Uint64
+	NBDWriteBytes       atomic.Uint64
 }
 
 type metricsContextKey struct{}

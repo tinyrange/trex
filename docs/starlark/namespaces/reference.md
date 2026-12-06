@@ -4614,9 +4614,11 @@ Opens a cached download or tries the supplied mirror URLs, checking the requeste
 
 ### `open`
 
-`open(name) -> file`
+`open(name, cache=None) -> file`
 
 Opens a host-backed file for reading through the native storage backend. This is an explicit host-path boundary; portable format APIs consume the returned file. Block devices (and FreeBSD disk character devices) report their full capacity from the kernel on Linux, macOS and FreeBSD; a block device whose capacity cannot be read is an error. Opening a device needs the host's read permission, usually root.
+
+Regular files on a network filesystem (NFS, SMB/CIFS, Ceph, AFS, Coda or 9P; detected with statfs on Linux, macOS and FreeBSD) are read through a persistent host file cache. `cache=None` (the default) selects it automatically, `cache=True` forces it for any regular file (for example a FUSE/sshfs mount), and `cache=False` reads the host file directly. The cache keeps checksummed 1 MiB chunks of original source bytes only, never parsed or constructed data, in `local/cache` relative to the working directory, bounded to 64 GiB by evicting least recently used chunks. Concurrent processes may share it. A file's identity is its absolute path, size, modification time and inode; changing any of them reads fresh chunks, but an in-place rewrite that preserves all four is not detected. A damaged chunk is an error naming the file to delete; it is never silently refetched. A 256 MiB RAM layer and sequential readahead sit above the disk cache. Cached files add `cache_stats()`, returning bytes, max_bytes, chunks, disk_bytes, fetch_bytes, evictions and directory for this process. `runtime.stats()` reports host_cache_fetch_bytes (read from host files) and host_cache_disk_bytes (served from cache files).
 
 ### `repl`
 

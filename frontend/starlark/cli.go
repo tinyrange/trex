@@ -11,6 +11,7 @@ import (
 	"time"
 
 	archiveweb "github.com/tinyrange/trex/frontend/archiveweb"
+	storagenative "github.com/tinyrange/trex/storage/native"
 	"go.starlark.net/starlark"
 	"go.starlark.net/syntax"
 )
@@ -38,6 +39,8 @@ func RunCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	cpuProfileDuration := fs.Duration("cpuprofile-duration", 0, "finish CPU capture after this duration while execution continues (zero captures until exit)")
 	memProfile := fs.String("memprofile", "", "write a Go allocation profile to this path")
 	starlarkProfile := fs.String("starlarkprofile", "", "write a Starlark execution profile to this path")
+	hostCache := fs.String("host-cache", storagenative.DefaultHostFileCacheDirectory, "persistent cache directory for files open() reads from network filesystems (empty disables)")
+	hostCacheBytes := fs.Int64("host-cache-bytes", storagenative.DefaultHostFileCacheBytes, "maximum size of the -host-cache directory in bytes")
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, "Usage:\n  %s [flags] <script.star> [script arguments...]\n  %s [flags] - [script arguments...]\n  %s -repl\n  %s -serve <addr> <script.star> [script arguments...]\n  %s -web <addr> <directory>\n  %s -stdlib-docs\n\nUse - as the script to read a complete program from stdin.\nFlags before the script belong to trex; arguments after it belong to the script.\nIn the REPL, use help() for APIs and EOF (Ctrl-D) to exit.\n\nOptions:\n", name, name, name, name, name, name)
 		fs.PrintDefaults()
@@ -57,6 +60,10 @@ func RunCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if modes > 1 || (*replMode && fs.NArg() != 0) {
 		fmt.Fprintln(stderr, "Select one mode; -repl does not accept a script or arguments")
+		return 1
+	}
+	if err := storagenative.SetHostFileCache(*hostCache, *hostCacheBytes); err != nil {
+		fmt.Fprintf(stderr, "-host-cache: %v\n", err)
 		return 1
 	}
 	if *cpuProfileDuration < 0 || (*cpuProfileDuration > 0 && *cpuProfile == "") {
