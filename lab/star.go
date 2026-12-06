@@ -35,8 +35,7 @@ type StarFactory struct {
 	Media        MediaSource
 	QEMUEthernet func(context.Context, *ethernet.Switch) (string, func() error, error)
 	Alpine       *AlpineRepository
-	Indy         *IndyTemplates
-	VMS          *MediaTemplate
+	Templates    *MediaTemplates
 }
 
 type labCommand struct {
@@ -154,8 +153,8 @@ func (f StarFactory) Start(ctx context.Context, request StartRequest) (Guest, er
 	return f.start(ctx, request, false)
 }
 
-func (f StarFactory) start(ctx context.Context, request StartRequest, prepareIndy bool) (Guest, error) {
-	if isWebServer(request.Recipe) {
+func (f StarFactory) start(ctx context.Context, request StartRequest, preparing bool) (Guest, error) {
+	if request.service == "web_server" {
 		return f.startWebServer(ctx, request)
 	}
 	life, cancel := context.WithCancel(f.Context)
@@ -163,7 +162,7 @@ func (f StarFactory) start(ctx context.Context, request StartRequest, prepareInd
 	ready := make(chan struct{})
 	go func() {
 		defer close(g.done)
-		g.err = f.run(life, ctx, request, g, ready, prepareIndy)
+		g.err = f.run(life, ctx, request, g, ready, preparing)
 	}()
 	select {
 	case <-ready:
@@ -230,12 +229,32 @@ func value(d *starlark.Dict, key string) starlark.Value {
 	return out
 }
 
-func (f StarFactory) run(life, apply context.Context, req StartRequest, guest *starGuest, ready chan struct{}, prepareIndy bool) error {
+func (f StarFactory) run(life, apply context.Context, req StartRequest, guest *starGuest, ready chan struct{}, preparing bool) error {
 	cfg := make(map[string]starlark.Value)
 	for _, field := range req.Recipe.Fields {
+		if field.Kind == "password" {
+			credential, err := hex.DecodeString(req.Node.String(req.Recipe, field.Key))
+			if err != nil {
+				return fmt.Errorf("invalid stored credential for %s", field.Label)
+			}
+			cfg[field.Key] = starlark.Bytes(credential)
+			continue
+		}
 		cfg[field.Key] = configValue(req.Node.Value(req.Recipe, field.Key))
 	}
-	if req.Recipe.Function == "vms" {
+	for name, data := range req.Recipe.BuildData {
+		cfg[name] = starlark.Bytes(data)
+	}
+	if req.Recipe.ImageInputs != nil {
+		inputs, err := req.Recipe.ImageInputs(life)
+		if err != nil {
+			return fmt.Errorf("%s image inputs: %w", req.Recipe.Title, err)
+		}
+		for name, data := range inputs {
+			cfg[name] = starlark.Bytes(data)
+		}
+	}
+	if req.Recipe.ClusterMember {
 		if req.Switch != nil {
 			cfg["clusterCredential"] = starlark.Bytes(string(req.clusterCredential[:]))
 		}
@@ -308,32 +327,30 @@ func (f StarFactory) run(life, apply context.Context, req StartRequest, guest *s
 	}
 
 	builtins := starlark.StringDict{}
-	if req.Recipe.Function == "vms" {
-		builtins["lab_vms_disk"] = starlark.NewBuiltin("lab_vms_disk", func(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-			var build starlark.Callable
-			if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "build", &build); err != nil {
-				return nil, err
+	builtins["lab_cached_media"] = starlark.NewBuiltin("lab_cached_media", func(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var sources *starlark.Dict
+		var build starlark.Callable
+		var preparedOnly bool
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "sources", &sources, "build", &build, "prepared_only?", &preparedOnly); err != nil {
+			return nil, err
+		}
+		inputs := make(map[string]starlark.Value, sources.Len())
+		for _, item := range sources.Items() {
+			name, ok := starlark.AsString(item[0])
+			if !ok || media[name] == nil {
+				return nil, errors.New("cache inputs must be original media slots from this recipe")
 			}
-			prepare := func() (starlark.Value, error) { return starlark.Call(thread, build, nil, nil) }
-			if f.VMS == nil {
-				return prepare()
-			}
-			return f.VMS.checkpoint(life, map[string]starlark.Value{"archive": media["archive"]}, prepare)
-		})
-	}
-	if req.Recipe.Function == "indy" {
-		builtins["lab_indy_checkpoint"] = starlark.NewBuiltin("lab_indy_checkpoint", func(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-			var build starlark.Callable
-			if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "build", &build); err != nil {
-				return nil, err
-			}
-			var prepare func() (starlark.Value, error)
-			if prepareIndy {
-				prepare = func() (starlark.Value, error) { return starlark.Call(thread, build, nil, nil) }
-			}
-			return f.Indy.checkpoint(life, media, prepare)
-		})
-	}
+			inputs[name] = media[name]
+		}
+		var prepare func() (starlark.Value, error)
+		if !preparedOnly || preparing {
+			prepare = func() (starlark.Value, error) { return starlark.Call(thread, build, nil, nil) }
+		}
+		if f.Templates == nil && prepare != nil {
+			return prepare()
+		}
+		return f.Templates.forRecipe(req.Recipe.ID).checkpoint(life, inputs, prepare)
+	})
 	builtins["lab_alpine_packages"] = starlark.NewBuiltin("lab_alpine_packages", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var base starlark.Tuple
 		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "base", &base); err != nil {
@@ -410,6 +427,9 @@ func (f StarFactory) run(life, apply context.Context, req StartRequest, guest *s
 			surface := Surface{ID: "serial", Name: "Serial console", Kind: "terminal", Terminal: serial}
 			if value(info, "terminal") == starlark.String("vt220") {
 				surface.Name, surface.Columns, surface.Rows = "OPA0 · VT220", 80, 24
+			}
+			if name, ok := starlark.AsString(value(info, "console_name")); ok && name != "" {
+				surface.Name = name
 			}
 			guest.surfaces = append(guest.surfaces, surface)
 			go serial.read()

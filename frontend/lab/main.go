@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -18,11 +19,15 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/tinyrange/trex/frontend/lab/ui"
 	"github.com/tinyrange/trex/lab"
+	labtools "github.com/tinyrange/trex/lab/tools"
 )
 
 // Extension supplies additional guest policies from the workspace selected by
@@ -32,29 +37,12 @@ type Extension struct {
 	Templates          []lab.Template
 	SoftwareAliases    []lab.SoftwareAlias
 	SoftwareReferences []lab.SoftwareTitle
+	// Tools provides recipe forms and any native operations they use.
+	Tools labtools.Config
 }
 
 func (e Extension) catalog() ([]lab.Recipe, error) {
-	catalog := lab.Catalog()
-	added := make(map[string]bool)
-	for _, recipe := range e.Recipes {
-		if recipe.ID == "" || recipe.ID == "switch" || recipe.ID == "router" || added[recipe.ID] ||
-			recipe.Module == "" || recipe.Function == "" {
-			return nil, fmt.Errorf("invalid extension recipe %q", recipe.ID)
-		}
-		added[recipe.ID] = true
-		if i := slices.IndexFunc(catalog, func(r lab.Recipe) bool { return r.ID == recipe.ID }); i >= 0 {
-			catalog[i] = recipe
-		} else {
-			catalog = append(catalog, recipe)
-		}
-	}
-	// The media manifest adds local defaults. Never mutate recipe data owned by
-	// the caller, which may register the same collection for another workspace.
-	for i := range catalog {
-		catalog[i].Media = slices.Clone(catalog[i].Media)
-	}
-	return catalog, nil
+	return lab.OverlayCatalog(lab.Catalog(), e.Recipes)
 }
 
 // Run serves one lab with the built-in recipes and optional extension.
@@ -72,8 +60,28 @@ func Run(args []string, extension Extension) error {
 	guestListen := flags.String("guest-web-listen", "127.0.0.1:7377", "Loopback listener for the separate guest web surface")
 	guestOrigin := flags.String("guest-web-origin", "", "Separate Tailscale HTTPS origin for the guest web surface")
 	mediaConfig := flags.String("media-config", "", "Media configuration file (default local/lab-media.json)")
-	prepareIndy := flags.Bool("prepare-irix", false, "Prepare an in-memory login template from the default six IRIX discs")
+	guestRec, err := extension.catalog()
+	if err != nil {
+		return err
+	}
+	var prepare []lab.Recipe
+	for _, recipe := range guestRec {
+		if recipe.PrepareFlag != "" {
+			flags.BoolFunc(recipe.PrepareFlag, "Prepare an in-memory template for "+recipe.Title, func(value string) error {
+				enabled, err := strconv.ParseBool(value)
+				if err == nil && enabled {
+					prepare = append(prepare, recipe)
+				}
+				return err
+			})
+		}
+	}
 	flags.Func("media-root", "Original media library as name=directory (repeatable)", func(value string) error { return media.add(value) })
+	var formModules []string
+	flags.Func("forms", "Bind a Starlark form module as recipe=workspace/file.star (repeatable)", func(value string) error {
+		formModules = append(formModules, value)
+		return nil
+	})
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -99,7 +107,7 @@ func Run(args []string, extension Extension) error {
 			return errors.New("tailnet-origin requires the authorized tailnet-user login")
 		}
 	}
-	guestRec, err := extension.catalog()
+	tools, err := loadForms(workspace.FS(), guestRec, extension.Tools, formModules)
 	if err != nil {
 		return err
 	}
@@ -139,27 +147,19 @@ func Run(args []string, extension Extension) error {
 	if err != nil {
 		return err
 	}
-	factory := lab.StarFactory{Context: ctx, Recipes: recipeFS(workspace), Media: media.open, QEMUEthernet: qemuEthernet, Alpine: alpine, VMS: &lab.MediaTemplate{}}
-	prepared := make(chan struct{})
-	if *prepareIndy {
-		i := slices.IndexFunc(guestRec, func(recipe lab.Recipe) bool { return recipe.ID == "irix-indy" })
-		if i < 0 {
-			return fmt.Errorf("the Lab catalog has no IRIX Indy recipe")
-		}
-		factory.Indy = &lab.IndyTemplates{}
-		go func() {
-			defer close(prepared)
-			log := func(message string) { fmt.Println("IRIX template —", message) }
-			if err := factory.PrepareIndy(ctx, guestRec[i], log); err != nil {
+	factory := lab.StarFactory{Context: ctx, Recipes: recipeFS(workspace), Media: media.open, QEMUEthernet: qemuEthernet, Alpine: alpine, Templates: &lab.MediaTemplates{}}
+	var prepared sync.WaitGroup
+	for _, recipe := range prepare {
+		prepared.Go(func() {
+			log := func(message string) { fmt.Println(recipe.Title + " template — " + message) }
+			if err := factory.PrepareTemplate(ctx, recipe, recipe.PrepareConfig, log); err != nil {
 				if ctx.Err() == nil {
 					log(err.Error())
 				}
 				return
 			}
 			log("Ready")
-		}()
-	} else {
-		close(prepared)
+		})
 	}
 	manager := lab.NewManager(ctx, draft, guestRec, factory, store, media.check)
 	manager.SetExposure(serviceExposure(externalHost))
@@ -184,7 +184,7 @@ func Run(args []string, extension Extension) error {
 		}
 	}
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: httpApp{
-		ctx: ctx, manager: manager, media: media, catalog: guestRec, alpine: alpine, guestSite: guestSite,
+		ctx: ctx, manager: manager, media: media, catalog: guestRec, alpine: alpine, guestSite: guestSite, tools: tools,
 		templates: append([]lab.Template{}, extension.Templates...),
 		software:  lab.SoftwareLibrary(guestRec, extension.SoftwareAliases, extension.SoftwareReferences),
 		localHost: listener.Addr().String(), tailnetHost: externalHost, tailnetUser: *user,
@@ -204,7 +204,7 @@ func Run(args []string, extension Extension) error {
 	err = server.Serve(listener)
 	stop()
 	<-clean
-	<-prepared
+	prepared.Wait()
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
@@ -273,6 +273,26 @@ func (s jsonStore) Save(d lab.Definition) error {
 		return err
 	}
 	return os.Rename(f.Name(), filename)
+}
+
+// loadForms binds workspace modules before serving the catalog, including for stopped guests.
+func loadForms(workspace fs.FS, catalog []lab.Recipe, config labtools.Config, modules []string) (*labtools.Set, error) {
+	for _, binding := range modules {
+		recipe, name, ok := strings.Cut(binding, "=")
+		if !ok || !fs.ValidPath(name) || !slices.ContainsFunc(catalog, func(r lab.Recipe) bool { return r.ID == recipe }) {
+			return nil, fmt.Errorf("invalid -forms binding %q, expected recipe=workspace/file.star", binding)
+		}
+		f, err := workspace.Open(name)
+		if err != nil {
+			return nil, err
+		}
+		source, err := io.ReadAll(io.LimitReader(f, labtools.MaxDefinitionBytes+1))
+		if err = errors.Join(err, f.Close()); err != nil {
+			return nil, err
+		}
+		config.Modules = append(config.Modules, labtools.Module{Recipe: recipe, Name: name, Source: string(source), Files: workspace})
+	}
+	return labtools.Load(config)
 }
 
 // recipeFS resolves recipe modules in the workspace. A workspace that carries

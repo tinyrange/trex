@@ -107,6 +107,8 @@ var nativeStarlarkTypes = map[string][]string{
 	"binary.xml_node":          {"attribute(name, default=None, namespace='')", "attributes", "bytes(maximum=16MiB)", "child(name, namespace='')", "children", "children_named(name, namespace='')", "direct_text", "name", "namespace", "prefix", "qualified_name", "select_descendants(names, namespace='', include_self=False, maximum=1048576)", "text", "with_children(children)", "with_text(text)"},
 	"byte_view":                {"bytes(offset=0, size=remaining)", "compare(other, signed=False, exact=False)", "find(needle, start=0, end=size)", "find_all(needle, start=0, end=size, limit=1M)", "find_indices(needles, start=0, end=size)", "size", "slice(offset=0, size=remaining)"},
 	"tcp_bridge":               {"close()", "port"},
+	"vmm_switch":               {"https_client()"},
+	"guest_https_client":       {"close()", "request()"},
 	"web_tn5250":               {"sync(status='')", "wait(seconds)", "close()", "url"},
 	"telnet_tn5250":            {"sync()", "trace(after=0)", "close()", "address", "clients"},
 	"byte_channel":             {"close()", "name", "read(size, maximum=8MiB)", "read_available(maximum=64KiB)", "read_some(maximum=64KiB, timeout=30)", "write(value)", "write_available(value)", "write_capacity()"},

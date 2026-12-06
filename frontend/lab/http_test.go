@@ -110,6 +110,32 @@ func TestMediaRootsRejectEscapes(t *testing.T) {
 	}
 }
 
+func TestPasswordFieldEncodesBeforeSaving(t *testing.T) {
+	var got string
+	app := httpApp{catalog: []lab.Recipe{{ID: "example", Fields: []lab.Field{{
+		Key: "adminPassword", Label: "Admin password", Kind: "password",
+		EncodePassword: func(password string) ([]byte, error) {
+			got = password
+			return []byte{0x84, 0x12}, nil
+		},
+	}}}}}
+	handler := app.definition(func(w http.ResponseWriter, d lab.Definition) {
+		_ = json.NewEncoder(w).Encode(d)
+	})
+	for _, input := range []string{`{"password":"test-password"}`, `"8412"`} {
+		w := httptest.NewRecorder()
+		handler(w, httptest.NewRequest(http.MethodPut, "/api/lab", strings.NewReader(
+			`{"version":1,"nodes":[{"id":"example","recipe":"example","config":{"adminPassword":`+input+`}}]}`)))
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"adminPassword":"8412"`) ||
+			strings.Contains(w.Body.String(), "test-password") {
+			t.Fatalf("unexpected save input: %d %s", w.Code, w.Body.String())
+		}
+	}
+	if got != "test-password" {
+		t.Fatal("encoder did not receive the submitted password")
+	}
+}
+
 func TestExtensionSpecializesGuestAndOwnsMediaDefaults(t *testing.T) {
 	recipe := lab.Recipe{ID: "win101", Module: "//example.star", Function: "start",
 		Media: []lab.Media{{Key: "system", Kind: "file"}}}

@@ -9,9 +9,16 @@ import (
 	"go.starlark.net/starlark"
 )
 
-// IndyTemplates retains one prepared Indy boot in the Lab service. The cached
-// checkpoint represents an untouched login screen, independent of any guest.
-type IndyTemplates = MediaTemplate
+// MediaTemplates keeps a separate construction cache for each recipe.
+type MediaTemplates struct{ recipes sync.Map }
+
+func (t *MediaTemplates) forRecipe(id string) *MediaTemplate {
+	if t == nil {
+		return nil
+	}
+	cache, _ := t.recipes.LoadOrStore(id, new(MediaTemplate))
+	return cache.(*MediaTemplate)
+}
 
 // MediaTemplate retains one in-memory construction keyed by its original media.
 type MediaTemplate struct {
@@ -90,11 +97,10 @@ func (t *MediaTemplate) checkpoint(ctx context.Context, media map[string]starlar
 	}
 }
 
-// PrepareIndy makes the default six-disc configuration available for fast
-// launches without changing the saved lab or retaining a running guest.
-func (f StarFactory) PrepareIndy(ctx context.Context, recipe Recipe, log func(string)) error {
+// PrepareTemplate runs the recipe with cache preparation enabled and releases the guest.
+func (f StarFactory) PrepareTemplate(ctx context.Context, recipe Recipe, config map[string]any, log func(string)) error {
 	request := StartRequest{
-		Node:   Node{ID: "irix-indy", Recipe: recipe.ID, Config: map[string]any{"source": "discs"}},
+		Node:   Node{ID: recipe.ID, Recipe: recipe.ID, Config: config},
 		Recipe: recipe, Log: log,
 		Phase: func(_, message string) { log(message) },
 	}

@@ -143,8 +143,20 @@ function mutate(fn, { history = true } = {}) {
   draftChanged();
 }
 function draftChanged() {
-  try { localStorage.setItem(DRAFT_KEY, JSON.stringify(S.draft)); } catch (_) {}
+  storeDraft();
   renderAll();
+}
+function storeDraft() {
+  const def = clone(S.draft);
+  for (const node of def.nodes) {
+    for (const field of recipeOf(node)?.fields || []) {
+      if (field.kind !== "password" || typeof node.config[field.key] !== "object") continue;
+      const previous = S.saved?.nodes.find((n) => n.id === node.id && n.recipe === node.recipe)?.config[field.key];
+      if (typeof previous === "string") node.config[field.key] = previous;
+      else delete node.config[field.key];
+    }
+  }
+  try { localStorage.setItem(DRAFT_KEY, JSON.stringify(def)); } catch (_) {}
 }
 function undo() {
   if (!S.undo.length) return;
@@ -365,24 +377,46 @@ function toast(msg, kind = "") {
 }
 function setStatus(msg) { $("#status").textContent = msg || ""; }
 
-function modal({ title, body, buttons = [], wide = false }) {
+// modal shows one dialog at a time and resolves with the value it closed with.
+// `sticky` keeps a click on the backdrop from closing a dialog that holds
+// work in progress; `closeButton` adds a close control beside the title.
+function modal({ title, body, buttons = [], wide = false, sticky = false, closeButton = false }) {
   return new Promise((resolve) => {
     const back = $("#modal-back"), box = $("#modal");
+    if (box._close) box._close(undefined); // a dialog still open gives way and is told so
     const opener = document.activeElement;
     box.classList.toggle("wide", wide);
-    box.replaceChildren(el("h2", { text: title }), el("div", { class: "m-body" }, body),
-      el("div", { class: "m-foot" }, buttons.map((b) => el("button", {
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-modal", "true");
+    box.setAttribute("aria-labelledby", "modal-title");
+    box.replaceChildren(
+      el("div", { class: "m-head" }, el("h2", { id: "modal-title", text: title }),
+        closeButton ? el("button", { class: "icon-btn small m-close", type: "button", "aria-label": "Close", title: "Close (Esc)", text: "✕", onclick: () => close(undefined) }) : null),
+      el("div", { class: "m-body" }, body),
+      ...(buttons.length ? [el("div", { class: "m-foot" }, buttons.map((b) => el("button", {
         class: `btn ${b.primary ? "primary" : ""} ${b.danger ? "danger" : ""}`, text: b.label, disabled: !!b.disabled,
-        onclick: () => close(b.value),
-      }))));
+        onclick: b.onclick || (() => close(b.value)),
+      })))] : []));
     back.hidden = false;
-    const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(undefined); } };
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.stopPropagation(); close(undefined); return; }
+      if (e.key !== "Tab") return;
+      // Keep the focus inside the dialog.
+      const stops = [...box.querySelectorAll("button, input, select, textarea, [tabindex]")]
+        .filter((n) => !n.disabled && n.tabIndex >= 0 && n.getClientRects().length);
+      if (!stops.length) { e.preventDefault(); return; }
+      const first = stops[0], last = stops[stops.length - 1], at = document.activeElement;
+      if (!box.contains(at) || (e.shiftKey ? at === first : at === last)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+    };
+    let open = true;
     function close(v) {
+      if (!open) return;
+      open = false;
       back.hidden = true; box.replaceChildren(); box._close = null; document.removeEventListener("keydown", onKey, true);
       if (opener?.isConnected) opener.focus?.({ preventScroll: true });
       resolve(v);
     }
-    back.onclick = (e) => { if (e.target === back) close(undefined); };
+    back.onclick = (e) => { if (e.target === back && !sticky) close(undefined); };
     document.addEventListener("keydown", onKey, true);
     box._close = close;
     (box.querySelector(".m-foot .btn.primary:not(:disabled)") || box.querySelector(".m-foot .btn"))?.focus();
@@ -770,7 +804,13 @@ function primarySurface(id) {
   const list = S.view?.nodes?.[id]?.surfaces || [];
   return list.find((s) => !isWeb(s) && !isTerminal(s) && !isStation(s)) || list.find(isStation) || list.find(isTerminal) || list[0] || null;
 }
-const surfaceShort = (s) => (isWeb(s) ? "Browser" : isStation(s) ? "5250" : isTerminal(s) ? (/serial/i.test(`${s.id} ${s.name || ""}`) ? "Serial" : "Terminal") : "Display");
+function surfaceShort(s) {
+  if (isWeb(s)) return "Browser";
+  if (isStation(s)) return "5250";
+  if (!isTerminal(s)) return "Display";
+  if (s.name === "Root shell") return s.name;
+  return /serial/i.test(`${s.id} ${s.name || ""}`) ? "Serial" : "Terminal";
+}
 
 // ---------------------------------------------------------------- render
 function renderAll() {
@@ -1366,6 +1406,7 @@ function nodeMenuItems(id) {
     items.push("-");
     for (const s of surfaces) items.push({ label: `Open ${surfaceLabel(s).toLowerCase()}${s.name ? ` · ${s.name}` : ""}`, icon: surfaceIcon(s), run: () => openSurface(id, s) });
   }
+  for (const tool of toolsFor(n)) items.push({ label: `${tool.title}…`, run: () => openTool(tool) });
   items.push("-");
   if (!busy && !live && r && !r.blocked) items.push({ label: "Start", key: "P", run: () => power("start", [id]) });
   if (!busy && live) items.push({ label: "Stop", key: "P", run: () => power("stop", [id]) }, { label: "Rebuild", run: () => power("restart", [id]) });
@@ -1631,6 +1672,7 @@ function detailForNode(node) {
     powerButton(node, st, "btn small"),
     st.live ? el("button", { class: "btn small", disabled: labBusy(), title: "Stop this machine and build it again from the draft", text: "Rebuild", onclick: () => power("restart", [id]) }) : null,
     st.rt ? el("button", { class: "btn small", text: "Logs", title: `Open the log panel for ${node.name}`, onclick: () => openLogs(id) }) : null,
+    toolsFor(node).map((tool) => el("button", { class: "btn small", text: `${tool.title}…`, onclick: () => openTool(tool) })),
     (r?.fields || []).some((f) => f.key === "software") ? el("button", { class: "btn small", text: "Add software…", onclick: () => openLibrary(id) }) : null);
 
   const notes = [];
@@ -1698,6 +1740,15 @@ function detailForNode(node) {
         if (f.max !== undefined) ctl.max = f.max;
       } else if (f.kind === "multiline") {
         ctl = multilineEl(`field-${f.key}`, typeof cur === "string" ? cur : cur == null ? "" : JSON.stringify(cur, null, 2), (v) => set(v === "" ? undefined : v), f);
+      } else if (f.kind === "password") {
+        ctl = fieldInput("password", "", (v) => {
+          ctl.value = "";
+          if (v) set({ password: v });
+        }, f.key);
+        ctl.autocomplete = "new-password";
+        ctl.placeholder = cur ? "Password set" : "Enter a password";
+        ctl.setAttribute("aria-label", f.label);
+        if (f.max !== undefined) ctl.maxLength = f.max;
       } else ctl = fieldInput("text", cur ?? "", (v) => set(v), f.key);
       rows.push(row(f.label || f.key, ctl, { help: f.help, wide, changed, impact: st.live ? impactBadge(f.impact) : null }));
     }
@@ -3408,7 +3459,7 @@ function adoptSaved(v) {
   S.saved = normalizeDefinition(v.definition);
   S.draft = clone(S.saved);
   pruneSelection();
-  try { localStorage.setItem(DRAFT_KEY, JSON.stringify(S.draft)); } catch (_) {}
+  storeDraft();
 }
 async function stopLab() {
   const ok = await modal({ title: "Stop lab", body: el("div", { text: "Stop every running machine in this lab? Guest disks are temporary, so changes inside the guests are lost." }),
@@ -3430,7 +3481,10 @@ async function save() {
 }
 function exportDefinition() {
   const def = normalizeDefinition(S.draft);
-  for (const n of def.nodes) n.media = {};
+  for (const n of def.nodes) {
+    n.media = {};
+    for (const f of recipeOf(n)?.fields || []) if (f.kind === "password") delete n.config[f.key];
+  }
   const blob = new Blob([JSON.stringify(def, null, 2) + "\n"], { type: "application/json" });
   const a = el("a", { href: URL.createObjectURL(blob), download: `${slug(def.name)}.lab.json` });
   document.body.append(a); a.click(); a.remove();
@@ -4146,6 +4200,37 @@ libBox.addEventListener("keydown", (e) => {
   else if (e.key === "Backspace") { libQ.focus(); }
 });
 
+// ---------------------------------------------------------------- machine tools
+// A tool is a form the host declared for one recipe; it is offered on the
+// machines built from that recipe. Its values live only in the open dialog:
+// they go to the lab in one request and are never stored here.
+let TOOLS = [], toolLoads = 0;
+async function loadTools() {
+  toolLoads++;
+  try {
+    const list = (await api("GET", "/api/tools")).tools;
+    TOOLS = (Array.isArray(list) ? list : []).filter((t) => t && t.id && t.title);
+  } catch (_) {
+    TOOLS = [];
+    if (toolLoads < 4) setTimeout(loadTools, 15000);
+    return;
+  }
+  if (TOOLS.length) renderAll();
+}
+const toolsFor = (node) => (node ? TOOLS.filter((t) => t.recipe === node.recipe) : []);
+// The form itself, with its buttons, is rendered, checked and sent by
+// forms.js; the dialog only frames it.
+function openTool(tool) {
+  let shown = true;
+  // Only the dialog this form is in may be closed by it.
+  const form = LabForms.createForm(tool, { onClose: () => { if (shown) closeModal(); } });
+  // Closing the dialog abandons a request still in flight.
+  modal({ title: tool.title, body: form.node, sticky: true, closeButton: true,
+    wide: form.form.response === "text" || form.form.fields.some((f) => f.kind === "multiline") })
+    .then(() => { shown = false; form.close(); });
+  form.focus();
+}
+
 // ---------------------------------------------------------------- boot
 async function boot() {
   try { const ui = JSON.parse(localStorage.getItem(UI_KEY) || "null"); if (ui?.view === "topology") S.ui.view = "topology"; } catch (_) {}
@@ -4177,6 +4262,7 @@ async function boot() {
   S.fitPending = true;
   setView(S.ui.view);
   schedulePoll();
+  loadTools();
 }
 boot();
 })();

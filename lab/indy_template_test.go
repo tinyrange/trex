@@ -19,7 +19,7 @@ func (m *testIndyMedia) SameMediaVersion(other starfile.File) bool {
 }
 
 func TestIndyTemplateUsesMatchingMedia(t *testing.T) {
-	cache := &IndyTemplates{}
+	cache := &MediaTemplate{}
 	source := func(version string) map[string]starlark.Value {
 		return map[string]starlark.Value{"cd": &testIndyMedia{version: version}}
 	}
@@ -38,7 +38,7 @@ func TestIndyTemplateUsesMatchingMedia(t *testing.T) {
 }
 
 func TestIndyTemplateWaitsForMatchingPreparation(t *testing.T) {
-	cache := &IndyTemplates{}
+	cache := &MediaTemplate{}
 	media := map[string]starlark.Value{"cd": &testIndyMedia{version: "original"}}
 	started := make(chan struct{})
 	finish := make(chan struct{})

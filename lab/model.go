@@ -3,13 +3,8 @@
 package lab
 
 import (
-	"encoding/json"
-	"fmt"
-	"math"
-	"net/netip"
-	"regexp"
+	"context"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -64,6 +59,9 @@ type Field struct {
 	Help    string   `json:"help,omitempty"`
 	Min     int      `json:"min,omitempty"`
 	Max     int      `json:"max,omitempty"`
+	// EncodePassword prepares a password field's guest credential for storage.
+	// The saved value is hex encoded and the recipe receives the decoded bytes.
+	EncodePassword func(string) ([]byte, error) `json:"-"`
 }
 
 type Media struct {
@@ -96,15 +94,22 @@ type Recipe struct {
 	Hint        string  `json:"hint,omitempty"`
 	// Verified records evidence that the system has worked inside the lab:
 	// the date and what was observed. Empty means not yet proven in the lab.
-	Verified          string `json:"verified,omitempty"`
-	Function          string `json:"-"`
-	Module            string `json:"-"`
-	Backend           string `json:"-"`
-	AbsolutePointer   bool   `json:"-"`
-	DomainController  string `json:"domainController,omitempty"`
-	LegacyController  string `json:"legacyController,omitempty"`
-	ProvidesDomain    bool   `json:"-"`
-	FixedComputerName bool   `json:"-"`
+	Verified          string         `json:"verified,omitempty"`
+	Function          string         `json:"-"`
+	Module            string         `json:"-"`
+	Backend           string         `json:"-"`
+	ClusterMember     bool           `json:"-"`
+	PrepareFlag       string         `json:"-"`
+	PrepareConfig     map[string]any `json:"-"`
+	AbsolutePointer   bool           `json:"-"`
+	DomainController  string         `json:"domainController,omitempty"`
+	LegacyController  string         `json:"legacyController,omitempty"`
+	ProvidesDomain    bool           `json:"-"`
+	FixedComputerName bool           `json:"-"`
+	// BuildData supplies launcher-owned bytes to the recipe's configuration.
+	BuildData map[string][]byte `json:"-"`
+	// ImageInputs resolves additional private bytes when this recipe is built.
+	ImageInputs func(context.Context) (map[string][]byte, error) `json:"-"`
 }
 
 func (r Recipe) UsesQEMU() bool {
@@ -136,12 +141,6 @@ type Plan struct {
 }
 
 type MediaCheck func(recipe Recipe, slot Media, ref string) error
-
-var (
-	vmsName      = regexp.MustCompile(`^[A-Z0-9]{1,6}$`)
-	nodeID       = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
-	computerName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,14}$`)
-)
 
 func (n Node) Value(r Recipe, key string) any {
 	if value, ok := n.Config[key]; ok {
@@ -203,98 +202,23 @@ func (d Definition) Clone() Definition {
 	return out
 }
 
-func (d Definition) normalized(catalog map[string]Recipe) Definition {
-	out := d.Clone()
-	total := d.vmsVotes(catalog)
-	switches := make(map[string]map[string]bool)
-	for i := range out.Nodes {
-		n := &out.Nodes[i]
-		if catalog[n.Recipe].Function == "vms" {
-			n.expectedVotes = total[d.Network(n.ID)]
-		}
-		if !validExpose(n.Expose) {
-			n.Expose = nil
-		}
-		if isWebServer(catalog[n.Recipe]) {
-			delete(n.Config, "memoryMiB") // Definitions saved by the earlier VM recipe.
-		}
-		if choices, valid := softwareChoices(n.Config["software"]); valid {
-			if len(choices) == 0 {
-				delete(n.Config, "software")
-			} else {
-				n.Config["software"] = choices
-			}
-		}
-		if choices, valid := alpineChoices(n.Config["packages"]); valid {
-			if len(choices) == 0 {
-				delete(n.Config, "packages")
-			} else {
-				n.Config["packages"] = choices
-			}
-		}
-		if n.Recipe == "switch" {
-			switches[n.ID] = make(map[string]bool)
-		} else if _, current := catalog[n.Recipe]; !current {
-			for _, recipe := range catalog {
-				if recipe.LegacyController != "" && recipe.LegacyController == n.Recipe {
-					n.Recipe = recipe.ID
-					n.Config["role"] = "domain-controller"
-					break
-				}
-			}
-		}
+func (d Definition) normalized(catalog map[string]Recipe) (Definition, error) {
+	var result struct {
+		Definition Definition
+		Votes      map[string]int
 	}
-	for _, link := range out.Links {
-		for _, end := range [2]End{link.A, link.B} {
-			if used := switches[end.Node]; used != nil && end.Port != "lan" {
-				used[end.Port] = true
-			}
-		}
+	if err := graphCall(context.Background(), "normalize", &result, d, graphCatalog(catalog)); err != nil {
+		return Definition{}, err
 	}
-	for i := range out.Links {
-		link := &out.Links[i]
-		for _, end := range [2]*End{&link.A, &link.B} {
-			if used := switches[end.Node]; used != nil && end.Port == "lan" {
-				for number := 1; number <= switchPortLimit; number++ {
-					port := switchPortID(number)
-					if !used[port] {
-						end.Port = port
-						used[port] = true
-						break
-					}
-				}
-			}
-		}
+	for i := range result.Definition.Nodes {
+		n := &result.Definition.Nodes[i]
+		n.expectedVotes = result.Votes[n.ID]
 	}
-	return out
+	return result.Definition, nil
 }
-
-const switchPortLimit = 63
-
-func switchPortID(number int) string { return "port" + strconv.Itoa(number) }
 
 func isController(n Node, r Recipe) bool {
 	return r.ProvidesDomain && n.String(r, "role") == "domain-controller"
-}
-
-func vmsNumber(n Node, r Recipe, field string) int {
-	switch v := n.Value(r, field).(type) {
-	case int:
-		return v
-	case float64:
-		return int(v)
-	}
-	return 0
-}
-
-func (d Definition) vmsVotes(recipes map[string]Recipe) map[string]int {
-	total := map[string]int{}
-	for _, n := range d.Nodes {
-		if r := recipes[n.Recipe]; r.Function == "vms" {
-			total[d.Network(n.ID)] += vmsNumber(n, r, "votes")
-		}
-	}
-	return total
 }
 
 func isSwitch(r Recipe) bool    { return r.Function == "switch" }
@@ -315,42 +239,6 @@ func (d Definition) networkEnd(id string) End {
 		}
 	}
 	return End{}
-}
-
-func validValue(field Field, value any) bool {
-	switch field.Kind {
-	case "boolean":
-		_, ok := value.(bool)
-		return ok
-	case "number":
-		v, ok := value.(float64)
-		if !ok {
-			n, integer := value.(int)
-			v, ok = float64(n), integer
-		}
-		return ok && math.Trunc(v) == v && v >= float64(field.Min) && v <= float64(field.Max)
-	case "select":
-		for _, o := range field.Options {
-			if equalValue(o.Value, value) {
-				return true
-			}
-		}
-	case "packages":
-		selected, valid := softwareChoices(value)
-		return valid && len(selected) <= len(field.Options) && !slices.ContainsFunc(selected, func(id string) bool {
-			return !slices.ContainsFunc(field.Options, func(o Option) bool { return o.Value == id })
-		})
-	case "alpine-packages":
-		_, valid := alpineChoices(value)
-		return valid
-	case "string":
-		s, ok := value.(string)
-		return ok && len(s) <= 128
-	case "multiline":
-		s, ok := value.(string)
-		return ok && len(s) <= field.Max
-	}
-	return false
 }
 
 func softwareChoices(value any) ([]string, bool) {
@@ -395,264 +283,25 @@ func (m Media) Reference(n Node) string {
 // Validate returns graph and recipe errors, plus missing media when check is
 // supplied. The editor may save an incomplete draft.
 func Validate(d Definition, catalog map[string]Recipe, check MediaCheck) []Issue {
-	issues := []Issue{}
-	add := func(node, field, message string) { issues = append(issues, Issue{node, field, message}) }
-	if d.Version != 1 {
-		add("", "version", "Use a version 1 lab definition.")
-	}
-	if strings.TrimSpace(d.Name) == "" || len(d.Name) > 100 {
-		add("", "name", "Enter a lab name of up to 100 characters.")
-	}
-	if len(d.Nodes) > 64 || len(d.Links) > 128 {
-		add("", "", "A lab can contain up to 64 nodes and 128 links.")
-	}
-	vmsNames, vmsIDs := map[string]bool{}, map[int]bool{}
-	vmsTotal := d.vmsVotes(catalog)
-	nodes := make(map[string]Node)
-	for _, n := range d.Nodes {
-		if _, ok := nodes[n.ID]; ok || !nodeID.MatchString(n.ID) {
-			add(n.ID, "", "Each node needs a unique ID containing letters, digits, underscores, or hyphens.")
-		}
-		nodes[n.ID] = n
-		if strings.TrimSpace(n.Name) == "" || len(n.Name) > 80 {
-			add(n.ID, "name", "Enter a node name of up to 80 characters.")
-		}
-		if math.Abs(n.X) > 100_000 || math.Abs(n.Y) > 100_000 {
-			add(n.ID, "", "The node is outside the supported canvas.")
-		}
-		r, ok := catalog[n.Recipe]
-		if !ok {
-			add(n.ID, "recipe", "Unknown node recipe "+n.Recipe+".")
-			continue
-		}
-		if r.Blocked != "" && check != nil {
-			add(n.ID, "recipe", r.Blocked)
-		}
-		if r.Function == "vms" {
-			name, id := n.String(r, "member"), vmsNumber(n, r, "scsID")
-			if !vmsName.MatchString(name) || !strings.ContainsAny(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") || vmsNames[name] {
-				add(n.ID, "member", "Choose a unique SCS name of 1–6 uppercase letters and digits including a letter.")
-			}
-			if vmsIDs[id] {
-				add(n.ID, "scsID", "Each VMS member needs a unique SCS system ID.")
-			}
-			segment := d.Network(n.ID)
-			if n.String(r, "boot") == "cluster" && segment == "" {
-				add(n.ID, "links", "Connect the live VMS member to its cluster switch.")
-			}
-			if vmsTotal[segment] < 1 || vmsTotal[segment] > 127 {
-				add(n.ID, "votes", "Total VMS votes must be between 1 and 127.")
-			}
-			vmsNames[name], vmsIDs[id] = true, true
-		}
-		for key, value := range n.Config {
-			found := slices.IndexFunc(r.Fields, func(f Field) bool { return f.Key == key })
-			if found < 0 || !validValue(r.Fields[found], value) {
-				add(n.ID, key, "This recipe does not accept the selected value.")
-			}
-		}
-		if value := n.String(r, "computerName"); value != "" && !computerName.MatchString(value) {
-			add(n.ID, "computerName", "Use 1–15 letters, digits, or hyphens for the computer name.")
-		}
-		if value := n.String(r, "address"); value != "" {
-			prefix, err := netip.ParsePrefix(value)
-			if err != nil || !prefix.Addr().Is4() {
-				add(n.ID, "address", "Enter a valid IPv4 address and prefix, such as 10.20.0.40/24.")
-			} else if isWebServer(r) && !usableLANIP(prefix.Addr()) {
-				add(n.ID, "address", "Use a unicast IPv4 address for the Web Server.")
-			}
-		}
-		if isWebServer(r) {
-			if _, err := parseWebRoutes(n.String(r, "routes")); err != nil {
-				add(n.ID, "routes", err.Error())
-			}
-		}
-		for _, slot := range r.Media {
-			if check != nil && slot.Active(n, r) {
-				if ref := slot.Reference(n); ref == "" {
-					add(n.ID, slot.Key, "Choose "+slot.Label+".")
-				} else if err := check(r, slot, ref); err != nil {
-					add(n.ID, slot.Key, err.Error())
-				}
-			}
-		}
-		for key := range n.Media {
-			if !slices.ContainsFunc(r.Media, func(m Media) bool { return m.Key == key }) {
-				add(n.ID, key, "Unknown media slot.")
-			}
-		}
-	}
-
-	connections := make(map[string]string)
-	switchPorts := make(map[End]bool)
-	for _, l := range d.Links {
-		a, aOK := nodes[l.A.Node]
-		b, bOK := nodes[l.B.Node]
-		if !aOK || !bOK || a.ID == b.ID {
-			add("", "links", "Connect ports on two different existing nodes.")
-			continue
-		}
-		ra, rb := catalog[a.Recipe], catalog[b.Recipe]
-		if !slices.ContainsFunc(ra.Ports, func(p Port) bool { return p.ID == l.A.Port }) ||
-			!slices.ContainsFunc(rb.Ports, func(p Port) bool { return p.ID == l.B.Port }) {
-			add("", "links", "A link refers to an unavailable Ethernet port.")
-			continue
-		}
-		if isSwitch(ra) == isSwitch(rb) {
-			add("", "links", "Connect an Ethernet port to an isolated switch.")
-			continue
-		}
-		switchEnd := l.B
-		if isSwitch(ra) {
-			a, b = b, a
-			switchEnd = l.A
-		}
-		if switchPorts[switchEnd] {
-			add(b.ID, "links", "Each switch port accepts one cable.")
-		}
-		switchPorts[switchEnd] = true
-		if connections[a.ID] != "" {
-			add(a.ID, "links", "This node has one Ethernet adapter.")
-		}
-		connections[a.ID] = b.ID
-	}
-	controllers := make(map[string]string)
-	dhcpServers := make(map[string]bool)
-	for _, n := range d.Nodes {
-		r := catalog[n.Recipe]
-		if isRouter(r) {
-			segment := connections[n.ID]
-			if segment == "" {
-				add(n.ID, "links", "Connect the router’s LAN port to an isolated switch.")
-			}
-			cfg, field, err := routerSettings(n, r)
-			if err != nil {
-				add(n.ID, field, err.Error())
-			} else if cfg.enabled && segment != "" {
-				if dhcpServers[segment] {
-					add(n.ID, "dhcp", "Use one DHCP server per isolated switch.")
-				}
-				dhcpServers[segment] = true
-			}
-		}
-		if isController(n, r) {
-			segment := connections[n.ID]
-			if segment == "" && check != nil {
-				add(n.ID, "links", "Connect this controller to an isolated Ethernet switch.")
-			}
-			if segment != "" {
-				if controllers[segment] != "" {
-					add(n.ID, "links", "Use one domain controller per isolated switch.")
-				}
-				controllers[segment] = n.ID
-			}
-		}
-		id := n.String(r, "domain")
-		if id == "" {
-			continue
-		}
-		controller, ok := nodes[id]
-		compatible := isController(controller, catalog[controller.Recipe]) && controller.Recipe == r.DomainController
-		if r.FixedComputerName && n.String(r, "computerName") != "" {
-			add(n.ID, "computerName", "Leave the computer name empty to use the controller’s preprovisioned account.")
-		}
-		if !ok || id == n.ID || !compatible {
-			add(n.ID, "domain", "Select a compatible domain controller from this lab.")
-			continue
-		}
-		if connections[n.ID] == "" || connections[n.ID] != connections[id] {
-			add(n.ID, "links", "Connect the domain controller and its member to the same isolated switch.")
-		}
+	media, router := validationBindings(catalog, check)
+	var issues []Issue
+	if err := graphCall(context.Background(), "validate", &issues, d, graphCatalog(catalog), media, router); err != nil {
+		return []Issue{{Message: err.Error()}}
 	}
 	return issues
 }
 
-func equalValue(a, b any) bool {
-	x, _ := json.Marshal(a)
-	y, _ := json.Marshal(b)
-	return string(x) == string(y)
-}
-
-// Diff compares the proposed lab with the nodes that actually own resources.
-func Diff(d Definition, actual Definition, recipes map[string]Recipe, check MediaCheck) Plan {
-	p := Plan{Changes: []Change{}, Issues: Validate(d, recipes, check)}
-	desiredVotes, activeVotes := d.vmsVotes(recipes), actual.vmsVotes(recipes)
-	for _, old := range actual.Nodes {
-		if _, exists := d.Node(old.ID); !exists {
-			p.Changes = append(p.Changes, Change{old.ID, "stop", "Remove " + old.Name + " from the running lab."})
+// Diff compares the proposed topology with the resources actually running.
+func Diff(d, actual Definition, catalog map[string]Recipe, check MediaCheck) Plan {
+	p := Plan{Changes: []Change{}, Issues: Validate(d, catalog, check)}
+	votes := map[string]int{}
+	for _, n := range actual.Nodes {
+		if n.expectedVotes != 0 {
+			votes[n.ID] = n.expectedVotes
 		}
 	}
-	for _, n := range d.Nodes {
-		r := recipes[n.Recipe]
-		old, exists := actual.Node(n.ID)
-		switch {
-		case !exists:
-			detail := "Start " + n.Name + "."
-			if n.String(r, "domain") != "" {
-				detail = "Provision this workstation and attach it to the running domain."
-			}
-			p.Changes = append(p.Changes, Change{n.ID, "start", detail})
-		case old.Recipe != n.Recipe:
-			detail := "Change system recipe. Replace the guest’s temporary disk."
-			if isWebServer(r) || isWebServer(recipes[old.Recipe]) {
-				detail = "Change the node recipe and restart it."
-			}
-			p.Changes = append(p.Changes, Change{n.ID, "rebuild", detail})
-		default:
-			if r.Function == "vms" {
-				previous := old.expectedVotes
-				if previous == 0 {
-					previous = activeVotes[actual.Network(n.ID)]
-				} // A definition read from JSON has no runtime settings.
-				if previous != desiredVotes[d.Network(n.ID)] {
-					p.Changes = append(p.Changes, Change{n.ID, "rebuild", "Update the member disk's expected votes."})
-				}
-			}
-			if old.Name != n.Name || old.X != n.X || old.Y != n.Y {
-				p.Changes = append(p.Changes, Change{n.ID, "layout", "Update the editor layout and label."})
-			}
-			for _, m := range r.Media {
-				if (m.Active(n, r) || m.Active(old, r)) && m.Reference(old) != m.Reference(n) {
-					detail := "Change " + m.Label + ". Replace the guest’s temporary disk."
-					if isWebServer(r) {
-						detail = "Reload the Web Server with the selected HTML file."
-					}
-					p.Changes = append(p.Changes, Change{n.ID, "rebuild", detail})
-				}
-			}
-			for _, f := range r.Fields {
-				if !equalValue(old.Value(r, f.Key), n.Value(r, f.Key)) {
-					p.Changes = append(p.Changes, Change{n.ID, f.Impact, fmt.Sprintf("Change %s.", f.Label)})
-				}
-			}
-			if !isSwitch(r) {
-				before, after := actual.networkEnd(n.ID), d.networkEnd(n.ID)
-				switch {
-				case before.Node != after.Node:
-					detail := "Move the guest’s Ethernet adapter. Replace the guest’s temporary disk."
-					if isRouter(r) {
-						detail = "Move the router to a different switch."
-					} else if isWebServer(r) {
-						detail = "Restart the Web Server on the selected lab network."
-					}
-					p.Changes = append(p.Changes, Change{n.ID, "rebuild", detail})
-				case before.Port != after.Port:
-					p.Changes = append(p.Changes, Change{n.ID, "layout", "Move the cable to a different port on the same isolated switch."})
-				}
-			}
-		}
-	}
-	for _, n := range d.Nodes {
-		r := recipes[n.Recipe]
-		controller := n.String(r, "domain")
-		if controller == "" {
-			continue
-		}
-		if _, exists := actual.Node(n.ID); exists && slices.ContainsFunc(p.Changes, func(c Change) bool {
-			return c.Node == controller && (c.Action == "rebuild" || c.Action == "start")
-		}) {
-			p.Changes = append(p.Changes, Change{n.ID, "rebuild", "Re-establish machine trust after the controller is rebuilt."})
-		}
+	if err := graphCall(context.Background(), "changes", &p.Changes, d, actual, graphCatalog(catalog), votes); err != nil {
+		p.Issues = append(p.Issues, Issue{Message: err.Error()})
 	}
 	return p
 }

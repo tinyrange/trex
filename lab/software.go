@@ -1,6 +1,12 @@
 package lab
 
-import "sort"
+import (
+	"context"
+	_ "embed"
+	"github.com/tinyrange/trex/script/policy"
+	"slices"
+	"sync"
+)
 
 type SoftwareTitle struct {
 	ID      string           `json:"id"`
@@ -18,59 +24,61 @@ type SoftwareTarget struct {
 
 // SoftwareAlias is a title installed as part of a selectable package.
 type SoftwareAlias struct {
-	ID, Title, Package string
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Package string `json:"package"`
 }
 
-// SoftwareLibrary combines preinstallation options with standalone application
-// smoke recipes. The options take precedence for their OS.
+//go:embed recipes/library.star
+var librarySource string
+var libraryModule = sync.OnceValues(func() (*policy.Module, error) { return policy.Compile("library.star", librarySource, nil) })
+
+// OverlayCatalog preserves the native capabilities of selected recipes.
+func OverlayCatalog(base, extension []Recipe) ([]Recipe, error) {
+	all := append(slices.Clone(base), extension...)
+	type binding struct {
+		ID       string `json:"id"`
+		Module   string `json:"module"`
+		Function string `json:"function"`
+	}
+	keys := make([]binding, len(all))
+	for i, r := range all {
+		keys[i] = binding{r.ID, r.Module, r.Function}
+	}
+	m, err := libraryModule()
+	if err != nil {
+		return nil, err
+	}
+	result, err := m.Call(context.Background(), "overlay", keys, len(base))
+	if err != nil {
+		return nil, displayError(err)
+	}
+	var order []int
+	if err := policy.Decode(result, &order); err != nil {
+		return nil, err
+	}
+	out := make([]Recipe, 0, len(order))
+	for _, i := range order {
+		r := all[i]
+		r.Media = slices.Clone(r.Media)
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// SoftwareLibrary projects the catalog's installable titles and smoke references.
 func SoftwareLibrary(recipes []Recipe, aliases []SoftwareAlias, references []SoftwareTitle) []SoftwareTitle {
-	byID := make(map[string]SoftwareTitle)
-	add := func(id, title string, target SoftwareTarget) {
-		entry, found := byID[id]
-		if !found {
-			entry = SoftwareTitle{ID: id, Title: title}
-		}
-		for _, existing := range entry.Targets {
-			if existing.OS == target.OS {
-				return
-			}
-		}
-		entry.Targets = append(entry.Targets, target)
-		byID[id] = entry
+	m, err := libraryModule()
+	if err != nil {
+		panic(err)
 	}
-	for _, r := range recipes {
-		for _, f := range r.Fields {
-			if f.Key != "software" {
-				continue
-			}
-			for _, o := range f.Options {
-				id, _ := o.Value.(string)
-				if id == "" {
-					continue
-				}
-				target := SoftwareTarget{OS: r.Title, Availability: "lab", Recipe: r.ID, Package: id}
-				add(id, o.Label, target)
-				for _, alias := range aliases {
-					if alias.Package == id {
-						target.Via = o.Label
-						add(alias.ID, alias.Title, target)
-					}
-				}
-			}
-		}
+	result, err := m.Call(context.Background(), "software_library", recipes, aliases, references)
+	if err != nil {
+		panic(err)
 	}
-
-	for _, entry := range references {
-		for _, target := range entry.Targets {
-			add(entry.ID, entry.Title, target)
-		}
+	var out []SoftwareTitle
+	if err := policy.Decode(result, &out); err != nil {
+		panic(err)
 	}
-
-	out := make([]SoftwareTitle, 0, len(byID))
-	for _, entry := range byID {
-		sort.Slice(entry.Targets, func(i, j int) bool { return entry.Targets[i].OS < entry.Targets[j].OS })
-		out = append(out, entry)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Title < out[j].Title })
 	return out
 }

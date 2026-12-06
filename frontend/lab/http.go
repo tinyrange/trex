@@ -2,7 +2,7 @@ package labfrontend
 
 import (
 	"context"
-	"crypto/sha256"
+
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,9 +12,11 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/tinyrange/trex/lab"
+	labtools "github.com/tinyrange/trex/lab/tools"
 	"github.com/tinyrange/trex/vmm"
 )
 
@@ -27,91 +29,15 @@ type httpApp struct {
 	software                            []lab.SoftwareTitle
 	alpine                              *lab.AlpineRepository
 	guestSite                           *guestSite
+	tools                               *labtools.Set
 	localHost, tailnetHost, tailnetUser string
 }
 
 func (a httpApp) handler(ui fs.FS) http.Handler {
-	mux := http.NewServeMux()
-	mux.Handle("GET /", http.FileServerFS(ui))
-	mux.HandleFunc("GET /api/catalog", func(w http.ResponseWriter, r *http.Request) {
-		var guest *guestSiteLink
-		if a.guestSite != nil {
-			guest = a.guestSite.link(r.Host == a.tailnetHost)
-		}
-		reply(w, struct {
-			Recipes   []lab.Recipe   `json:"recipes"`
-			Templates []lab.Template `json:"templates"`
-			GuestSite *guestSiteLink `json:"guestSite,omitempty"`
-		}{a.catalog, a.templates, guest})
-	})
-	mux.HandleFunc("GET /api/software", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, struct {
-			Software []lab.SoftwareTitle `json:"software"`
-		}{a.software})
-	})
-	mux.HandleFunc("GET /api/alpine/packages", func(w http.ResponseWriter, r *http.Request) {
-		query := r.URL.Query().Get("q")
-		if len(query) > 128 {
-			http.Error(w, "Use a package query of up to 128 bytes.", http.StatusBadRequest)
-			return
-		}
-		if a.alpine == nil {
-			http.Error(w, "The Alpine repository is unavailable.", http.StatusServiceUnavailable)
-			return
-		}
-		packages, err := a.alpine.Search(r.Context(), query)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		reply(w, struct {
-			Packages []lab.AlpinePackage `json:"packages"`
-		}{packages})
-	})
-	mux.HandleFunc("GET /api/lab", func(w http.ResponseWriter, r *http.Request) { replyIfChanged(w, r, a.manager.View()) })
-	mux.HandleFunc("PUT /api/lab", a.definition(func(w http.ResponseWriter, d lab.Definition) {
-		view, err := a.manager.Save(d)
-		respond(w, view, err)
-	}))
-	mux.HandleFunc("POST /api/plan", a.definition(func(w http.ResponseWriter, d lab.Definition) { reply(w, a.manager.Plan(d)) }))
-	mux.HandleFunc("POST /api/apply", a.definition(func(w http.ResponseWriter, d lab.Definition) {
-		view, err := a.manager.Apply(d)
-		respond(w, view, err)
-	}))
-	mux.HandleFunc("POST /api/run", a.definition(func(w http.ResponseWriter, d lab.Definition) {
-		view, err := a.manager.Run(d)
-		respond(w, view, err)
-	}))
-	mux.HandleFunc("POST /api/stop", func(w http.ResponseWriter, r *http.Request) { reply(w, a.manager.Stop()) })
-	mux.HandleFunc("GET /api/media", func(w http.ResponseWriter, r *http.Request) {
-		dir := r.URL.Query().Get("dir")
-		if dir == "." {
-			dir = ""
-		}
-		page, err := a.media.browse(dir)
-		respond(w, page, err)
-	})
-	mux.HandleFunc("GET /api/nodes/{id}/surfaces/{surface}/frame", a.surface(a.frame))
-	mux.HandleFunc("GET /api/nodes/{id}/surfaces/{surface}/display", a.surface(a.display))
-	mux.HandleFunc("GET /api/nodes/{id}/surfaces/{surface}/terminal", a.surface(a.terminal))
-	mux.HandleFunc("GET /api/nodes/{id}/surfaces/{surface}/serial", a.surface(a.serial))
-	mux.HandleFunc("POST /api/nodes/{id}/surfaces/{surface}/input", a.surface(a.input))
-	mux.HandleFunc("PUT /api/nodes/{id}/expose", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Ports []int `json:"ports"`
-		}
-		if !decode(w, r, &body) {
-			return
-		}
-		view, err := a.manager.SetExpose(r.PathValue("id"), body.Ports)
-		respond(w, view, err)
-	})
-	mux.HandleFunc("GET /api/nodes/{id}/surfaces/{surface}/station/screen", a.surface(a.station("/api/screen")))
-	mux.HandleFunc("POST /api/nodes/{id}/surfaces/{surface}/station/input", a.surface(a.station("/api/input")))
-	mux.HandleFunc("GET /api/nodes/{id}/surfaces/{surface}/browse-session", a.surface(a.webSession))
-	mux.HandleFunc("GET /api/nodes/{id}/surfaces/{surface}/browse/{$}", a.surface(a.openWeb))
-	web := http.NewServeMux()
-	web.HandleFunc("/api/nodes/{id}/surfaces/{surface}/browse/{key}/{path...}", a.surface(a.browseWeb))
+	mux, web, err := a.routes(ui)
+	if err != nil {
+		panic(err)
+	} // The application module is embedded and checked at build time by its HTTP tests.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := "http://" + a.localHost
 		switch r.Host {
@@ -154,32 +80,6 @@ func reply(w http.ResponseWriter, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-// replyIfChanged lets a polling editor skip a view it already holds.
-func replyIfChanged(w http.ResponseWriter, r *http.Request, value any) {
-	body, err := json.Marshal(value)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	sum := sha256.Sum256(body)
-	tag := `"` + hex.EncodeToString(sum[:12]) + `"`
-	w.Header().Set("ETag", tag)
-	if r.Header.Get("If-None-Match") == tag {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(append(body, '\n'))
-}
-
-func respond(w http.ResponseWriter, value any, err error) {
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
-		return
-	}
-	reply(w, value)
-}
-
 func decode(w http.ResponseWriter, r *http.Request, value any) bool {
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512<<10))
 	d.DisallowUnknownFields()
@@ -193,10 +93,43 @@ func decode(w http.ResponseWriter, r *http.Request, value any) bool {
 func (a httpApp) definition(fn func(http.ResponseWriter, lab.Definition)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var d lab.Definition
-		if decode(w, r, &d) {
-			fn(w, d)
+		if !decode(w, r, &d) {
+			return
+		}
+		if err := a.encodePasswords(d); err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		fn(w, d)
+	}
+}
+
+func (a httpApp) encodePasswords(d lab.Definition) error {
+	for _, node := range d.Nodes {
+		i := slices.IndexFunc(a.catalog, func(recipe lab.Recipe) bool { return recipe.ID == node.Recipe })
+		if i < 0 {
+			continue
+		}
+		for _, field := range a.catalog[i].Fields {
+			if field.Kind != "password" {
+				continue
+			}
+			input, submitted := node.Config[field.Key].(map[string]any)
+			if !submitted {
+				continue
+			}
+			password, ok := input["password"].(string)
+			if !ok || len(input) != 1 || field.EncodePassword == nil {
+				return errors.New("Invalid entry for " + field.Label + ".")
+			}
+			credential, err := field.EncodePassword(password)
+			if err != nil {
+				return err
+			}
+			node.Config[field.Key] = hex.EncodeToString(credential)
 		}
 	}
+	return nil
 }
 
 func (a httpApp) surface(f func(http.ResponseWriter, *http.Request, lab.Surface)) http.HandlerFunc {

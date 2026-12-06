@@ -963,3 +963,67 @@ mark { background: rgba(88,166,255,.26); }
 .machines td.c-net .addr, .machines td.c-net .svc-tag { flex: none; margin-left: 0; }
 .stn-screen .neg { position: relative; }
 .stn-screen .neg::after { content: "-"; position: absolute; left: 100%; top: 0; color: var(--y); background: #000; }
+
+/* ---------- dialogs ---------- */
+.modal .m-head { display: flex; align-items: flex-start; gap: 8px; }
+.modal .m-head h2 { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.modal .m-close { flex: none; margin: 10px 10px 0 0; }
+
+/* ---------- machine tools ---------- */
+.tool-form { display: block; }
+.tool-edit, .tool-result { display: grid; gap: 12px; }
+.tool-intro { color: var(--text-dim); overflow-wrap: anywhere; }
+.tool-field { display: grid; gap: 5px; min-width: 0; }
+.tool-label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-weight: 600; color: var(--text); }
+.tool-label .tag { font-weight: 400; }
+.tool-help { margin-top: -2px; color: var(--text-dim); font-size: 12px; overflow-wrap: anywhere; }
+.tool-error { color: #ffb3ad; font-size: 12px; overflow-wrap: anywhere; }
+.tool-error::before { content: "!"; display: inline-grid; place-items: center; width: 14px; height: 14px; margin-right: 6px; border-radius: 50%; background: var(--err); color: #1a0d0c; font: 700 10px/1 var(--sans); vertical-align: 1px; }
+.tool-form .tool-input { height: 30px; padding: 0 9px; font-size: 12.5px; }
+.tool-form .tool-input:focus-visible { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px; }
+.tool-form .tool-input:disabled { opacity: .6; }
+.tool-form textarea.tool-multiline { display: block; height: 160px; min-height: 60px; padding: 7px 9px; resize: vertical; white-space: pre; overflow: auto; tab-size: 2; font-family: var(--mono); font-size: 12px; }
+.tool-field.bad .tool-input, .tool-field.bad .tool-drop { border-color: var(--err); }
+
+/* The file target: one large button while empty, a file row once chosen. */
+.tool-drop { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--panel-2); }
+.tool-drop.empty { padding: 0; border-style: dashed; }
+.tool-drop.over { border-color: var(--accent); border-style: solid; background: var(--accent-soft); }
+.tool-file-info { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.tool-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.tool-file-size { color: var(--text-dim); font-size: 11.5px; }
+.tool-browse { flex: none; height: 26px; padding: 0 10px; border-radius: var(--radius); border: 1px solid var(--border-strong); background: var(--panel-3); color: var(--text); cursor: pointer; white-space: nowrap; }
+.tool-browse:hover:not(:disabled) { border-color: #46505e; background: #252b35; }
+.tool-browse:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tool-browse:disabled, .tool-drop .act:disabled { opacity: .5; cursor: default; }
+.tool-drop .act { flex: none; height: 26px; padding: 0 9px; font-size: 12px; }
+.tool-drop.empty .tool-browse { flex: 1; display: grid; justify-items: center; gap: 3px; height: auto; min-height: 104px; padding: 18px 14px; border: 0; border-radius: 5px; background: transparent; white-space: normal; text-align: center; }
+.tool-drop.empty .tool-browse:hover:not(:disabled) { background: var(--panel-3); }
+.tool-drop.empty .tool-drop-title { align-self: end; font-size: 13.5px; font-weight: 600; color: var(--accent); }
+.tool-drop-sub { align-self: start; display: grid; gap: 3px; color: var(--text-dim); font-size: 12px; }
+.tool-drop-limit { color: var(--text-dim); }
+
+.tool-alert { padding: 8px 10px; border: 1px solid rgba(248,81,73,.5); border-radius: var(--radius); background: rgba(248,81,73,.08); color: #ffb3ad; overflow-wrap: anywhere; white-space: pre-wrap; }
+.tool-status { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--panel-2); color: var(--text-dim); overflow-wrap: anywhere; outline: none; }
+.tool-status.busy { color: var(--text); }
+.tool-status.ok { border-color: rgba(63,185,80,.45); color: var(--text); }
+.tool-status-line { display: flex; align-items: center; gap: 8px; }
+.tool-status-text { flex: 1; min-width: 0; }
+.tool-progress { height: 3px; border-radius: 2px; background: var(--panel-3); overflow: hidden; }
+.tool-progress i { display: block; width: 35%; height: 100%; border-radius: 2px; background: var(--accent); animation: tool-slide 1.2s ease-in-out infinite; }
+@keyframes tool-slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+@media (prefers-reduced-motion: reduce) { .tool-progress i { width: 100%; animation: pulse 2s ease-in-out infinite; } }
+
+.tool-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; padding-top: 2px; }
+.tool-actions .btn { height: 28px; padding: 0 12px; }
+/* A long form scrolls inside the dialog; its buttons stay in reach. */
+.tool-edit > .tool-actions { position: sticky; bottom: 0; margin: 0 -4px -10px; padding: 8px 4px 10px; background: var(--panel); }
+.tool-result .tool-actions .btn:first-child { margin-right: auto; }
+.tool-saved { flex: 1; min-width: 0; text-align: right; color: var(--text-dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-result-head { display: grid; gap: 2px; min-width: 0; }
+.tool-result-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-result-meta { color: var(--text-dim); font-size: 12px; }
+.tool-result-meta.warn { color: var(--warn); }
+.tool-report { margin: 0; min-height: 120px; max-height: 52vh; padding: 10px 12px; overflow: auto; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--bg); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; user-select: text; }
+.tool-report:focus-visible { border-color: var(--accent); outline: 1px solid var(--accent); }
+.tool-report-empty { padding: 24px 12px; border: 1px dashed var(--border-strong); border-radius: var(--radius); color: var(--text-dim); text-align: center; outline: none; }

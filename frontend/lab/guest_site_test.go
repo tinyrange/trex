@@ -36,6 +36,9 @@ func TestGuestSiteKeepsTopLevelPageAndIsolatesBrowserSessions(t *testing.T) {
 		case "/redirect":
 			response.StatusCode = http.StatusFound
 			response.Header.Set("Location", "http://"+guestWebHost+"/action")
+		case "/report":
+			response.Header.Set("Content-Disposition", `attachment; filename="report.txt"`)
+			response.Body = io.NopCloser(strings.NewReader("diagnostic report"))
 		}
 		return response, nil
 	})
@@ -78,6 +81,9 @@ func TestGuestSiteKeepsTopLevelPageAndIsolatesBrowserSessions(t *testing.T) {
 	if entry.Code != http.StatusOK || entry.Body.String() != page || len(cookies) != 1 || cookies[0].Name == "guest" || !cookies[0].Secure || !cookies[0].HttpOnly {
 		t.Fatalf("unexpected top-level page: %d %q %v", entry.Code, entry.Body.String(), cookies)
 	}
+	if policy := entry.Header().Get("Referrer-Policy"); policy != "same-origin" {
+		t.Fatalf("guest pages must retain the origin on same-origin form submissions, got %q", policy)
+	}
 	if w := do("POST", "/action", "owner", origin, cookies[0]); w.Code != http.StatusOK || w.Body.String() != "guest=first" {
 		t.Fatalf("login session failed: %d %q", w.Code, w.Body.String())
 	}
@@ -89,5 +95,9 @@ func TestGuestSiteKeepsTopLevelPageAndIsolatesBrowserSessions(t *testing.T) {
 	}
 	if w := do("GET", "/redirect", "owner", "", cookies[0]); w.Code != http.StatusFound || w.Header().Get("Location") != "/action" {
 		t.Fatalf("guest redirect failed: %d %v", w.Code, w.Header())
+	}
+	if w := do("POST", "/report", "owner", origin, cookies[0]); w.Code != http.StatusOK ||
+		w.Header().Get("Content-Disposition") != `attachment; filename="report.txt"` || w.Body.String() != "diagnostic report" {
+		t.Fatalf("guest download failed: %d %v", w.Code, w.Header())
 	}
 }

@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"go.starlark.net/starlark"
 	"io"
 	"io/fs"
 	"strings"
 
 	"github.com/tinyrange/trex/storage"
+	"go.starlark.net/starlark"
 )
 
 // Program runs trusted application policy from a closed, caller-owned filesystem.
@@ -23,11 +23,39 @@ type Program struct {
 	Args          []string
 	Builtins      starlark.StringDict
 	Print         func(string)
-	DerivedCache  storage.DerivedCache
+	// Result consumes the return value of main before program-owned resources close.
+	Result       func(starlark.Value) error
+	DerivedCache storage.DerivedCache
 	// Optional scoped repl() console. The caller owns the streams and must unblock
 	// Input on cancellation; nil Input leaves interactive evaluation unavailable.
 	Input               io.Reader
 	Output, ErrorOutput io.Writer
+}
+
+// ExecModule evaluates a declaration and its imports with the normal program
+// environment. Resources opened during declaration belong to this evaluation.
+func (p Program) ExecModule(ctx context.Context, name, source string, steps uint64) error {
+	return p.withThread(ctx, func(thread *starlark.Thread, env starlark.StringDict) error {
+		if steps != 0 {
+			thread.SetMaxExecutionSteps(thread.ExecutionSteps() + steps)
+		}
+		_, err := starlark.ExecFileOptions(starlarkFileOptions(), thread, workspaceLabel(name), source, env)
+		return err
+	})
+}
+
+// Call invokes an exported function with a fresh runtime and resource lifetime.
+func (p Program) Call(ctx context.Context, fn starlark.Callable, args starlark.Tuple, steps uint64) (starlark.Value, error) {
+	var result starlark.Value
+	err := p.withThread(ctx, func(thread *starlark.Thread, _ starlark.StringDict) error {
+		if steps != 0 {
+			thread.SetMaxExecutionSteps(thread.ExecutionSteps() + steps)
+		}
+		var err error
+		result, err = starlark.Call(thread, fn, args, nil)
+		return err
+	})
+	return result, err
 }
 
 // RunProgram owns all resources created by the program until main returns.
@@ -36,6 +64,31 @@ type Program struct {
 func RunProgram(ctx context.Context, p Program) (err error) {
 	if p.Files == nil {
 		return fmt.Errorf("program filesystem is nil")
+	}
+	return p.withThread(ctx, func(thread *starlark.Thread, _ starlark.StringDict) error {
+		globals, err := thread.Load(thread, "//"+p.Entry)
+		if err != nil {
+			return err
+		}
+		main, ok := globals["main"]
+		if !ok {
+			return fmt.Errorf("program has no main")
+		}
+		args := make(starlark.Tuple, len(p.Args))
+		for i, s := range p.Args {
+			args[i] = starlark.String(s)
+		}
+		result, err := starlark.Call(thread, main, starlark.Tuple{args}, nil)
+		if err == nil && p.Result != nil {
+			return p.Result(result)
+		}
+		return err
+	})
+}
+
+func (p Program) withThread(ctx context.Context, execute func(*starlark.Thread, starlark.StringDict) error) (err error) {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	environment := predeclared()
 	for name, value := range p.Builtins {
@@ -48,6 +101,7 @@ func RunProgram(ctx context.Context, p Program) (err error) {
 	thread := &starlark.Thread{Name: "application", Load: loader.Load}
 	thread.SetLocal(moduleLoaderKey, loader)
 	thread.SetLocal(starlarkProgramCancelledKey, ctx.Err)
+	thread.SetLocal(programContextKey, ctx)
 	resources := installRuntimeResources(thread)
 	resources.Derived = p.DerivedCache
 	installInternet(thread, p.AllowInternet)
@@ -88,20 +142,7 @@ func RunProgram(ctx context.Context, p Program) (err error) {
 		return err
 	}
 	thread.SetLocal(starlarkEnvironmentKey, environment)
-	globals, err := loader.Load(thread, "//"+p.Entry)
-	if err != nil {
-		return err
-	}
-	main, ok := globals["main"]
-	if !ok {
-		return fmt.Errorf("program has no main")
-	}
-	args := make(starlark.Tuple, len(p.Args))
-	for i, s := range p.Args {
-		args[i] = starlark.String(s)
-	}
-	_, err = starlark.Call(thread, main, starlark.Tuple{args}, nil)
-	return err
+	return execute(thread, environment)
 }
 
 // The owner unblocks a native read on cancellation. Treat that canceled read as
@@ -122,3 +163,13 @@ func (r programInput) Read(p []byte) (int, error) {
 	}
 	return n, err
 }
+
+// ProgramContext returns the context for the current program invocation.
+func ProgramContext(t *starlark.Thread) context.Context {
+	if ctx, ok := t.Local(programContextKey).(context.Context); ok {
+		return ctx
+	}
+	return context.Background()
+}
+
+const programContextKey = "trex.runtime.program.context"

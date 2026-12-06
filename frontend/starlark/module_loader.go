@@ -233,6 +233,9 @@ func cleanModulePath(name string) (string, error) {
 }
 
 func (l *moduleLoader) workspacePath(modulePath string) (string, error) {
+	if l.workspace == nil {
+		return "", fmt.Errorf("load %q: no workspace filesystem is configured", modulePath)
+	}
 	return cleanModulePath(modulePath)
 }
 

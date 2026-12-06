@@ -5,5 +5,5 @@ import "embed"
 
 // Files holds the editor and its browser dependencies.
 //
-//go:embed index.html style.css app.js vendor
+//go:embed index.html style.css app.js forms.js vendor
 var Files embed.FS

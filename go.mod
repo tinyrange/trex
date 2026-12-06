@@ -3,6 +3,7 @@ module github.com/tinyrange/trex
 go 1.25.5
 
 require (
+	github.com/ProtonMail/go-crypto v1.5.2
 	github.com/benhoyt/goawk v1.32.0
 	github.com/go-git/go-git/v5 v5.19.2
 	github.com/klauspost/compress v1.18.6
@@ -25,6 +26,7 @@ require (
 
 require (
 	github.com/Microsoft/go-winio v0.6.2 // indirect
+	github.com/cloudflare/circl v1.6.3 // indirect
 	github.com/containerd/stargz-snapshotter/estargz v0.18.2 // indirect
 	github.com/cyphar/filepath-securejoin v0.6.1 // indirect
 	github.com/ebitengine/purego v0.10.0 // indirect
