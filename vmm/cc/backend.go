@@ -267,9 +267,6 @@ func (b *Backend) Validate(m vmm.Machine) []vmm.ValidationIssue {
 	if len(m.Networks) > 1 {
 		add("networks", "cc PC supports one Ethernet controller")
 	}
-	if len(m.Networks) != 0 && m.Architecture != "x86_64" && (b.ACPI || b.PCIIDE) {
-		add("networks", "ACPI SCI and ISA NE2000 currently require the same IRQ9")
-	}
 	for _, network := range m.Networks {
 		if network.Kind != "ethernet" || network.Switch == nil || network.MAC == [6]byte{} || network.MAC[0]&1 != 0 {
 			add("networks", "Ethernet requires a switch and a unicast MAC")
@@ -299,6 +296,19 @@ func (b *Backend) Validate(m vmm.Machine) []vmm.ValidationIssue {
 	}
 	return issues
 }
+
+// pciEthernet reports whether the guest's Ethernet controller is the PCI
+// e1000 rather than the ISA NE2000. ACPI platforms route the SCI through
+// IRQ9, the NE2000's fixed line, so they use the PCI device on GSI 18.
+func (b *Backend) pciEthernet(architecture string) bool {
+	return b.hasACPI(architecture)
+}
+
+// hasACPI reports whether the platform installs ACPI tables.
+func (b *Backend) hasACPI(architecture string) bool {
+	return b.ACPI || b.PCIIDE || b.HPET || b.UEFI || architecture == "x86_64"
+}
+
 func (b *Backend) Start(ctx context.Context, m vmm.Machine) (vmm.Driver, error) {
 	if issues := b.Validate(m); len(issues) != 0 {
 		return nil, &vmm.Error{Code: vmm.ErrorInvalid, Message: "invalid cc machine", Detail: issues[0].Field + ": " + issues[0].Message}
@@ -469,7 +479,7 @@ func (b *Backend) newPlatform(ctx context.Context, m vmm.Machine, disk vmm.Disk)
 				_ = port.Close()
 			}
 		}()
-		if m.Architecture == "x86_64" {
+		if b.pciEthernet(m.Architecture) {
 			platform.pciNIC = newE1000(port, network.MAC, platform.inputMemory, func(level bool) error { return cpu.SetIRQ(18, level) })
 		} else {
 			platform.nic = newNE2000(port, network.MAC, func(level bool) error { return cpu.SetIRQ(9, level) })
@@ -501,7 +511,7 @@ func (b *Backend) newPlatform(ctx context.Context, m vmm.Machine, disk vmm.Disk)
 		}
 	}()
 	platform.installPCIFirmware()
-	if b.ACPI || b.PCIIDE || b.HPET || b.UEFI || m.Architecture == "x86_64" {
+	if b.hasACPI(m.Architecture) {
 		if err = platform.installACPI(); err != nil {
 			cpu.Close()
 			return nil, err

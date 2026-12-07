@@ -243,15 +243,22 @@ channels are not advertised capabilities. ARM64 UEFI continuation remains
 available through its existing emulator interface. Other host platforms return
 an explicit unsupported-backend error for cc PC execution.
 
-An optional ISA NE2000 at I/O 300h and IRQ 9 connects to an in-memory Ethernet
-switch. Create one `lan = vmm.switch()` and attach each guest with
+An optional Ethernet controller connects to an in-memory Ethernet switch. A
+platform with ACPI tables (x86_64, or i386 with ACPI, PCI IDE or HPET) presents
+a PCI Intel 82540EM (e1000, 8086:100E) on GSI 18, because the ACPI SCI uses
+IRQ9. A legacy i386 platform presents an ISA NE2000 at I/O 300h and IRQ 9.
+The e1000 accepts register reads of one, two or four bytes within a register
+and four-byte writes; 32-bit Windows reads STATUS a byte at a time.
+Create one `lan = vmm.switch()` and attach each guest with
 `vmm.network("ethernet", switch=lan, mac="02:00:00:00:00:01")`, using a distinct
 MAC for each guest. The switch learns unicast destinations, floods broadcasts
 and multicasts, and bounds each port's receive queue. It requires no host
 network configuration. Guest NIC drivers and protocol bindings belong to the
-image recipe. `cc.v1.state().network` reports device state and frame counts.
-The ACPI platform currently rejects this NIC attachment because its SCI also
-uses IRQ9.
+image recipe; the identity of both adapters is fixed, so a recipe can install
+a driver for it offline. Windows XP and Server 2003 R2 lease an address
+through the NE2000; Windows XP x64, Vista to 11, and Validation OS with the
+Windows 11 inbox driver, lease through the e1000. `cc.v1.state().network` reports device state and frame
+counts.
 
 `vm.extension("cc.v1").disk()` takes an immutable, in-memory snapshot of a
 snapshot-attached disk for inspection with trex filesystem readers. It preserves

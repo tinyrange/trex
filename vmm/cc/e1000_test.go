@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"github.com/tinyrange/trex/vmm/ethernet"
+	"j5.nz/cc/hypervisor"
 	"testing"
 )
 
@@ -184,5 +185,30 @@ func TestE1000TCPSegmentation(t *testing.T) {
 	}
 	if !bytes.Equal(payload, p[54:]) || peer.Receive() != nil {
 		t.Fatal("TSO payload mismatch")
+	}
+}
+func TestE1000NarrowMMIOReads(t *testing.T) {
+	d, _, _, _ := testE1000(t)
+	cpu := &attachmentCPU{levels: map[uint32]bool{}}
+	status, _ := d.readReg(8)
+	for _, tc := range []struct {
+		offset uint64
+		size   uint8
+		want   uint64
+	}{{8, 1, uint64(status & 0xff)}, {9, 1, uint64(status >> 8 & 0xff)}, {10, 2, uint64(status >> 16)}, {8, 4, uint64(status)}} {
+		if err := d.mmio(hypervisor.X86Exit{Address: d.base() + tc.offset, Size: tc.size, Data: make([]byte, tc.size)}, cpu); err != nil {
+			t.Fatal(err)
+		}
+		if cpu.value != tc.want || cpu.width != uint32(tc.size) {
+			t.Fatalf("%d-byte read at %#x = %#x/%d, want %#x", tc.size, tc.offset, cpu.value, cpu.width, tc.want)
+		}
+	}
+	for _, ex := range []hypervisor.X86Exit{
+		{Address: d.base() + 11, Size: 2, Data: make([]byte, 2)},
+		{Address: d.base() + 8, Size: 1, Write: true, Data: make([]byte, 1)},
+	} {
+		if err := d.mmio(ex, cpu); err == nil {
+			t.Fatalf("accepted %d-byte access at %#x write=%v", ex.Size, ex.Address-d.base(), ex.Write)
+		}
 	}
 }

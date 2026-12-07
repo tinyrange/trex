@@ -212,17 +212,23 @@ func (d *e1000) writeEEPROM(v uint32) {
 	}
 	d.regs[0x10/4] = v&0x77 | 0x180 | out
 }
+
+// mmio accepts dword writes and reads of 1, 2 or 4 bytes within one
+// register. 32-bit Windows' inbox driver reads single bytes of STATUS; a
+// narrow read returns the addressed bytes of one full register read, with
+// that read's side effects.
 func (d *e1000) mmio(ex hypervisor.X86Exit, cpu hypervisor.X86) error {
-	if ex.Size != 4 || ex.Address&3 != 0 {
-		return fmt.Errorf("e1000 MMIO requires aligned dword access")
-	}
 	off := uint32(ex.Address - d.base())
+	shift := off & 3
+	if ex.Write && (ex.Size != 4 || shift != 0) || !ex.Write && (ex.Size != 1 && ex.Size != 2 && ex.Size != 4 || shift+uint32(ex.Size) > 4) {
+		return fmt.Errorf("e1000 MMIO requires dword writes and reads within one register: %d-byte %s at offset %#x", ex.Size, map[bool]string{false: "read", true: "write"}[ex.Write], off)
+	}
 	if ex.Write {
 		return d.writeReg(off, binary.LittleEndian.Uint32(ex.Data))
 	}
-	v, err := d.readReg(off)
+	v, err := d.readReg(off &^ 3)
 	if err == nil {
-		cpu.CompleteMMIORead(uint64(v), 4)
+		cpu.CompleteMMIORead(uint64(v>>(8*shift))&(1<<(8*uint64(ex.Size))-1), uint32(ex.Size))
 	}
 	return err
 }
