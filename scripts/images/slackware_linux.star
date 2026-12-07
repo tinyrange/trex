@@ -20,8 +20,9 @@ def _archive_paths(iso, desktop):
     selected = []
     packages = dict(_PACKAGES)
     if desktop:
-        packages["a"] = packages["a"] + ["bzip2", "dbus", "eudev", "kernel-modules", "libgudev", "openssl-solibs", "pam", "udisks2"]
-        packages.update(d = ["gcc-g++"], l = None, x = None, xfce = None, n = packages["n"] + [
+        # The Xfce power manager and PulseAudio panel plugins link upower and FLAC.
+        packages["a"] = packages["a"] + ["bzip2", "dbus", "eudev", "kernel-modules", "libgudev", "openssl-solibs", "pam", "udisks2", "upower"]
+        packages.update(ap = packages["ap"] + ["flac"], d = ["gcc-g++"], l = None, x = None, xfce = None, n = packages["n"] + [
             "curl", "cyrus-sasl", "gnutls", "krb5", "libgcrypt", "libgpg-error", "nettle", "nghttp2", "p11-kit",
         ])
         driver = "xf86-video-fbdev"
