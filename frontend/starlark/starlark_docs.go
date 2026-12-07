@@ -90,6 +90,9 @@ var nativeStarlarkTypes = map[string][]string{
 	"unix_stat":       {"size", "mode", "directory", "mtime"},
 	"shell_result":    {"status", "steps", "stdout", "stderr"},
 
+	"protobuf_schema":          {"message(name)", "method(name)"},
+	"protobuf_message":         {"name", "encode(fields)", "decode(data)"},
+	"protobuf_method":          {"name", "input", "output", "client_streaming", "server_streaming"},
 	"database.ese":             {"info", "tables", "rows(table, maximum=100000)", "index_entries(table, index, maximum=100000)", "verify()"},
 	"auto":                     {"name", "metadata", "summary", "file", "files", "find(path)", "page(offset=0, limit=100)", "plans", "bytes(offset=0, size=remaining)", "slice(offset=0, size=remaining)"},
 	"windows.signing_identity": {"certificate (DER bytes; private key is not exposed)"},

@@ -66,6 +66,7 @@ import (
 	"github.com/tinyrange/trex/archive/zstd"
 	autostar "github.com/tinyrange/trex/auto/star"
 	binaryapi "github.com/tinyrange/trex/binary"
+	protobufstar "github.com/tinyrange/trex/binary/protobuf/star"
 	binarystar "github.com/tinyrange/trex/binary/star"
 	channelnative "github.com/tinyrange/trex/channel/native"
 	channelstar "github.com/tinyrange/trex/channel/star"
@@ -225,6 +226,8 @@ func dataBuiltins() starlark.StringDict {
 				"bsd_dump":            starlark.NewBuiltin("bsd_dump", bsddump.Builtin),
 			},
 		},
+		"protobuf": namespace{name: "protobuf", attrs: protobufstar.Builtins()},
+
 		"binary": namespace{name: "binary", attrs: binarystar.Builtins()},
 		"crypto": namespace{name: "crypto", attrs: starcrypto.Builtins()},
 		"json":   namespace{name: "json", attrs: starjson.Builtins()},

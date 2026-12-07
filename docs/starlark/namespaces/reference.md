@@ -7012,6 +7012,12 @@ Converts a Windows-style path into the library's logical slash-separated path re
 
 Joins logical path components and normalizes the result. The operation is independent of the host operating system's path rules.
 
+### `protobuf.compile`
+
+`protobuf.compile(files) -> protobuf_schema`
+
+Links proto2 and proto3 virtual source files into a schema for binary message encoding and decoding. Supply a dictionary keyed by the paths used in import statements. Each value can be a Trex file, string, or bytes.
+
 ### `qemu.acpi_table`
 
 `qemu.acpi_table(file)`
@@ -8948,6 +8954,24 @@ Methods and attributes: `close()`, `export_name`, `serve(channel)`, `stats`.
 A bounded IPv4 TCP client driven by caller-supplied packets and monotonic seconds. start/input/poll return an outgoing raw IPv4 packet or None; deliver every returned packet and keep polling. write queues application bytes; read drains received bytes. One segment is outstanding, with at most65535 queued bytes in each direction. state/error/eof expose connection outcomes. No sockets, DNS, routes or clock reads. Drops invalid checksums, fragments and unrelated traffic; cumulatively acknowledges out-of-order data for retransmission. Does not negotiate window scaling, timestamps, SACK, IPv6 or simultaneous open; a zero send window waits for a peer window update. close queues an orderly FIN after output drains, or cancels an incomplete open.
 
 Methods and attributes: `close()`, `eof`, `error`, `input(packet, now=0)`, `poll(now=0)`, `read(maximum=65535)`, `start(now=0)`, `state`, `write(data)`.
+
+### `protobuf_message` value
+
+A binary message codec. encode accepts a dictionary of field names to values. decode accepts a file or binary value and returns a dictionary with the fields present in the wire data. Repeated fields use lists, maps use dictionaries, and enum values decode to integers.
+
+Methods and attributes: `decode(data)`, `encode(fields)`, `name`.
+
+### `protobuf_method` value
+
+An RPC declaration with compiled input and output message codecs and flags indicating whether either direction streams.
+
+Methods and attributes: `client_streaming`, `input`, `name`, `output`, `server_streaming`.
+
+### `protobuf_schema` value
+
+An immutable set of linked message and RPC descriptors. Look up either by its fully qualified protobuf name.
+
+Methods and attributes: `message(name)`, `method(name)`.
 
 ### `qemu.v1` value
 

@@ -32,6 +32,9 @@ or install it with `go install ./cmd/trex-browser`. It uses
 [gowin](https://github.com/tinyrange/gowin) and the same portable archive readers
 as the web viewer. See [desktop browser usage](docs/archive-browser.md).
 
+To reach legacy services through a loopback listener, see the
+[SSH gateway](docs/ssh-gateway.md) and [HTTP gateway](docs/http-gateway.md).
+
 Start with the [quickstart](docs/starlark/quickstart.md), executable
 [public examples and script index](scripts/README.md), and
 [emulator guide](docs/starlark/emulation.md). The

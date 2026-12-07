@@ -9,6 +9,7 @@ import (
 // Each native entry point needs an explicit contract. Do not replace missing
 // descriptions with boilerplate: generation must fail until the API is documented.
 var nativeStarlarkDescriptions = map[string]string{
+	"protobuf.compile":                       "Links proto2 and proto3 virtual source files into a schema for binary message encoding and decoding. Supply a dictionary keyed by the paths used in import statements. Each value can be a Trex file, string, or bytes.",
 	"binary.ibmi_profile_uid_nodes":          "Encodes a radix lookup page from numeric user IDs and their profile segment addresses.",
 	"binary.ibmi_ifs_directory_link_table":   "Encodes the table of directory links from their names and object bindings.",
 	"binary.xcoff64_executable":              "Builds a 64-bit XCOFF executable from text bytes, an entry offset and (path, archive, member, symbol[, class]) TOC imports.",
@@ -637,6 +638,7 @@ var nativeStarlarkDescriptions = map[string]string{
 }
 
 var nativeStarlarkAdditionalSignatures = map[string]string{
+	"protobuf.compile":                   "protobuf.compile(files) -> protobuf_schema",
 	"windows.dmr_sections":               "windows.dmr_sections(file, max_bytes=67108864) -> list",
 	"windows.ne_resources":               "windows.ne_resources(file) -> list",
 	"windows.registry31_entries":         "windows.registry31_entries(file) -> dict",
