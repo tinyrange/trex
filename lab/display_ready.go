@@ -13,10 +13,16 @@ import (
 
 // displaySettle describes when a guest that reports nothing on a serial
 // console counts as started: its display shows a picture, at least Width by
-// Height pixels, that has stayed almost unchanged for Quiet.
+// Height pixels, that has stayed almost unchanged for Quiet. Strict allows
+// no changed pixel, so a small busy spinner does not count as still. Detail
+// is the share of pixels that must differ from the picture's most common
+// colour: a desktop with a wallpaper has far more than a dark logon screen
+// with one small window or a pointer on black.
 type displaySettle struct {
 	Quiet         time.Duration
 	Width, Height int
+	Strict        bool
+	Detail        float64
 }
 
 const (
@@ -25,11 +31,15 @@ const (
 	// A blinking cursor or a ticking clock changes far fewer pixels than this
 	// share of the picture; a boot screen, a progress bar or a redraw changes more.
 	displayStillShare = 200 // 1/200 of the pixels
+	// Colours this close on every channel count as the same shade: dark
+	// screens mix near-black backgrounds of slightly different values.
+	displayShadeTolerance = 16
 )
 
 // displayReadiness reads a recipe's "display_ready" entry. Absent, it is the
 // default quiet period; False turns the check off; a number is the quiet
-// period in seconds; a dictionary may set "quiet", "width" and "height".
+// period in seconds; a dictionary may set "quiet", "width", "height",
+// "strict" and "detail".
 func displayReadiness(v starlark.Value) (displaySettle, bool, error) {
 	settle := displaySettle{Quiet: defaultDisplayQuiet}
 	seconds := func(v starlark.Value) (time.Duration, error) {
@@ -68,6 +78,18 @@ func displayReadiness(v starlark.Value) (displaySettle, bool, error) {
 				} else {
 					settle.Height = n
 				}
+			case "strict":
+				strict, ok := item[1].(starlark.Bool)
+				if !ok {
+					return settle, false, errors.New("display_ready strict must be True or False")
+				}
+				settle.Strict = bool(strict)
+			case "detail":
+				share, ok := starlark.AsFloat(item[1])
+				if !ok || share < 0 || share >= 1 {
+					return settle, false, errors.New("display_ready detail must be a share from 0 to below 1")
+				}
+				settle.Detail = share
 			default:
 				return settle, false, errors.New("display_ready has no setting " + item[0].String())
 			}
@@ -93,13 +115,14 @@ func awaitDisplay(ctx context.Context, display vmm.DisplaySource, settle display
 			frame, err := display.Capture(capture)
 			cancel()
 			if err != nil || frame == nil || blankFrame(frame) ||
-				frame.Rect.Dx() < settle.Width || frame.Rect.Dy() < settle.Height {
+				frame.Rect.Dx() < settle.Width || frame.Rect.Dy() < settle.Height ||
+				(settle.Detail > 0 && detailShare(frame) < settle.Detail) {
 				previous, still = nil, time.Time{}
 				continue
 			}
 			// The source may reuse its buffer for the next capture.
 			frame = &image.RGBA{Pix: bytes.Clone(frame.Pix), Stride: frame.Stride, Rect: frame.Rect}
-			if previous == nil || !stillFrame(previous, frame) {
+			if previous == nil || !stillFrame(previous, frame, settle.Strict) {
 				still = now
 			} else if now.Sub(still) >= settle.Quiet {
 				return true
@@ -128,14 +151,53 @@ func blankFrame(frame *image.RGBA) bool {
 	return true
 }
 
+// detailShare returns the share of pixels whose colour differs by more than
+// displayShadeTolerance on some channel from the picture's most common colour.
+func detailShare(frame *image.RGBA) float64 {
+	width, height := frame.Rect.Dx(), frame.Rect.Dy()
+	if width == 0 || height == 0 {
+		return 0
+	}
+	// The most common colour of a sparse grid of samples.
+	counts := make(map[[3]byte]int)
+	var dominant [3]byte
+	for y := 0; y < height; y += 4 {
+		row := frame.Pix[y*frame.Stride:]
+		for x := 0; x < width; x += 4 {
+			c := [3]byte{row[x*4], row[x*4+1], row[x*4+2]}
+			counts[c]++
+			if counts[c] > counts[dominant] {
+				dominant = c
+			}
+		}
+	}
+	near := func(a, b byte) bool {
+		d := int(a) - int(b)
+		return d <= displayShadeTolerance && d >= -displayShadeTolerance
+	}
+	differ := 0
+	for y := 0; y < height; y++ {
+		row := frame.Pix[y*frame.Stride : y*frame.Stride+width*4]
+		for x := 0; x < len(row); x += 4 {
+			if !near(row[x], dominant[0]) || !near(row[x+1], dominant[1]) || !near(row[x+2], dominant[2]) {
+				differ++
+			}
+		}
+	}
+	return float64(differ) / float64(width*height)
+}
+
 // stillFrame reports whether two pictures of the same size differ in at most
-// 1/displayStillShare of their pixels.
-func stillFrame(a, b *image.RGBA) bool {
+// 1/displayStillShare of their pixels, or in none when strict.
+func stillFrame(a, b *image.RGBA, strict bool) bool {
 	if a.Rect.Size() != b.Rect.Size() {
 		return false
 	}
 	width, height := a.Rect.Dx(), a.Rect.Dy()
 	allowed := width * height / displayStillShare
+	if strict {
+		allowed = 0
+	}
 	changed := 0
 	for y := 0; y < height; y++ {
 		rowA := a.Pix[y*a.Stride : y*a.Stride+width*4]
