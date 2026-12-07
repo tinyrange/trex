@@ -82,6 +82,9 @@ func TestSealImageAllocationAuthenticationAndBorrowedData(t *testing.T) {
 	if sealed.RootTree != 1100 || sealed.Integrity != 1101 || sealed.Incompatible&0x20 == 0 {
 		t.Fatalf("sealed metadata pointers: %+v", sealed)
 	}
+	if _, err := volumeValue(sealed); err != nil {
+		t.Fatalf("volumeValue on sealed volume: %v", err)
+	}
 	if n, hashes, err := sealed.VerifySeal(tree.RootHash); err != nil || n != uint64(len(records)) || hashes != 0 {
 		t.Fatalf("seal records=%d hashes=%d err=%v", n, hashes, err)
 	}

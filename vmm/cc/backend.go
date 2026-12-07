@@ -65,7 +65,19 @@ func Capabilities() []string {
 	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
 		return arm64Capabilities()
 	}
-	return pcCapabilities()
+	caps := pcCapabilities()
+	if hypervisor.ARM64Available() {
+		seen := make(map[string]bool, len(caps))
+		for _, c := range caps {
+			seen[c] = true
+		}
+		for _, c := range arm64Capabilities() {
+			if !seen[c] {
+				caps = append(caps, c)
+			}
+		}
+	}
+	return caps
 }
 func pcCapabilities() []string {
 	return []string{"boot.darwin", "boot.linux", "boot.amd64", "disk", "disk.bus.ide", "disk.bus.nvme", "disk.snapshot", "disk.geometry.chs", "display.capturable", "screenshot", "video.record.raw", "input.key", "input.pointer", "lifecycle.pause", "lifecycle.stop", "extension.cc.v1", "network.ethernet", "channel.shared-memory", "channel.serial"}
