@@ -2,8 +2,9 @@
 load("@stdlib//windows:identity.star", "machine_identity")
 load(":security.star", "security_database", "workstation_security")
 load(":media.star", "copy_cab_from_inf", "copy_iso_files", "reactos_media")
-load(":registry.star", "reactos_base_patches", "txtsetup_system_patches", "mirror_numbered_control_sets", "software_build_patches", "register_shell", "video_system_patches", "network_system_patches")
+load(":registry.star", "NET_ADAPTER_GUID", "reactos_base_patches", "txtsetup_system_patches", "mirror_numbered_control_sets", "software_build_patches", "register_shell", "video_system_patches", "network_system_patches")
 load(":profiles.star", "add_profile_skeleton")
+load(":network.star", "adapter_patches", "net_class_patches", "tcpip_service_patches")
 load(":shortcuts.star", "add_shortcuts_from_inf")
 
 SYSTEM_ROOT = "/ReactOS"
@@ -19,15 +20,47 @@ MinimalUI=Yes
 
 [Operating Systems]
 ReactOS="ReactOS"
+ReactOS_Debug="ReactOS (Debug)"
 
 [ReactOS]
 BootType=Windows2003
 SystemPath=multi(0)disk(0)rdisk(0)partition(1)\\ReactOS
-Options=/HAL=halacpi.dll /DEBUG /DEBUGPORT=COM1 /BAUDRATE=115200 /FASTDETECT /NOGUIBOOT /SOS
+Options=/HAL={hal} /FASTDETECT /NOGUIBOOT /SOS
+
+; Like the boot CD's debug entries: with a serial port present, the kernel
+; stops early until a debugger connects on COM1.
+[ReactOS_Debug]
+BootType=Windows2003
+SystemPath=multi(0)disk(0)rdisk(0)partition(1)\\ReactOS
+Options=/HAL={hal} /DEBUG /DEBUGPORT=COM1 /BAUDRATE=115200 /FASTDETECT /NOGUIBOOT /SOS
 """
 
-def reactos_disk(source, security = None, computer_name = "TINYRANGE-ROS", workgroup = "WORKGROUP", autologon = "Administrator"):
-    """Builds a lazy installed ReactOS disk from its ISO, ZIP or 7z media."""
+def reactos_disk(source, security = None, computer_name = "TINYRANGE-ROS", workgroup = "WORKGROUP", autologon = "Administrator", network_adapter = None, hal = "halacpi.dll", modifications = None):
+    """Builds a lazy installed ReactOS disk from its ISO, ZIP or 7z media.
+
+    `network_adapter` installs one PnP adapter with DHCP TCP/IP, as the GUI
+    setup stage would: a dict with the device's PnP `instance` ID,
+    `hardware_ids`, `compatible_ids` and `location` on the target machine,
+    and the media `inf` (for example "nete1000.inf") that drives it.
+
+    `hal` names the HAL the loader starts. The default ACPI PIC HAL routes
+    PCI interrupts through the platform's interrupt links; a platform whose
+    ACPI routes PCI devices only to I/O APIC inputs needs "halaacpi.dll".
+
+    `modifications` adds driver files and hive values, as {"files": {path:
+    data}, "hive_patches": {"SYSTEM": [...], "SOFTWARE": [...]}} with
+    absolute image paths and ControlSet001 SYSTEM keys.
+    """
+    if hal.lower() not in ["halacpi.dll", "halaacpi.dll"]:
+        fail("hal must be halacpi.dll or halaacpi.dll")
+    modifications = modifications if modifications != None else {}
+    for field in modifications:
+        if field not in ["files", "hive_patches"]:
+            fail("unknown ReactOS modification " + field)
+    added_hives = modifications.get("hive_patches", {})
+    for name in added_hives:
+        if name not in ["SYSTEM", "SOFTWARE"]:
+            fail("ReactOS modifications patch only SYSTEM and SOFTWARE")
     iso, setup_root = reactos_media(source)
     reactos_inf = windows.inf(iso[setup_root + "/reactos.inf"])
     registry_inf = windows.inf(iso[setup_root + "/registry.inf"])
@@ -102,7 +135,7 @@ def reactos_disk(source, security = None, computer_name = "TINYRANGE-ROS", workg
     # Newer FreeLoader builds split the Windows loader into a second PE stage.
     if "/loader/rosload.exe" in iso:
         root.write("/rosload.exe", iso["/loader/rosload.exe"])
-    root.write("/freeldr.ini", FREELDR_INI)
+    root.write("/freeldr.ini", FREELDR_INI.replace("{hal}", hal))
     system_patches = txtsetup_system_patches(iso, txtsetup, setup_root)
     for patch in windows.inf_patches(font_inf, hive="SYSTEM", section="Font.Reg.96"):
         system_patches.append(patch)
@@ -110,8 +143,16 @@ def reactos_disk(source, security = None, computer_name = "TINYRANGE-ROS", workg
         system_patches.append(patch)
     for patch in video_system_patches():
         system_patches.append(patch)
+    if network_adapter != None:
+        system_patches.extend(tcpip_service_patches(nettcpip_inf))
+        system_patches.extend(net_class_patches(windows.inf(cab["/NET_NIC.inf"])))
+        adapter_inf = [p for p in cab.files if p.lower() == "/" + network_adapter["inf"].lower()]
+        if len(adapter_inf) != 1:
+            fail("ReactOS media has no " + network_adapter["inf"])
+        system_patches.extend(adapter_patches(windows.inf(cab[adapter_inf[0]]), network_adapter["inf"].lower(), network_adapter, NET_ADAPTER_GUID))
     for patch in network_system_patches():
         system_patches.append(patch)
+    system_patches.extend(added_hives.get("SYSTEM", []))
     # hives_from_inf builds a useful SOFTWARE/DEFAULT baseline, but the boot
     # SYSTEM hive is deliberately based on setupreg.hiv. Carry the same generic
     # identity policy into that final build so the kernel, LSA, SAM, and
@@ -132,6 +173,10 @@ def reactos_disk(source, security = None, computer_name = "TINYRANGE-ROS", workg
     )
     hives["SYSTEM"] = system_hive
     register_shell(cab, syssetup_inf, reactos_inf, hives, root)
+    if added_hives.get("SOFTWARE"):
+        hives["SOFTWARE"] = windows.patch_hive(hives["SOFTWARE"], added_hives["SOFTWARE"])
+    for name, data in modifications.get("files", {}).items():
+        root.write(name, data)
     for name in ["SYSTEM", "SOFTWARE", "DEFAULT", "SAM", "SECURITY"]:
         hive = hives[name]
         root.write(path.join(SYSTEM_ROOT, "system32/config", name), hive)

@@ -78,6 +78,10 @@ A new user must have a distinct name/RID, belong to its declared primary
 group, and fall below `domain_policy.next_rid`. Local membership references,
 duplicate policy accounts/privileges and unknown fields/flags are rejected.
 The checked-in custom-account smoke is a complete example of adding a user.
+Alias membership is written under the alias and in samsrv's per-member index
+(`Aliases\Members\<member SID>\<alias RID>`); logon builds a token's alias
+groups from that index, so without it Administrator was not in
+BUILTIN\Administrators.
 
 Timestamps are NT FILETIME ticks. Creation/password-set times default to the
 portable clock; pass `creation_time` explicitly for reproducible construction.
@@ -115,6 +119,19 @@ expose these test images to an untrusted network.
   profile; `shortcuts.star` interprets media shortcut declarations.
 - `image.star` composes those pieces into `reactos_disk(file)`; the native
   entry point does not depend on host paths, processes or sockets.
+
+`reactos_disk` also takes three optional hardware inputs. `network_adapter`
+installs one PnP network adapter and DHCP TCP/IP as the skipped GUI setup stage
+would: the TCP/IP, DHCP and DNS client services from `nettcpip.inf`, the Net
+class from `NET_NIC.inf`, the adapter's Enum, Class and service keys from its
+media INF, and the binding values that netcfgx writes (a single-string
+`Linkage\Export` naming the adapter's NetCfgInstanceId and the TCP/IP
+interface's static values). The base network policy already enables DHCP on
+that interface and lists it in TCP/IP's `Linkage`. The caller gives the instance ID, hardware IDs and location that
+the target machine's PnP manager reports. `hal` selects `halacpi.dll` (the
+default) or `halaacpi.dll` for a platform whose ACPI routes PCI interrupts
+only to I/O APIC inputs. `modifications` adds files and SYSTEM/SOFTWARE values,
+for example a display driver.
 
 New combined CDs use `/i386` setup inputs and require `rosload.exe`; older CDs
 use `/reactos`. The builder seeds the logon desktop keyboard preload and sets

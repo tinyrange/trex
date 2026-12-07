@@ -4,7 +4,8 @@ load("@stdlib//windows/emulation:runner.star", selfreg_run = "run")
 
 BOCHS_VIDEO_GUID = "{664c1c81-786f-11f1-a7cc-806e6f6e6963}"
 BOCHS_ENUM_KEY = "/ControlSet001/Enum/PCI/VEN_1234&DEV_1111&SUBSYS_11001AF4&REV_02/3&609b8881&02"
-QEMU_NET_GUID = "{e87b1a76-143f-42ad-a68b-7a32829362e3}"
+# TCP/IP is bound to the adapter with this NetCfgInstanceId.
+NET_ADAPTER_GUID = "{e87b1a76-143f-42ad-a68b-7a32829362e3}"
 
 def reactos_base_patches(identity):
     """Returns explicit boot and machine-identity policy for generated hives."""
@@ -320,9 +321,9 @@ def network_system_patches():
         {"key": "/ControlSet001/Services/Tcpip", "name": "Start", "type": "REG_DWORD", "value": 1},
         {"key": "/ControlSet001/Services/Tcpip", "name": "Tag", "type": "REG_DWORD", "value": 1},
         {"key": "/ControlSet001/Services/Tcpip", "name": "Type", "type": "REG_DWORD", "value": 1},
-        {"key": "/ControlSet001/Services/Tcpip/Linkage", "name": "Bind", "type": "REG_MULTI_SZ", "value": ["\\Device\\" + QEMU_NET_GUID]},
-        {"key": "/ControlSet001/Services/Tcpip/Linkage", "name": "Export", "type": "REG_MULTI_SZ", "value": ["\\Device\\Tcpip_" + QEMU_NET_GUID]},
-        {"key": "/ControlSet001/Services/Tcpip/Linkage", "name": "Route", "type": "REG_MULTI_SZ", "value": [QEMU_NET_GUID]},
+        {"key": "/ControlSet001/Services/Tcpip/Linkage", "name": "Bind", "type": "REG_MULTI_SZ", "value": ["\\Device\\" + NET_ADAPTER_GUID]},
+        {"key": "/ControlSet001/Services/Tcpip/Linkage", "name": "Export", "type": "REG_MULTI_SZ", "value": ["\\Device\\Tcpip_" + NET_ADAPTER_GUID]},
+        {"key": "/ControlSet001/Services/Tcpip/Linkage", "name": "Route", "type": "REG_MULTI_SZ", "value": [NET_ADAPTER_GUID]},
         {"key": "/ControlSet001/Services/Tcpip/Parameters", "name": "DataBasePath", "type": "REG_EXPAND_SZ", "value": "%SystemRoot%\\System32\\drivers\\etc"},
         {"key": "/ControlSet001/Services/Tcpip/Parameters", "name": "Domain", "type": "REG_SZ", "value": ""},
         {"key": "/ControlSet001/Services/Tcpip/Parameters", "name": "EnableSecurityFilters", "type": "REG_DWORD", "value": 0},
@@ -333,7 +334,7 @@ def network_system_patches():
         {"key": "/ControlSet001/Services/Tcpip/Parameters", "name": "NV Hostname", "type": "REG_SZ", "value": "REACTOS"},
         {"key": "/ControlSet001/Services/Tcpip/Parameters", "name": "NameServer", "type": "REG_SZ", "value": ""},
         {"key": "/ControlSet001/Services/Tcpip/Parameters", "name": "SearchList", "type": "REG_SZ", "value": ""},
-        {"key": "/ControlSet001/Services/Tcpip/Parameters/Interfaces/" + QEMU_NET_GUID, "name": "EnableDHCP", "type": "REG_DWORD", "value": 1},
+        {"key": "/ControlSet001/Services/Tcpip/Parameters/Interfaces/" + NET_ADAPTER_GUID, "name": "EnableDHCP", "type": "REG_DWORD", "value": 1},
         {"key": "/ControlSet001/Services/Tcpip/Parameters/PersistentRoutes", "name": "(default)", "type": "REG_SZ", "value": ""},
         {"key": "/ControlSet001/Services/Winsock2/Parameters", "name": "AutodialDLL", "type": "REG_SZ", "value": "rasadhlp.dll"},
     ]

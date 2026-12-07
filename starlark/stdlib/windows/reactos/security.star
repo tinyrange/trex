@@ -257,6 +257,9 @@ def security_database(specification, hive_format = None):
         ]
         for member in alias["members"]:
             sam.append(_patch(base + "/Members", principal(member), _sid(member)))
+            # samsrv also indexes membership by member (Aliases\Members\<sid>\<alias rid>);
+            # logon builds the token's alias groups from this index alone.
+            sam.append(_patch("/SAM/Domains/Builtin/Aliases/Members/" + member, _rid_key(alias["rid"]), _sid(member)))
     security = [_patch("/Policy", "(default)", "", "REG_SZ")]
     def policy(name, value):
         security.append(_patch("/Policy/" + name, "(default)", value, 0))

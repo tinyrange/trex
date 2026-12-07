@@ -84,7 +84,12 @@ The VGA aperture is unmapped RAM and generates MMIO exits. Win9x alias probes
 may read past installed low RAM: the conventional gap below the PCI aperture
 returns zero on reads and ignores writes, matching the QEMU control. Real RAM
 and device apertures are not converted to this unassigned bus range; wrapping
-MMIO accesses are rejected. Guest RAM, disk
+MMIO accesses are rejected. The firmware decode range from 0xff000000 up to
+the BIOS alias at 0xfffe0000 has no flash behind it. Reads return zero and
+writes are ignored, matching the QEMU control; no guest probes this range for
+an absent device, unlike the TPM window. ReactOS 0.4.16's rosload.exe reads
+0xffdff124 there before it enables paging. Other unassigned
+addresses above the PCI aperture base still stop the machine. Guest RAM, disk
 and firmware are never transferred through temporary host files.
 The E820 memory map omits the VGA device aperture while reserving ROM and
 firmware memory. Advertising VGA as firmware-owned memory conflicts with
@@ -249,6 +254,11 @@ a PCI Intel 82540EM (e1000, 8086:100E) on GSI 18, because the ACPI SCI uses
 IRQ9. A legacy i386 platform presents an ISA NE2000 at I/O 300h and IRQ 9.
 The e1000 accepts register reads of one, two or four bytes within a register
 and four-byte writes; 32-bit Windows reads STATUS a byte at a time.
+The ACPI `_PRT` routes PCI interrupts only to I/O APIC inputs and declares no
+PIC-mode interrupt links, so a guest must use the I/O APIC to receive the
+e1000's interrupts. ReactOS's PIC-mode ACPI HAL (`halacpi.dll`) gets none:
+frames still leave the adapter, but no DHCP offer is processed and the guest
+falls back to an automatic 169.254 address. With `halaacpi.dll` it leases.
 Create one `lan = vmm.switch()` and attach each guest with
 `vmm.network("ethernet", switch=lan, mac="02:00:00:00:00:01")`, using a distinct
 MAC for each guest. The switch learns unicast destinations, floods broadcasts
@@ -256,8 +266,8 @@ and multicasts, and bounds each port's receive queue. It requires no host
 network configuration. Guest NIC drivers and protocol bindings belong to the
 image recipe; the identity of both adapters is fixed, so a recipe can install
 a driver for it offline. Windows XP and Server 2003 R2 lease an address
-through the NE2000; Windows XP x64, Vista to 11, and Validation OS with the
-Windows 11 inbox driver, lease through the e1000. `cc.v1.state().network` reports device state and frame
+through the NE2000; Windows XP x64, Vista to 11, Validation OS with the
+Windows 11 inbox driver, and ReactOS 0.4.16 (ACPI APIC HAL) lease through the e1000. `cc.v1.state().network` reports device state and frame
 counts.
 
 `vm.extension("cc.v1").disk()` takes an immutable, in-memory snapshot of a

@@ -1501,6 +1501,19 @@ Constructs a complete ReactOS image in memory from original media.
 
 Builds a lazy installed ReactOS disk from its ISO, ZIP or 7z media.
 
+    `network_adapter` installs one PnP adapter with DHCP TCP/IP, as the GUI
+    setup stage would: a dict with the device's PnP `instance` ID,
+    `hardware_ids`, `compatible_ids` and `location` on the target machine,
+    and the media `inf` (for example "nete1000.inf") that drives it.
+
+    `hal` names the HAL the loader starts. The default ACPI PIC HAL routes
+    PCI interrupts through the platform's interrupt links; a platform whose
+    ACPI routes PCI devices only to I/O APIC inputs needs "halaacpi.dll".
+
+    `modifications` adds driver files and hive values, as {"files": {path:
+    data}, "hive_patches": {"SYSTEM": [...], "SOFTWARE": [...]}} with
+    absolute image paths and ControlSet001 SYSTEM keys.
+
 ## `windows/reactos/media.star`
 
 Original-media discovery and installed-file destinations.
@@ -1528,6 +1541,38 @@ Maps installed image paths to lazy CAB files using the INF destinations.
 ### `reactos_media`
 
 Selects the unique ISO from original ZIP/7z media or accepts a raw ISO.
+
+## `windows/reactos/network.star`
+
+Installs a network adapter and TCP/IP the way ReactOS's GUI setup would.
+
+The image construction skips the second setup stage, where netcfgx installs
+TCP/IP and the PnP manager installs the adapter. Everything here is derived
+from the media's own INFs; the caller supplies only the hardware facts of
+the adapter the target machine presents.
+
+### `adapter_patches`
+
+Returns SYSTEM patches that install one PnP network adapter from its INF.
+
+    `adapter` gives the instance ID, hardware and compatible IDs and location
+    that the PnP manager reports for the device on the target machine.
+
+### `addreg_patches`
+
+Returns SYSTEM patches for an AddReg section, resolving HKR to relative_root.
+
+### `net_class_patches`
+
+Returns the Net device class, as NET_NIC.inf's ClassInstall32 creates it.
+
+### `service_patches`
+
+Returns (service names, SYSTEM patches) for an INF Services section.
+
+### `tcpip_service_patches`
+
+Returns the Tcpip, DHCP and DNS client services nettcpip.inf installs.
 
 ## `windows/reactos/profiles.star`
 
