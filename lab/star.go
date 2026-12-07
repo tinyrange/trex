@@ -555,7 +555,7 @@ func (f StarFactory) run(life, apply context.Context, req StartRequest, guest *s
 						return nil, err
 					}
 					if status == starlark.String("stopped") {
-						return starlark.None, nil
+						return starlark.None, machineStopped(thread, machine, req.Log)
 					}
 				}
 			case op := <-guest.commands:
@@ -705,4 +705,40 @@ func (s *serialConsole) Input(ctx context.Context, text string) error {
 		return err
 	}
 	return channel.WriteAll(s.link, []byte(text))
+}
+
+// machineStopped reads why a recipe's machine stopped. A power-off is
+// logged; any other stop, such as a triple fault, fails the node with the
+// backend's reason so it is not mistaken for a shutdown.
+func machineStopped(thread *starlark.Thread, machine starlark.HasAttrs, log func(string)) error {
+	wait, err := machine.Attr("wait")
+	if err != nil {
+		return nil
+	}
+	callable, ok := wait.(starlark.Callable)
+	if !ok {
+		return nil
+	}
+	value, err := starlark.Call(thread, callable, nil, nil)
+	if err != nil {
+		return nil
+	}
+	result, ok := value.(starlark.HasAttrs)
+	if !ok {
+		return nil
+	}
+	text := func(name string) string {
+		v, _ := result.Attr(name)
+		s, _ := starlark.AsString(v)
+		return s
+	}
+	clean, _ := result.Attr("clean")
+	reason, detail := text("reason"), text("detail")
+	if clean == starlark.False {
+		return fmt.Errorf("machine stopped: %s: %s", reason, detail)
+	}
+	if log != nil && reason != "" {
+		log("machine stopped: " + strings.TrimSuffix(reason+": "+detail, ": "))
+	}
+	return nil
 }

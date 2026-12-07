@@ -301,6 +301,9 @@ for embedded Trex policy or a `//` label for a module under the workspace
 selected by `-root`. The module is trusted local policy. The recipe's
 function receives `(kind, config, media, lan, mac, trust)` and returns a
 record containing `vm` and any optional console, address or status message.
+When `vm` stops cleanly, such as an ACPI power-off, the node stops and its log
+records the reason. Any other stop, such as a triple fault or a device error,
+fails the node with the machine's reason and detail.
 
 For a guest HTTPS browser surface, return the guest's IPv4 `address` and an
 `https` record with `lan` (a virtual switch), `peer_ip` (the browser's IPv4
@@ -314,7 +317,13 @@ recipe with a display is watched until the picture settles. Set
 `display_ready` to a number of seconds to change the quiet period, to a
 dictionary such as `{"quiet": 20, "width": 800, "height": 600}` to also require
 a video mode of at least that size, or to `False` to report the machine ready
-as soon as it exists.
+as soon as it exists. The picture counts as still while at most 1/200 of its
+pixels change between samples, which lets a blinking cursor through; add
+`"strict": True` when a small busy spinner must keep the guest starting.
+`"detail"` (a share below 1, such as `0.25`) ignores pictures in which fewer
+than that share of pixels differ from the most common colour, so a dark
+screen holding one small window does not count; leave it out for systems
+whose usable screen is a console or a plain background.
 
 `Extension.Verified`, or a `verified` dictionary beside `recipes` in a
 scripted catalog, maps recipe IDs to evidence that the system has worked in

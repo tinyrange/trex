@@ -22,7 +22,7 @@ def _boot_paths(iso, graphical):
             return (kernel, inits[0])
     fail("missing the NixOS " + label + " boot entry")
 
-def nixos_disk(media, loader, early_userspace, smoke = None, graphical = False):
+def nixos_disk(media, loader, early_userspace, smoke = None, graphical = False, configure = None):
     iso = filesystem.iso9660(media)
     version = iso["/version.txt"].read().strip()
     if not version:
@@ -90,4 +90,6 @@ StandardOutput=journal+console
 StandardError=journal+console
 """)
         cmdline += " systemd.wants=trex-smoke.service"
+    if configure != None:
+        configure(entries)
     return build_installed_disk(image_id, loader, kernel, initrd, entries, (24 if graphical else 12) << 30, "NixOS", extra_cmdline = cmdline)
