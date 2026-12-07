@@ -51,6 +51,32 @@ func TestUnassignedLowMemoryProbeHasNoBacking(t *testing.T) {
 	}
 }
 
+func TestFirmwareDecodeRangeReadsZero(t *testing.T) {
+	c := &memoryProbeCPU{}
+	p := &pc{cpu: c, ram: make([]byte, 16<<20), vga: newVGA(make([]byte, 32768))}
+	// ReactOS's loader reads the processor block's thread word with paging
+	// off. Like the QEMU control, the empty range reads zero.
+	for _, ex := range []hypervisor.X86Exit{{Address: 0xffdff124, Size: 4}, {Address: 0xff000000, Size: 1}, {Address: 0xfffdfff8, Size: 8}} {
+		c.value = 1
+		if err := p.handleMMIO(ex); err != nil {
+			t.Fatal(err)
+		}
+		if c.value != 0 || c.size != uint32(ex.Size) {
+			t.Fatalf("read at %#x = %#x, want 0", ex.Address, c.value)
+		}
+		ex.Write = true
+		if err := p.handleMMIO(ex); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Device apertures below the range and accesses straddling it stay strict.
+	for _, address := range []uint64{0xfeffffff, 0xfefffffc, 0xfffdfffe} {
+		if err := p.handleMMIO(hypervisor.X86Exit{Address: address, Size: 4}); err == nil {
+			t.Fatalf("access at %#x reached the firmware decode range", address)
+		}
+	}
+}
+
 func TestHighFirmwareWindowReadsBIOS(t *testing.T) {
 	c := &memoryProbeCPU{}
 	p := &pc{cpu: c, ram: make([]byte, 1<<20)}

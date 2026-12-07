@@ -107,6 +107,19 @@ func (p *pc) handleMMIO(ex hypervisor.X86Exit) error {
 		}
 		return nil
 	}
+	// Below the BIOS alias, the top 16 MiB is the chipset's firmware decode
+	// range; this PC has no flash there. ReactOS 0.4.16's rosload.exe tags
+	// spinlock owners with the processor block's thread word (0xffdff124)
+	// before it enables paging. Nothing probes this range for an absent
+	// device (unlike the TPM window), so like the QEMU control, reads return
+	// zero and writes are ignored.
+	const firmwareDecodeBase = 0xff000000
+	if ex.Address >= firmwareDecodeBase && ex.Address+uint64(ex.Size) <= romBase {
+		if !ex.Write {
+			p.cpu.CompleteMMIORead(0, uint32(ex.Size))
+		}
+		return nil
+	}
 	// Conventional physical space above installed low RAM is an unassigned
 	// bus range, not VGA. Win9x probes one page beyond reported RAM while
 	// checking memory aliases. Like the QEMU control, reads return zero and
