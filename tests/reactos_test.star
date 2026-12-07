@@ -3,6 +3,7 @@ load("//tests:testing.star", "case", "equal", "true", "raises", "suite")
 load("@stdlib//windows/reactos:security.star", "workstation_security", "security_database")
 load("@stdlib//windows/reactos:registry.star", "shell_registration_actions")
 load("@stdlib//windows/reactos:profiles.star", "add_profile_skeleton", "mkdir_tree")
+load("@stdlib//windows/reactos:network.star", "adapter_patches")
 
 def _spec():
     return workstation_security("S-1-5-21-101-202-303", "TEST-ROS", creation_time = 128000000000000000)
@@ -21,6 +22,9 @@ def test_defaults():
     equal(len(sam["/SAM/Domains/Account"].values["F"]), 104)
     true("C" not in sam["/SAM"].values)
     true("V" not in user)
+    # samsrv builds a logon token's aliases from the per-member index.
+    equal(sam["/SAM/Domains/Builtin/Aliases/Members/S-1-5-21-101-202-303-500"].values["00000220"], sam["/SAM/Domains/Builtin/Aliases/00000220/Members"].values["S-1-5-21-101-202-303-500"])
+    true("00000222" in sam["/SAM/Domains/Builtin/Aliases/Members/S-1-5-21-101-202-303-501"].values)
 
 def test_custom_accounts():
     spec = _spec()
@@ -36,6 +40,7 @@ def test_custom_accounts():
     equal(user["NTPwd"], crypto.hash("md4", binary.encode("test-password", encoding = "utf16le")))
     equal(sam["/SAM/Domains/Account/Users/Names"].values["Builder"], 1001)
     true(spec["domain_sid"] + "-1001" in sam["/SAM/Domains/Builtin/Aliases/00000220/Members"].values)
+    true("00000220" in sam["/SAM/Domains/Builtin/Aliases/Members/" + spec["domain_sid"] + "-1001"].values)
     policy = windows.hive(hives["SECURITY"])
     equal(policy["/Policy/Accounts/" + spec["domain_sid"] + "-1001/ActSysAc"].values["(default)"], binary.u32le(1))
 
@@ -79,4 +84,55 @@ def test_password_policy():
     spec["rights"][0]["privileges"].append(spec["rights"][0]["privileges"][0])
     raises(security_database, [spec], message = "duplicate privilege")
 
-TEST_SUITE = suite("reactos", [case("defaults", test_defaults), case("custom_accounts", test_custom_accounts), case("reject_inconsistent_accounts", test_reject_inconsistent_accounts), case("registration_flags", test_registration_flags), case("profile_paths", test_profile_paths), case("password_policy", test_password_policy)])
+_NIC_INF = b"""[Version]
+Class = Net
+DriverVer = 01/22/2019,1.00
+[Manufacturer]
+%Mfg% = Models
+[Models]
+%Desc% = Nic_Inst.ndi,PCI\\VEN_8086&DEV_100E
+[Nic_Inst.ndi.NT]
+Characteristics = 0x4
+BusType = 5
+AddReg = Nic_AddReg.NT
+[Nic_AddReg.NT]
+HKR, Ndi, Service, 0, "nic"
+[Nic_Inst.ndi.NT.Services]
+AddService = nic, 0x00000002, Nic_Service_Inst
+[Nic_Service_Inst]
+ServiceType = 1
+StartType = 3
+ErrorControl = 0
+ServiceBinary = %12%\\nic.sys
+LoadOrderGroup = NDIS
+[Strings]
+Mfg = "Intel"
+Desc = "Test NIC"
+"""
+
+def test_network_adapter():
+    adapter = {"instance": "PCI\\VEN_8086&DEV_100E&SUBSYS_001E8086&REV_03\\3&609b8881&04",
+        "hardware_ids": ["PCI\\VEN_8086&DEV_100E&SUBSYS_001E8086&REV_03"],
+        "compatible_ids": ["PCI\\VEN_8086&DEV_100E"], "location": "PCI-Bus 0, Device 4, Function 0"}
+    guid = "{e87b1a76-143f-42ad-a68b-7a32829362e3}"
+    patches = adapter_patches(windows.inf(_NIC_INF), "nic.inf", adapter, guid)
+    values = {(p["key"].lower(), p["name"]): p for p in patches}
+    def value(key, name):
+        return values[(key.lower(), name)]["value"]
+    def kind(key, name):
+        return values[(key.lower(), name)]["type"]
+    enum = "/ControlSet001/Enum/PCI/VEN_8086&DEV_100E&SUBSYS_001E8086&REV_03/3&609b8881&04"
+    driver = "/ControlSet001/Control/Class/{4D36E972-E325-11CE-BFC1-08002BE10318}/0000"
+    equal(value(enum, "Service"), "nic")
+    equal(value(enum, "Driver"), "{4d36e972-e325-11ce-bfc1-08002be10318}\\0000")
+    equal(value(driver, "MatchingDeviceId"), "pci\\ven_8086&dev_100e")
+    equal(value(driver, "InfSection"), "Nic_Inst.ndi")
+    equal(value(driver, "InfSectionExt"), ".NT")
+    # NDIS reads the miniport's export as a single string.
+    equal((kind(driver + "/Linkage", "Export"), value(driver + "/Linkage", "Export")), ("REG_SZ", "\\Device\\" + guid))
+    interface = "/ControlSet001/Services/Tcpip/Parameters/Interfaces/" + guid
+    equal(value(interface, "IPAddress"), ["0.0.0.0"])
+    equal(value("/ControlSet001/Services/nic", "ImagePath"), "system32\\drivers\\nic.sys")
+    equal(value("/ControlSet001/Services/nic", "Start"), 3)
+
+TEST_SUITE = suite("reactos", [case("network_adapter", test_network_adapter), case("defaults", test_defaults), case("custom_accounts", test_custom_accounts), case("reject_inconsistent_accounts", test_reject_inconsistent_accounts), case("registration_flags", test_registration_flags), case("profile_paths", test_profile_paths), case("password_policy", test_password_policy)])
