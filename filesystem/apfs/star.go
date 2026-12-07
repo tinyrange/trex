@@ -78,8 +78,10 @@ func volumeValue(v *Volume) (starlark.Value, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := verify(b); err != nil {
-			return nil, fmt.Errorf("apfs: volume %q root node: %w", v.Name, err)
+		if v.Incompatible&0x20 == 0 {
+			if err := verify(b); err != nil {
+				return nil, fmt.Errorf("apfs: volume %q root node: %w", v.Name, err)
+			}
 		}
 		rootLevel, rootFlags, treeFlags = starlark.MakeUint64(uint64(le.Uint16(b[34:]))), starlark.MakeUint64(uint64(le.Uint16(b[32:]))), starlark.MakeUint64(uint64(le.Uint32(b[len(b)-40:])))
 	}

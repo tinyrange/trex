@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime"
 	"sync"
 	"time"
 
@@ -23,7 +22,7 @@ func (b *Backend) validateARM64(m vmm.Machine) []vmm.ValidationIssue {
 	add := func(field, message string) {
 		issues = append(issues, vmm.ValidationIssue{Code: "unsupported", Field: field, Message: message, Backend: b.ID()})
 	}
-	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+	if !hypervisor.ARM64Available() {
 		add("backend", "ARM64 execution requires the native macOS ARM64 HVF backend")
 	}
 	if m.CPUs != 1 {
