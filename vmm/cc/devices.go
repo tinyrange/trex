@@ -63,6 +63,9 @@ func (p *pc) deviceReservations() []device.Region {
 	if p.pciIDE != nil && p.pciIDE.config[4]&1 != 0 {
 		regions = append(regions, device.Region{Space: device.IO, Base: uint64(p.pciIDE.busMasterBase()), Size: 16})
 	}
+	if p.svga != nil {
+		regions = append(regions, device.Region{Space: device.IO, Base: svgaPort, Size: 16})
+	}
 	if p.uhci != nil && p.uhci.config[4]&1 != 0 {
 		regions = append(regions, device.Region{Space: device.IO, Base: uint64(p.uhci.ioBase()), Size: 32})
 	}

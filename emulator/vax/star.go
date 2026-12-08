@@ -19,23 +19,36 @@ import (
 // Builtin opens the disc bootstrap directly from a portable media view.
 func Builtin(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var disc starlark.Value
+	var vmb starlark.Value
 	var lan starlark.Value
 	var mac string
 	var writable bool
 	var bootFlags uint32
+	todr := uint32(0x10000000)
 	memory := 16 << 20
-	if err := starlark.UnpackArgs("vax", args, kwargs, "disc", &disc, "memory?", &memory, "writable?", &writable, "boot_flags?", &bootFlags, "switch?", &lan, "mac?", &mac); err != nil {
+	if err := starlark.UnpackArgs("vax", args, kwargs, "disc", &disc, "memory?", &memory, "writable?", &writable, "boot_flags?", &bootFlags, "switch?", &lan, "mac?", &mac, "vmb?", &vmb, "todr?", &todr); err != nil {
 		return nil, err
 	}
 	reader, ok := disc.(storage.Reader)
 	if !ok {
 		return nil, fmt.Errorf("vax: disc must be a random-access file")
 	}
-	m, err := Boot(reader, memory)
+	var m *Machine
+	var err error
+	if vmb != nil && vmb != starlark.None {
+		bootstrap, ok := vmb.(storage.Reader)
+		if !ok {
+			return nil, fmt.Errorf("vax: vmb must be a random-access file")
+		}
+		m, err = BootVMB(reader, bootstrap, memory, bootFlags)
+	} else {
+		m, err = Boot(reader, memory)
+	}
 	if err != nil {
 		return nil, err
 	}
 	m.R[5] = bootFlags
+	m.todBase = todr
 	disk := disc
 	if writable {
 		base, err := block.NewFileDevice(reader, block.FileDeviceOptions{})

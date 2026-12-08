@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"image/png"
+	"sync"
 
 	blockstar "github.com/tinyrange/trex/block/star"
 	channelstar "github.com/tinyrange/trex/channel/star"
@@ -37,17 +38,26 @@ func IP12Builtin(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tup
 }
 
 type ip12Value struct {
+	mu         sync.Mutex
 	m          *IP12
 	ctx        context.Context
 	unregister func()
+	display    *ip12Display
 }
 
 func (v *ip12Value) Close() error {
-	if v.unregister != nil {
-		v.unregister()
-		v.unregister = nil
+	v.mu.Lock()
+	if v.display != nil {
+		v.display.cancel()
 	}
-	return v.m.Close()
+	unregister := v.unregister
+	v.unregister = nil
+	err := v.m.Close()
+	v.mu.Unlock()
+	if unregister != nil {
+		unregister()
+	}
+	return err
 }
 
 func (*ip12Value) String() string        { return "<SGI IP12 machine>" }
@@ -56,11 +66,21 @@ func (*ip12Value) Freeze()               {}
 func (*ip12Value) Truth() starlark.Bool  { return starlark.True }
 func (*ip12Value) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: ip12_machine") }
 func (*ip12Value) AttrNames() []string {
-	return []string{"attach_disk", "break_at", "clear_breaks", "close", "load_executable", "read", "read_effective", "graphics", "key_code", "mouse", "registers", "run", "screenshot", "serial"}
+	return []string{"attach_disk", "break_at", "clear_breaks", "close", "load_executable", "read", "read_effective", "graphics", "key_code", "mouse", "registers", "run", "screenshot", "serial", "status"}
 }
 
 func (v *ip12Value) Attr(name string) (starlark.Value, error) {
 	switch name {
+	case "status":
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		if v.m.closed {
+			return starlark.String("stopped"), nil
+		}
+		if v.display != nil && v.display.stop != nil {
+			return nil, v.display.stop
+		}
+		return starlark.String("running"), nil
 	case "attach_disk", "break_at", "clear_breaks", "close", "load_executable", "read", "read_effective", "graphics", "key_code", "mouse", "registers", "run", "screenshot", "serial":
 		return starlark.NewBuiltin(name, v.call), nil
 	default:
@@ -70,7 +90,15 @@ func (v *ip12Value) Attr(name string) (starlark.Value, error) {
 
 func (v *ip12Value) call(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	name, m := fn.Name(), v.m
-	if m.closed && name != "close" {
+	if name == "close" {
+		if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+			return nil, err
+		}
+		return starlark.None, v.Close()
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if m.closed {
 		return nil, fmt.Errorf("ip12: machine closed")
 	}
 	switch name {
@@ -100,13 +128,11 @@ func (v *ip12Value) call(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 			return nil, fmt.Errorf("ip12: unaligned breakpoint %#x", address)
 		}
 		m.breaks[address] = true
-	case "clear_breaks", "close", "registers":
+	case "clear_breaks", "registers":
 		if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
 			return nil, err
 		}
 		switch name {
-		case "close":
-			return starlark.None, v.Close()
 		case "clear_breaks":
 			clear(m.breaks)
 		case "registers":

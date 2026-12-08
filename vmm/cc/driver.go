@@ -554,6 +554,9 @@ func (p *pc) capture() (*image.RGBA, error) {
 }
 
 func (p *pc) captureInto(dst *image.RGBA) (*image.RGBA, error) {
+	if p.svga != nil && p.svga.enabled {
+		return p.svga.capture(dst), nil
+	}
 	if p.virtioGPU != nil {
 		if frame := p.virtioGPU.Capture(); frame != nil {
 			return frame, nil

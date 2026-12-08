@@ -78,10 +78,8 @@ def _verify(frame):
         if actual != expected:
             fail("IRIX desktop did not render", label, "RGB hash", actual)
 
-def main(args):
-    if len(args) != 2:
-        fail("usage: irix_ip12_desktop.star IRIX_3.3_ARCHIVE.7z DESKTOP.png")
-    machine, _, _ = prepare(open(args[0]))
+def start_4sight(machine):
+    """Start the distribution's 4Sight window system from the serial shell."""
     console = machine.serial()
     _login(machine, console)
     console.write(b"/etc/gl/grcond &\r")
@@ -89,8 +87,23 @@ def main(args):
         _advance(machine, console, 18000000)
     console.write(b"setenv NEWSSERVER `/usr/sbin/setnewshost localhost`\r")
     _advance(machine, console, 5000000)
+    return console
 
+def open_terminal(machine, console):
+    # psterm inherits the foreground serial job before opening its own pty.
+    _open(machine, console, "/usr/sbin/psterm", 750, 500, 475, 390)
+    _move(machine, console, 805, 580)
+
+def open_calculator(machine, console):
     _open(machine, console, "/usr/NeWS/demo/calcul &", 210, 160, 280, 320)
+
+def main(args):
+    if len(args) != 2:
+        fail("usage: irix_ip12_desktop.star IRIX_3.3_ARCHIVE.7z DESKTOP.png")
+    machine, _, _ = prepare(open(args[0]))
+    console = start_4sight(machine)
+
+    open_calculator(machine, console)
     # Clear, 2, +, 3, =.
     for x, y in [(398, 330), (297, 330), (402, 380), (347, 330), (402, 482)]:
         _click(machine, console, x, y)
@@ -99,9 +112,7 @@ def main(args):
     _open(machine, console, "/usr/NeWS/demo/itemdemo &", 170, 510, 520, 380)
     _click(machine, console, 280, 829)
 
-    # psterm inherits the foreground serial job before opening its own pty.
-    _open(machine, console, "/usr/sbin/psterm", 750, 500, 475, 390)
-    _move(machine, console, 805, 580)
+    open_terminal(machine, console)
     # Physical SGI key codes for 'uname -a' and Return.
     for code in [32, 36, 10, 43, 16, 82, 46, 10, 50]:
         machine.key_code(code)

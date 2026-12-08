@@ -300,7 +300,14 @@ func (x *ip12XMAP) access(index uint32, value byte, write, mapSelect bool) uint3
 }
 
 func (g *ip12GR1) screen() *image.RGBA {
-	frame := image.NewRGBA(image.Rect(0, 0, gr1Width, gr1Height))
+	return g.screenInto(nil)
+}
+
+func (g *ip12GR1) screenInto(frame *image.RGBA) *image.RGBA {
+	bounds := image.Rect(0, 0, gr1Width, gr1Height)
+	if frame == nil || frame.Bounds() != bounds {
+		frame = image.NewRGBA(bounds)
+	}
 	for y := 0; y < gr1Height; y++ {
 		for x := 0; x < gr1Width; x++ {
 			pixel := uint32(0)
@@ -319,6 +326,8 @@ func (g *ip12GR1) screen() *image.RGBA {
 					}
 					frame.Pix[i+channel] = color
 				}
+			} else {
+				clear(frame.Pix[i : i+3])
 			}
 			frame.Pix[i+3] = 255
 		}

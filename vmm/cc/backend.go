@@ -31,6 +31,8 @@ type Backend struct {
 	PCIISABridge             bool
 	// PCIDisplay exposes the TRF1 aperture as the 1234:cc02 PCI display device.
 	PCIDisplay bool
+	// SVGA exposes a VMware SVGA II display for guests with its stock driver.
+	SVGA bool
 	// NestedVMX exposes accelerator-supported Intel VMX to a directly booted Linux guest.
 	NestedVMX bool
 	I486      bool
@@ -139,6 +141,9 @@ func (b *Backend) Validate(m vmm.Machine) []vmm.ValidationIssue {
 	}
 	if b.VirtioGPU && (!b.UEFI || m.Architecture != "x86_64") {
 		add("virtio_gpu", "ACPI virtio graphics requires the x86_64 UEFI platform")
+	}
+	if b.SVGA && (b.PCIDisplay || b.UEFI || m.DarwinBoot != nil) {
+		add("svga", "SVGA II occupies the PCI display slot and requires BIOS boot")
 	}
 	if b.CPUFactory == nil && ((runtime.GOOS != "linux" && runtime.GOOS != "windows") || runtime.GOARCH != "amd64") {
 		add("backend", "PC execution requires Linux/amd64 KVM or Windows/amd64 WHP")
@@ -467,6 +472,10 @@ func (b *Backend) newPlatform(ctx context.Context, m vmm.Machine, disk vmm.Disk)
 	}
 	if b.PCIDisplay || m.DarwinBoot != nil {
 		platform.pciDisplay = newPCIDisplay()
+	}
+	if b.SVGA {
+		platform.pciDisplay = newSVGAPCI()
+		platform.svga = newSVGA(platform.framebuffer)
 	}
 	if b.USB || m.DarwinBoot != nil {
 		platform.uhci = newUHCI(platform.inputMemory, cpu.SetIRQ)

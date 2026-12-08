@@ -73,6 +73,10 @@ func (p *pc) runWithHandler(ctx context.Context, handle func(hypervisor.X86Exit)
 }
 
 func (p *pc) handleIO(ex hypervisor.X86Exit) error {
+	if p.svga != nil && (ex.Port == svgaPort || ex.Port == svgaPort+1) {
+		p.invalidateRewind()
+		return p.svga.io(ex)
+	}
 	if p.sound != nil {
 		if handled, err := p.sound.io(ex, p.now()); handled {
 			return err
@@ -95,7 +99,7 @@ func (p *pc) handleIO(ex hypervisor.X86Exit) error {
 	if p.efi != nil && ex.Port == efiPort && ex.Write && ex.Size == 1 && ex.Count == 1 {
 		return p.efiCall()
 	}
-	if (p.acpi != nil || p.devices.Len() != 0) && ex.Port >= 0xcf8 && ex.Port <= 0xcff {
+	if (p.acpi != nil || p.svga != nil || p.devices.Len() != 0) && ex.Port >= 0xcf8 && ex.Port <= 0xcff {
 		return p.pciIO(ex)
 	}
 	if p.uhci != nil && p.uhci.config[4]&1 != 0 && uint32(ex.Port) >= p.uhci.ioBase() && uint32(ex.Port) < p.uhci.ioBase()+32 {

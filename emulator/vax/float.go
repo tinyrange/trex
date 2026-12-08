@@ -8,7 +8,10 @@ import (
 
 // VAX F and D store the sign and exponent in their first little-endian word.
 func (m *Machine) floatOperand(w int) (uint32, uint32) {
-	o := m.operand(w)
+	return m.readFloat(m.operand(w), w)
+}
+
+func (m *Machine) readFloat(o operand, w int) (uint32, uint32) {
 	var lo, hi uint32
 	if o.kind == 'i' {
 		lo = 0x4000 | o.v<<4
@@ -155,14 +158,64 @@ func unpackD(lo, hi uint32) *big.Float {
 		}
 		return f
 	}
-	frac := uint64(0x800000|bits.RotateLeft32(lo, 16)&0x7fffff)<<32 | uint64(bits.RotateLeft32(hi, 16))
-	f.SetUint64(frac)
+	f.SetUint64(significandD(lo, hi))
 	f.SetMantExp(f, int(exp)-184)
 	if lo&0x8000 != 0 {
 		f.Neg(f)
 	}
 	return f
 }
+
+func significandD(lo, hi uint32) uint64 {
+	return uint64(0x800000|bits.RotateLeft32(lo, 16)&0x7fffff)<<32 | uint64(bits.RotateLeft32(hi, 16))
+}
+
+func (m *Machine) emodd() {
+	a, aHi := m.floatOperand(8)
+	ext := m.src(1)
+	b, bHi := m.floatOperand(8)
+	idst, fdst := m.operand(4), m.operand(8)
+	m.checkDest(idst, 4)
+	m.checkDest(fdst, 8)
+
+	var product, integer, fraction big.Int
+	power := int(a>>7&255) + int(b>>7&255) - 376
+	if a != 0 && b != 0 {
+		product.SetUint64(significandD(a, aHi)<<8 | uint64(ext))
+		product.Mul(&product, new(big.Int).SetUint64(significandD(b, bHi)))
+		// The unnormalized 120-bit product retains the upper 64 bits.
+		product.Rsh(&product, 56)
+		power += 56
+	}
+	if power >= 0 {
+		integer.Lsh(&product, uint(power))
+	} else {
+		shift := uint(-power)
+		integer.Rsh(&product, shift)
+		fraction.Lsh(&integer, shift)
+		fraction.Sub(&product, &fraction)
+	}
+	if (a^b)&0x8000 != 0 {
+		integer.Neg(&integer)
+		fraction.Neg(&fraction)
+	}
+	frac := new(big.Float).SetPrec(64).SetInt(&fraction)
+	frac.SetMantExp(frac, power)
+	lo, hi := packD(frac)
+	m.put(idst, 4, lowLongword(&integer))
+	m.putQuad(fdst, lo, hi)
+	m.floatFlags(lo)
+	m.V = !integer.IsInt64() || integer.Int64() < math.MinInt32 || integer.Int64() > math.MaxInt32
+	m.C = false
+}
+
+func lowLongword(integer *big.Int) uint32 {
+	if integer.IsInt64() {
+		return uint32(integer.Int64())
+	}
+	return uint32(new(big.Int).And(integer, big.NewInt(math.MaxUint32)).Uint64())
+}
+
 func packD(f *big.Float) (uint32, uint32) {
 	mant := new(big.Float).SetPrec(56).SetMode(big.ToNearestAway).Set(f)
 	if mant.Sign() == 0 {
@@ -187,6 +240,57 @@ func packD(f *big.Float) (uint32, uint32) {
 
 func (m *Machine) floating(op uint32) {
 	switch {
+	case op >= 0x60 && op <= 0x67:
+		a, aHi := m.floatOperand(8)
+		dst := m.operand(8)
+		b, bHi := m.readFloat(dst, 8)
+		if op&1 != 0 {
+			dst = m.operand(8)
+		}
+		x, y := unpackD(a, aHi), unpackD(b, bHi)
+		switch op & 6 {
+		case 0:
+			y.Add(y, x)
+		case 2:
+			y.Sub(y, x)
+		case 4:
+			y.Mul(y, x)
+		case 6:
+			if x.Sign() == 0 {
+				stop("D-floating division by zero")
+			}
+			y.Quo(y, x)
+		}
+		lo, hi := packD(y)
+		m.putQuad(dst, lo, hi)
+		m.floatFlags(lo)
+		m.C = false
+	case op == 0x6a: // CVTDL truncates toward zero.
+		lo, hi := m.floatOperand(8)
+		value, _ := unpackD(lo, hi).Int(nil)
+		raw := lowLongword(value)
+		m.put(m.operand(4), 4, raw)
+		m.nz(raw, 4)
+		m.V = !value.IsInt64() || value.Int64() < math.MinInt32 || value.Int64() > math.MaxInt32
+		m.C = false
+	case op == 0x76: // CVTDF rounds to the F-floating significand.
+		lo, hi := m.floatOperand(8)
+		rounded := new(big.Float).SetPrec(24).SetMode(big.ToNearestAway).Set(unpackD(lo, hi))
+		value, _ := rounded.Float64()
+		raw := packF(value)
+		m.put(m.operand(4), 4, raw)
+		m.floatFlags(raw)
+		m.C = false
+	case op == 0x71: // CMPD
+		a, aHi := m.floatOperand(8)
+		b, bHi := m.floatOperand(8)
+		compared := unpackD(a, aHi).Cmp(unpackD(b, bHi))
+		m.N, m.Z, m.V, m.C = compared < 0, compared == 0, false, false
+	case op == 0x56: // CVTFD extends the significand without rounding.
+		lo, _ := m.floatOperand(4)
+		m.putQuad(m.operand(8), lo, 0)
+		m.floatFlags(lo)
+		m.C = false
 	case op >= 0x6c && op <= 0x6e:
 		w := 1 << (op - 0x6c)
 		v := int64(signed(m.src(w), w))

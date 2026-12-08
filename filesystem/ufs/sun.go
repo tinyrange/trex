@@ -46,12 +46,11 @@ func buildSun(ctx context.Context, entries []unixfs.Entry, opts BuildOptions) (s
 		inodes: map[string]int{}, children: map[string][]string{}, links: map[int]int{}, stamp: opts.Timestamp}
 	b.blockSize, b.inodeStart = 4096, 28
 	b.solaris = opts.Layout == "solaris-sparc" || opts.Layout == "solaris-x86"
-	if opts.Layout == "solaris-x86" || opts.Layout == "sun386i" {
+	if opts.Layout == "solaris-x86" || opts.Layout == "sun386i" || opts.Layout == "ultrix" {
 		b.order = binary.LittleEndian
 	}
-	if b.solaris || opts.Layout == "sun386i" {
-		// The Sun386i distribution uses 8 KiB UFS blocks as well.
-		// The Sun-4 Solaris page cache reads 8 KiB virtual-memory pages.
+	if b.solaris || opts.Layout == "sun386i" || opts.Layout == "ultrix" {
+		// Sun386i, Solaris and Ultrix use 8 KiB blocks in the release media.
 		b.blockSize, b.inodeStart = 8192, 32
 	}
 	b.dataStart = b.inodeStart + sunIPG*128/sunFrag

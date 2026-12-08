@@ -16,7 +16,7 @@ import (
 
 type BuildOptions struct {
 	Size, Extra int64
-	// Layout selects raw, openbsd, sun, sun386i, solaris-sparc or solaris-x86 geometry. Size excludes the OpenBSD disk prefix.
+	// Layout selects the target's UFS geometry. Size excludes the OpenBSD disk prefix.
 	Layout    string
 	Timestamp uint32
 }
@@ -27,14 +27,16 @@ func Build(ctx context.Context, input []unixfs.Entry, options BuildOptions) (sto
 	if options.Size < 0 || options.Extra < 0 || options.Size > 32<<30 || options.Extra > 32<<30 {
 		return nil, fmt.Errorf("ffs: capacity must be between zero and 32 GiB")
 	}
-	if options.Layout != "raw" && options.Layout != "openbsd" && options.Layout != "sun" && options.Layout != "sun386i" && options.Layout != "solaris-sparc" && options.Layout != "solaris-x86" {
-		return nil, fmt.Errorf("ffs: layout must be raw, openbsd, sun, sun386i, solaris-sparc or solaris-x86")
+	switch options.Layout {
+	case "raw", "openbsd", "sun", "sun386i", "solaris-sparc", "solaris-x86", "ultrix":
+	default:
+		return nil, fmt.Errorf("ffs: unsupported layout %q", options.Layout)
 	}
 	entries, err := unixfs.Normalize(input)
 	if err != nil {
 		return nil, err
 	}
-	if options.Layout == "sun" || options.Layout == "sun386i" || options.Layout == "solaris-sparc" || options.Layout == "solaris-x86" {
+	if options.Layout != "raw" && options.Layout != "openbsd" {
 		return buildSun(ctx, entries, options)
 	}
 	nodes := map[string]*buildNode{}

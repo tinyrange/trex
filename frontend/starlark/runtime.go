@@ -87,6 +87,7 @@ import (
 	filesystemext4 "github.com/tinyrange/trex/filesystem/ext4"
 	filesystemfat "github.com/tinyrange/trex/filesystem/fat"
 	filesystemfloppy "github.com/tinyrange/trex/filesystem/floppy"
+	"github.com/tinyrange/trex/filesystem/fossil"
 	filesystemgpt "github.com/tinyrange/trex/filesystem/gpt"
 	filesystemhfs "github.com/tinyrange/trex/filesystem/hfs"
 	filesystemiso9660 "github.com/tinyrange/trex/filesystem/iso9660"
@@ -323,6 +324,7 @@ func predeclared() starlark.StringDict {
 				"ext4":                 starlark.NewBuiltin("ext4", filesystemext4.Builtin),
 				"ext4_build":           starlark.NewBuiltin("ext4_build", filesystemext4.BuildBuiltin),
 				"ffs_build":            starlark.NewBuiltin("ffs_build", filesystemufs.BuildBuiltin),
+				"fossil_build":         starlark.NewBuiltin("fossil_build", fossil.BuildBuiltin),
 				"hfs":                  starlark.NewBuiltin("hfs", filesystemhfs.Builtin),
 				"apfs":                 starlark.NewBuiltin("apfs", filesystemapfs.Builtin),
 				"apfs_sealed_tree":     starlark.NewBuiltin("apfs_sealed_tree", filesystemapfs.SealedTreeBuiltin),
@@ -332,6 +334,7 @@ func predeclared() starlark.StringDict {
 				"ods2":                 starlark.NewBuiltin("ods2", filesystemods2.Builtin),
 				"ods2_restore_image":   starlark.NewBuiltin("ods2_restore_image", filesystemods2.RestoreBuiltin),
 				"ultrix_label":         starlark.NewBuiltin("ultrix_label", filesystemultrix.Builtin),
+				"ultrix_disk":          starlark.NewBuiltin("ultrix_disk", filesystemultrix.BuildBuiltin),
 				"ckd_scan":             starlark.NewBuiltin("ckd_scan", filesystemckd.ScanBuiltin),
 				"ckd_volume":           starlark.NewBuiltin("ckd_volume", filesystemckd.VolumeBuiltin),
 				"ckd_image":            starlark.NewBuiltin("ckd_image", filesystemckd.ImageBuiltin),
