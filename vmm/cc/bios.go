@@ -77,6 +77,7 @@ type pc struct {
 	pciIDE          *pciIDE
 	isaBridge       bool
 	pciDisplay      *pciDisplay
+	svga            *svgaDisplay
 	virtioGPU       *hypervisor.VirtioGPU
 	uhci            *uhci
 

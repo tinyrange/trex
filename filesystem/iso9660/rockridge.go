@@ -388,6 +388,18 @@ func (r isoDirRecord) attr(name string) starlark.Value {
 	if name == "entry_type" {
 		return starlark.String(r.kind())
 	}
+	if r.p9 != nil {
+		switch name {
+		case "plan9_mode":
+			return starlark.MakeUint64(uint64(r.p9.mode))
+		case "owner":
+			return starlark.String(r.p9.owner)
+		case "group":
+			return starlark.String(r.p9.group)
+		case "mtime":
+			return starlark.MakeInt64(r.p9.modified)
+		}
+	}
 	if r.rr != nil {
 		switch v := r.rr.attributes[name].(type) {
 		case string:
@@ -401,7 +413,7 @@ func (r isoDirRecord) attr(name string) starlark.Value {
 	return nil
 }
 
-var isoMetadataAttrs = []string{"entry_type", "link", "mode", "uid", "gid", "nlink", "inode", "mtime", "atime", "ctime", "created", "backup_time", "expiration_time", "effective_time", "device_high", "device_low",
+var isoMetadataAttrs = []string{"entry_type", "link", "mode", "uid", "gid", "nlink", "inode", "mtime", "atime", "ctime", "created", "backup_time", "expiration_time", "effective_time", "device_high", "device_low", "plan9_mode", "owner", "group",
 	"mtime_raw", "mtime_error", "atime_raw", "atime_error", "ctime_raw", "ctime_error", "created_raw", "created_error", "backup_time_raw", "backup_time_error", "expiration_time_raw", "expiration_time_error", "effective_time_raw", "effective_time_error"}
 
 func (i *isoImage) parseRecord(raw []byte) (isoDirRecord, error) {
@@ -411,6 +423,9 @@ func (i *isoImage) parseRecord(raw []byte) (isoDirRecord, error) {
 	record, err := parseISODirRecordWithEncoding(raw, i.joliet)
 	if err != nil {
 		return record, err
+	}
+	if i.plan9 && record.name != "" {
+		return plan9Record(record, raw)
 	}
 	// Ignore the ISO dot/parent entries before interpreting alternate names.
 	if !i.rockRidge || record.name == "" {

@@ -55,9 +55,6 @@ type Machine struct {
 // Boot loads the contiguous VAX secondary bootstrap described by block zero.
 // The load offset is relative to physical base zero for this entry point.
 func Boot(disc storage.Reader, memory int) (*Machine, error) {
-	if memory < 2<<20 || memory > 32<<20 || memory%(2<<20) != 0 {
-		return nil, fmt.Errorf("VAX RAM size must be 2..32 MiB in 2 MiB increments")
-	}
 	var block [512]byte
 	if err := readFullAt(disc, block[:], 0); err != nil {
 		return nil, err
@@ -76,17 +73,48 @@ func Boot(disc storage.Reader, memory int) (*Machine, error) {
 		return nil, fmt.Errorf("invalid VAX bootstrap size, entry or checksum")
 	}
 	lbn := uint32(le.Uint16(block[4:]))<<16 | uint32(le.Uint16(block[6:]))
+	m, err := newMachine(disc, memory)
+	if err != nil {
+		return nil, err
+	}
+	if err := readFullAt(disc, m.RAM[load:uint64(load)+length], int64(lbn)*512); err != nil {
+		return nil, err
+	}
+	m.R[sp] = load // Initial stack below the bootstrap image.
+	m.R[pc] = load + entry
+	return m, nil
+}
+
+// BootVMB uses the VAX-11/780 console's VMB.EXE handoff for a MASSBUS
+// system disk. The native CPU executes the distribution's bootstrap.
+func BootVMB(disc, vmb storage.Reader, memory int, flags uint32) (*Machine, error) {
+	const load = 0x200
+	if vmb.Size() < 512 || vmb.Size() > 256<<10 {
+		return nil, fmt.Errorf("invalid VMB image size")
+	}
+	m, err := newMachine(disc, memory)
+	if err != nil {
+		return nil, err
+	}
+	if err := readFullAt(vmb, m.RAM[load:int64(load)+vmb.Size()], 0); err != nil {
+		return nil, err
+	}
+	m.R[5] = flags
+	m.R[sp] = load
+	m.R[pc] = load
+	return m, nil
+}
+
+func newMachine(disc storage.Reader, memory int) (*Machine, error) {
+	if memory < 2<<20 || memory > 32<<20 || memory%(2<<20) != 0 {
+		return nil, fmt.Errorf("VAX RAM size must be 2..32 MiB in 2 MiB increments")
+	}
 	serial, console, err := channel.NewMemoryPair(64 << 10)
 	if err != nil {
 		return nil, err
 	}
 	m := &Machine{screen: terminal.New(80, 24, 0), RAM: make([]byte, memory), serial: serial, Console: console, todBase: 0x10000000, ipl: 31, interruptStack: true, mba: &massbus{media: disc}}
-	if err := readFullAt(disc, m.RAM[load:uint64(load)+length], int64(lbn)*512); err != nil {
-		return nil, err
-	}
-	m.R[1] = 8     // First MASSBUS adapter nexus slot, unit zero.
-	m.R[sp] = load // Initial stack below the bootstrap image.
-	m.R[pc] = load + entry
+	m.R[1] = 8 // First MASSBUS adapter nexus slot, unit zero.
 	return m, nil
 }
 func readFullAt(r storage.Reader, b []byte, off int64) error {
@@ -415,8 +443,14 @@ func (m *Machine) Step() (err error) {
 		if int32(v) > 0 || op == 0xf4 && v == 0 {
 			m.R[pc] += uint32(disp)
 		}
+	case op == 0x20:
+		m.addp4()
 	case op == 0x27:
 		m.divp()
+	case op == 0xf8:
+		m.ashp()
+	case op == 0xf9:
+		m.cvtlp()
 	case op == 0x38:
 		m.edit()
 	case op == 0x35 || op == 0x37:
@@ -482,7 +516,7 @@ func (m *Machine) Step() (err error) {
 		m.put(m.operand(4), 4, v)
 		m.nz(v, 4)
 		m.C = false
-	case op >= 0x6c && op <= 0x6e || op >= 0x4c && op <= 0x4e || op >= 0x40 && op <= 0x47 || op == 0x50 || op == 0x70:
+	case op >= 0x60 && op <= 0x67 || op == 0x6a || op >= 0x6c && op <= 0x6e || op >= 0x4c && op <= 0x4e || op >= 0x40 && op <= 0x47 || op == 0x50 || op == 0x56 || op == 0x70 || op == 0x71 || op == 0x76:
 		m.floating(op)
 	case op == 0x0c || op == 0x0d:
 		m.probe(op == 0x0d)
@@ -494,6 +528,8 @@ func (m *Machine) Step() (err error) {
 		m.polyF()
 	case op == 0x54:
 		m.emodf()
+	case op == 0x74:
+		m.emodd()
 	case op == 0xfd:
 		ext := m.fetch(1)
 		if ext != 0x50 && ext != 0x70 && ext != 0x7d {

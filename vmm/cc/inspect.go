@@ -238,6 +238,12 @@ func (p *pc) inspectState() (starlark.Value, error) {
 	for name, count := range p.unsupportedBIOS {
 		biosGaps[name] = int64(count)
 	}
+	var svga any
+	if d := p.svga; d != nil {
+		svga = map[string]any{"width": d.x, "height": d.y, "enabled": d.enabled,
+			"configured": d.configured, "cursor_x": d.cursorX, "cursor_y": d.cursorY,
+			"port": svgaPort, "framebuffer": int64(ramfb.Address)}
+	}
 	irq, err := p.cpu.InterruptState()
 	if err != nil {
 		return nil, err
@@ -367,6 +373,7 @@ func (p *pc) inspectState() (starlark.Value, error) {
 		"bios_counts": biosCounts,
 		"p390":        p.devices.State("p390"),
 		"devices":     p.devices.States(),
+		"svga":        svga,
 		"audio":       p.sound.state(),
 		"text":        string(text), "instruction_bytes": fmt.Sprintf("%x", pcBytes), "bios_ticks": int64(binary.LittleEndian.Uint32(p.ram[0x46c:])),
 		"code_mapping": mapping, "unsupported_bios": biosGaps,

@@ -19,12 +19,11 @@ type Partition struct {
 // particular, the whole-disk slot overlaps individual filesystems; there is
 // no implicit filesystem selection, mounting or inferred partition type.
 func Open(file starfile.File) ([]Partition, error) {
-	const offset = 31*512 + 440
-	if file.Size() < offset+72 {
+	if file.Size() < labelOffset+72 {
 		return nil, fmt.Errorf("ultrix label: truncated input")
 	}
 	var label [72]byte
-	if _, err := starfile.ReadFullAt(file, label[:], offset); err != nil {
+	if _, err := starfile.ReadFullAt(file, label[:], labelOffset); err != nil {
 		return nil, err
 	}
 	var order binary.ByteOrder

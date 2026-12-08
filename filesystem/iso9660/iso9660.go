@@ -35,6 +35,7 @@ type isoImage struct {
 	pathCache   map[string]isoDirRecord
 	joliet      bool
 	rockRidge   bool
+	plan9       bool
 	highSierra  bool
 	blockSize   int64
 	volumeSize  int64
@@ -47,6 +48,7 @@ type isoDirRecord struct {
 	size   uint32
 	flags  byte
 	rr     *rockRidge
+	p9     *plan9Metadata
 }
 
 func newISOImage(file starfile.File) (*isoImage, error) {
@@ -89,6 +91,7 @@ func newISOImage(file starfile.File) (*isoImage, error) {
 				return nil, err
 			}
 			primary = root
+			img.plan9 = isPlan9Descriptor(sector)
 			if !img.joliet {
 				img.root = root
 				img.pathCache["/"] = root
@@ -113,6 +116,11 @@ func newISOImage(file starfile.File) (*isoImage, error) {
 				return nil, fmt.Errorf("ISO9660 primary volume descriptor not found")
 			}
 			if primary.size != 0 {
+				if img.plan9 {
+					img.root, img.joliet = primary, false
+					img.pathCache["/"] = primary
+					return img, nil
+				}
 				root, found, err := img.detectRockRidge(primary)
 				if err != nil {
 					return nil, err
@@ -140,7 +148,7 @@ func (i *isoImage) Hash() (uint32, error) {
 func (i *isoImage) AttrNames() []string { return []string{"find", "case_sensitive"} }
 func (i *isoImage) Attr(name string) (starlark.Value, error) {
 	if name == "case_sensitive" {
-		return starlark.Bool(i.rockRidge), nil
+		return starlark.Bool(i.rockRidge || i.plan9), nil
 	}
 	if name != "find" {
 		return nil, nil
@@ -240,7 +248,7 @@ type isoVirtualEntry struct {
 }
 
 func (i *isoImage) lookupKey(name string) string {
-	if i.rockRidge {
+	if i.rockRidge || i.plan9 {
 		return name
 	}
 	return strings.ToLower(name)
