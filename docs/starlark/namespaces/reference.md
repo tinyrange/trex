@@ -254,6 +254,30 @@ Builds an SSDT that assigns _CID on an absolute ACPI device path.
 
 Builds a checksummed ACPI table around a caller-supplied binary body.
 
+## `images/freedos_14.star`
+
+Construct an installed FreeDOS 1.4 disk from the original LiteUSB ZIP.
+
+### `freedos_14_disk`
+
+Install the release's base packages and boot directly to FreeCOM.
+
+## `images/haiku.star`
+
+Construct the Haiku anyboot release as a writable UEFI system disk.
+
+### `haiku_disk`
+
+Builds an x86-64 GPT disk with fresh EFI and BFS volumes from an original Haiku anyboot image.
+
+## `images/kolibrios.star`
+
+Build the KolibriOS EFI system partition and its FAT12 RAM disk.
+
+### `kolibrios_disk`
+
+Builds a GPT disk with fresh FAT32 and FAT12 volumes from a KolibriOS hybrid image.
+
 ## `images/msdos_622.star`
 
 Builds a fully installed MS-DOS 6.22 disk from its three setup floppies.
@@ -269,6 +293,14 @@ Returns the complete installed MS-DOS 6.22 directory tree.
 ### `msdos_622_disk`
 
 Returns a lazy installed MS-DOS 6.22 FAT16 hard-disk image.
+
+## `images/pc_efi.star`
+
+Common disk construction for PC releases with a FAT EFI partition.
+
+### `fat_tree`
+
+Copy the original file entries into an editable in-memory directory.
 
 ## `images/windows_101.star`
 
@@ -6496,6 +6528,12 @@ Constructs a packed headerless APFS filesystem metadata B-tree in memory from (k
 `filesystem.apm(file, block_size=512, maximum_entries=1M) -> record`
 
 Reads an Apple Partition Map as portable partition file views. block_size explicitly selects the 512-, 1024- or 2048-byte logical map; device_block_size and device_blocks retain independent driver-descriptor geometry. This distinction matters for CDs containing overlapping maps. Each partition exposes its effective block_size: a CDvr-tagged Apple_Driver43_CD record with a matching block-zero driver descriptor uses 2048-byte device units even in a 512-byte map; other records use the selected map units. Validates ER/PM signatures, consistent entry counts, allocated-partition bounds and nonoverlap. Returns partitions with index, raw name/type/processor bytes, start_block, blocks, logical data-range fields, status and boot metadata. data is the complete physical partition view; no inner filesystem is inferred. An out-of-image Apple_Free descriptor retains its declared geometry with data=None and complete=False; allocated partitions must fit fully. Boot metadata is not executed and boot checksums are not verified.
+
+### `filesystem.bfs_rebuild`
+
+`filesystem.bfs_rebuild(source, size=0) -> file`
+
+Constructs an in-memory Be File System volume from a clean little-endian BFS source. Reallocates inodes and file streams, remaps namespace, attribute, and secondary-index references, and creates new space bitmaps and an empty journal. The sparse result borrows original file payloads. A size of 0 keeps the source volume capacity.
 
 ### `filesystem.chd`
 

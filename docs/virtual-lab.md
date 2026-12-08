@@ -182,6 +182,18 @@ The system picker shows the year for fixed OS releases and orders each group
 from oldest to newest. Live-media recipes that accept different releases leave
 the year open.
 
+### FreeDOS, KolibriOS and Haiku
+
+These guests build their disks in memory and boot on CrumbleCracker. Each
+recipe fetches original media by default. To use media from your library, set
+**System → Boot media** to **Use a local media file**.
+
+| Guest | Original media | Boot surface |
+| --- | --- | --- |
+| FreeDOS 1.4 | LiteUSB ZIP. [FreeDOS releases](https://www.freedos.org/download/) | The rebuilt FAT16 disk boots to FreeCOM. Run `EDIT` to open FreeDOS Edit. |
+| KolibriOS | English hybrid UEFI/BIOS `.raw` image. [KolibriOS builds](https://www.kolibrios.org/en/download) | The rebuilt FAT32 EFI partition and FAT12 RAM disk boot to the 1280×720 desktop. Use a relative mouse. |
+| Haiku R1/beta6 | x86-64 anyboot ISO. [Haiku downloads](https://download.haiku-os.org/) | The rebuilt EFI and BFS volumes boot from NVMe. Choose **Try Haiku** to open Tracker. |
+
 ### Alpine package selection
 
 The guest boots the BusyBox, musl and kernel packages that the Alpine 3.22

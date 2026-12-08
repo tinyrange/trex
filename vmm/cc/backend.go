@@ -408,6 +408,11 @@ func (b *Backend) newPlatform(ctx context.Context, m vmm.Machine, disk vmm.Disk)
 		regions = append(regions, hypervisor.RAMRegion{Address: highRAMBase, Offset: lowMemory, Size: uint64(m.Memory) - lowMemory})
 	}
 	regions = append(regions, hypervisor.RAMRegion{Address: ramfb.Address, Offset: uint64(m.Memory), Size: ramfb.Size})
+	if b.UEFI {
+		regions = append(regions, hypervisor.RAMRegion{
+			Address: efiFramebufferAddress, Offset: uint64(m.Memory) + ramfb.Pixels, Size: efiFramebufferSize,
+		})
+	}
 	total := uint64(m.Memory) + ramfb.Size
 	if len(m.Channels) == 1 && m.Channels[0].Kind == "shared-memory" {
 		regions = append(regions, hypervisor.RAMRegion{Address: channelAddress, Offset: total, Size: channelSize})
@@ -519,7 +524,9 @@ func (b *Backend) newPlatform(ctx context.Context, m vmm.Machine, disk vmm.Disk)
 			_ = platform.devices.Close()
 		}
 	}()
-	platform.installPCIFirmware()
+	if !b.UEFI {
+		platform.installPCIFirmware()
+	}
 	if b.hasACPI(m.Architecture) {
 		if err = platform.installACPI(); err != nil {
 			cpu.Close()

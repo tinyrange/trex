@@ -32,6 +32,8 @@ type Firmware struct {
 	stall             func(time.Duration) error
 	events            events
 	graphics          *graphicsOutput
+	simpleFS          *fileSystem
+	pciRoot           uint64
 	machine           *Machine
 	entry             FirmwareEntry
 	architecture      string
@@ -152,6 +154,16 @@ func (f *Firmware) Call(address uint64, args [10]uint64) (uint64, error) {
 	var status uint64
 	supported := true
 	switch name {
+	case "SimpleFS.OpenVolume", "File.Open", "File.Close", "File.Delete", "File.Read", "File.Write", "File.GetPosition", "File.SetPosition", "File.GetInfo", "File.SetInfo", "File.Flush":
+		status = f.fileCall(name, args)
+	case "PCIRoot.Configuration":
+		if args[0] != f.pciRoot || args[1] == 0 || m.exited {
+			status = invalidParameter
+		} else {
+			m.u64(args[1], f.pciRoot+256)
+		}
+	case "PCIRoot.Unsupported":
+		status = unsupported
 	case "LoadImage":
 		status = f.loadApplication(args)
 	case "UnloadImage":

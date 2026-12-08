@@ -97,3 +97,14 @@ func TestInvalidRelocationsDoNotPartiallyModifyImage(t *testing.T) {
 		t.Fatal("DIR64 in PE32 accepted")
 	}
 }
+
+func TestPE32PlusHIGHLOWRelocation(t *testing.T) {
+	data, directory := relocationImage(3)
+	binary.LittleEndian.PutUint64(data[0x200:], 0xaabbccdd00100200)
+	if err := Relocate(data, directory, 0x100000, 0x200000, 8); err != nil {
+		t.Fatal(err)
+	}
+	if got := binary.LittleEndian.Uint64(data[0x200:]); got != 0xaabbccdd00200200 {
+		t.Fatalf("HIGHLOW must change only four bytes: %#x", got)
+	}
+}

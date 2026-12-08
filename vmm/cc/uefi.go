@@ -29,6 +29,24 @@ type efiImageFrame struct {
 	caller x86state.Registers
 }
 
+// Expose the GOP pixels at a naturally aligned physical address. Guest
+// kernels that use large pages for their framebuffer can map it directly.
+// The paravirtual header and its existing aperture stay at ramfb.Address.
+const (
+	efiFramebufferAddress = ramfb.Address + ramfb.Size
+	efiFramebufferSize    = ramfb.Size - ramfb.Pixels
+)
+
+func (p *pc) framebufferOffset(address uint64) (uint64, bool) {
+	if address >= ramfb.Address && address-ramfb.Address < uint64(len(p.framebuffer)) {
+		return address - ramfb.Address, true
+	}
+	if p.efi != nil && address >= efiFramebufferAddress && address-efiFramebufferAddress < efiFramebufferSize {
+		return address - efiFramebufferAddress + ramfb.Pixels, true
+	}
+	return 0, false
+}
+
 func (m efiMemory) physical(a uint64) (uint64, error) {
 	if m.system == nil {
 		return a, nil
@@ -51,11 +69,11 @@ func (m efiMemory) chunk(a uint64, n int, write bool) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p >= ramfb.Address && p-ramfb.Address <= uint64(len(m.p.framebuffer)) && uint64(n) <= uint64(len(m.p.framebuffer))-(p-ramfb.Address) {
+	if offset, ok := m.p.framebufferOffset(p); ok && uint64(n) <= uint64(len(m.p.framebuffer))-offset {
 		if write {
 			m.p.beforeRAMWrite(p, uint64(n))
 		}
-		return m.p.framebuffer[p-ramfb.Address : p-ramfb.Address+uint64(n)], nil
+		return m.p.framebuffer[offset : offset+uint64(n)], nil
 	}
 	if p >= 0xa0000 && p < 0xc0000 {
 		return nil, fmt.Errorf("EFI access to VGA hole")
@@ -121,7 +139,7 @@ func (p *pc) installUEFI() error {
 	p.efiMemory = &efiMemory{p: p}
 	p.efi, err = uefi.NewFirmware(boot.Image, uefi.FirmwareOptions{
 		PhysicalMemory: efiMemory{p: p},
-		Options: uefi.Options{MemoryBase: 0x10000, Memory: efiPhysicalEnd(uint64(len(p.ram))) - 0x10000, Reservations: efiReservations(uint64(len(p.ram))), TimeUnix: p.started.Unix(), DevicePath: boot.ImageDevicePath(), BeforeFramebufferWrite: p.beforeRAMWrite, Observe: func(e uefi.Event) error {
+		Options: uefi.Options{MemoryBase: efiArenaBase, Memory: efiPhysicalEnd(uint64(len(p.ram))) - efiArenaBase, Reservations: efiReservations(uint64(len(p.ram))), TimeUnix: p.started.Unix(), DevicePath: boot.ImageDevicePath(), BeforeFramebufferWrite: p.beforeRAMWrite, Observe: func(e uefi.Event) error {
 			if e.Kind == "console" {
 				p.console = append(p.console, []byte(e.Text)...)
 			}
@@ -132,7 +150,7 @@ func (p *pc) installUEFI() error {
 	if err != nil {
 		return err
 	}
-	if err = p.efi.InstallGraphicsOutput(ramfb.Address+ramfb.Pixels, p.framebuffer[ramfb.Pixels:], 1280, 720, 1280); err != nil {
+	if err = p.efi.InstallGraphicsOutput(efiFramebufferAddress, p.framebuffer[ramfb.Pixels:], 1280, 720, 1280); err != nil {
 		return err
 	}
 	for i, v := range []uint32{ramfb.Magic, 1, 1280, 720, 1280 * 4, 1} {
@@ -140,6 +158,9 @@ func (p *pc) installUEFI() error {
 	}
 	entry := p.efi.Entry()
 	if err = boot.Attach(p.efi, p.disk.Device, p.disk.ReadOnly); err != nil {
+		return err
+	}
+	if err = p.efi.InstallPCIRootBus(0, 0); err != nil {
 		return err
 	}
 	if _, err = p.efi.InstallConfigurationTable("{8868E871-E4F1-11D3-BC22-0080C73C8881}", p.ram[0xe0000:0xe0000+36], 9); err != nil {
@@ -299,15 +320,17 @@ func efiPhysicalEnd(memory uint64) uint64 {
 	}
 	return memory
 }
+
+// Keep EFI objects above early fixed-address PC startup data. This includes
+// the first MiB of legacy memory and space for EFI loaders targeting a kernel
+// with a fixed RAM disk window at 1 MiB.
+const efiArenaBase = 4 << 20
+
 func efiReservations(memory uint64) []uefi.MemoryReservation {
-	r := []uefi.MemoryReservation{
-		{Address: 0x80000, Pages: 0x20, Type: 0}, // bootstrap page directories
-		{Address: 0xa0000, Pages: 0x60, Type: 0}, // VGA and legacy firmware
-	}
 	if memory > pciMemoryBase {
-		r = append(r, uefi.MemoryReservation{Address: pciMemoryBase, Pages: (highRAMBase - pciMemoryBase) / 4096, Type: 0})
+		return []uefi.MemoryReservation{{Address: pciMemoryBase, Pages: (highRAMBase - pciMemoryBase) / 4096, Type: 0}}
 	}
-	return r
+	return nil
 }
 func installEFIBootstrapTables(ram []byte, end uint64) {
 	clear(ram[0x1000:0x3000])

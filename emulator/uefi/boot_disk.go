@@ -7,6 +7,7 @@ import (
 
 	"github.com/tinyrange/trex/auto/adapter"
 	"github.com/tinyrange/trex/block"
+	"github.com/tinyrange/trex/filesystem"
 	"github.com/tinyrange/trex/filesystem/fat"
 	"github.com/tinyrange/trex/filesystem/gpt"
 	"github.com/tinyrange/trex/storage"
@@ -18,6 +19,7 @@ type BootDisk struct {
 	Image      storage.Reader
 	partitions []gpt.Partition
 	espIndex   int
+	espFiles   []filesystem.ArchiveEntry
 	diskPath   []byte
 }
 
@@ -31,6 +33,7 @@ func OpenBootDisk(source storage.Reader, diskPath []byte) (*BootDisk, error) {
 	espGUID, _ := guid.Parse("{C12A7328-F81F-11D2-BA4B-00A0C93EC93B}")
 	var image storage.Reader
 	var espIndex int
+	var espFiles []filesystem.ArchiveEntry
 	for i, part := range partitions {
 		if part.TypeGUID != espGUID {
 			continue
@@ -43,6 +46,7 @@ func OpenBootDisk(source storage.Reader, diskPath []byte) (*BootDisk, error) {
 			if strings.EqualFold(file.Name, "/EFI/Boot/bootx64.efi") {
 				image = file.File
 				espIndex = i
+				espFiles = files
 				break
 			}
 		}
@@ -53,7 +57,7 @@ func OpenBootDisk(source storage.Reader, diskPath []byte) (*BootDisk, error) {
 	if image == nil {
 		return nil, fmt.Errorf("uefi: GPT ESP has no EFI/Boot/bootx64.efi")
 	}
-	return &BootDisk{image, partitions, espIndex, append([]byte(nil), diskPath...)}, nil
+	return &BootDisk{image, partitions, espIndex, espFiles, append([]byte(nil), diskPath...)}, nil
 }
 
 func (d *BootDisk) partitionPath(part gpt.Partition) []byte {
@@ -86,6 +90,9 @@ func (d *BootDisk) Attach(f *Firmware, device block.Device, readOnly bool) error
 		if _, err = f.AttachBlockPartition(disk, part.StartLBA*512, (part.EndLBA-part.StartLBA+1)*512, d.partitionPath(part), handle); err != nil {
 			return err
 		}
+	}
+	if err := f.installSimpleFileSystem(f.Entry().DeviceHandle, d.espFiles); err != nil {
+		return err
 	}
 	return d.bootVariables(f.machine)
 }

@@ -51,6 +51,7 @@ func (p *pc) deviceReservations() []device.Region {
 		{Space: device.IO, Base: 0, Size: 0x1000}, // planar, BIOS, ISA, CF8/CFC
 		{Space: device.Memory, Base: 0, Size: pciMemoryBase},
 		{Space: device.Memory, Base: ramfb.Address, Size: ramfb.Size},
+		{Space: device.Memory, Base: efiFramebufferAddress, Size: efiFramebufferSize},
 		{Space: device.Memory, Base: inputAddress, Size: 0x1000},
 		{Space: device.Memory, Base: channelAddress, Size: channelSize},
 	}

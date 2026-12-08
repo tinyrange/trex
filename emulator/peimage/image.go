@@ -105,7 +105,7 @@ func Parse(data []byte, memoryLimit uint64) (*Image, error) {
 	return image, nil
 }
 
-// Relocate applies HIGHLOW (i386) or DIR64 (AMD64) relocation entries. It
+// Relocate applies HIGHLOW and, for PE32+ images, DIR64 base relocations. It
 // validates every entry before modifying bytes, so malformed input is atomic.
 func Relocate(mapped []byte, directory pe.DataDirectory, preferred, base uint64, pointerSize int) error {
 	if pointerSize != 4 && pointerSize != 8 {
@@ -124,7 +124,11 @@ func Relocate(mapped []byte, directory pe.DataDirectory, preferred, base uint64,
 	if end > uint64(len(mapped)) {
 		return fmt.Errorf("base relocation directory exceeds virtual image")
 	}
-	var targets []uint64
+	type relocation struct {
+		offset uint64
+		width  uint64
+	}
+	var targets []relocation
 	for cursor := start; cursor < end; {
 		if end-cursor < 8 {
 			return fmt.Errorf("truncated base relocation block")
@@ -140,23 +144,30 @@ func Relocate(mapped []byte, directory pe.DataDirectory, preferred, base uint64,
 			if kind == 0 {
 				continue
 			}
-			if !(pointerSize == 4 && kind == 3 || pointerSize == 8 && kind == 10) {
+			var width uint64
+			switch {
+			case kind == 3:
+				width = 4
+			case pointerSize == 8 && kind == 10:
+				width = 8
+			default:
 				return fmt.Errorf("unsupported PE%d base relocation type %d", pointerSize*8, kind)
 			}
 			target := uint64(page) + uint64(entry&0xfff)
-			if target+uint64(pointerSize) > uint64(len(mapped)) {
+			if target+width > uint64(len(mapped)) {
 				return fmt.Errorf("base relocation target %#x exceeds virtual image", target)
 			}
-			targets = append(targets, target)
+			targets = append(targets, relocation{target, width})
 		}
 		cursor += size
 	}
 	delta := base - preferred
 	for _, target := range targets {
-		if pointerSize == 8 {
-			binary.LittleEndian.PutUint64(mapped[target:], binary.LittleEndian.Uint64(mapped[target:])+delta)
+		field := mapped[target.offset:]
+		if target.width == 8 {
+			binary.LittleEndian.PutUint64(field, binary.LittleEndian.Uint64(field)+delta)
 		} else {
-			binary.LittleEndian.PutUint32(mapped[target:], binary.LittleEndian.Uint32(mapped[target:])+uint32(delta))
+			binary.LittleEndian.PutUint32(field, binary.LittleEndian.Uint32(field)+uint32(delta))
 		}
 	}
 	return nil
