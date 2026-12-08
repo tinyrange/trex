@@ -175,8 +175,7 @@ func (i inspection) readPhysical(_ *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		if handled {
 			// Model supplied an observational aperture read.
-		} else if address >= ramfb.Address && address-ramfb.Address < uint64(len(p.framebuffer)) {
-			offset := address - ramfb.Address
+		} else if offset, ok := p.framebufferOffset(address); ok {
 			if uint64(size) > uint64(len(p.framebuffer))-offset {
 				return fmt.Errorf("physical range exceeds framebuffer")
 			}

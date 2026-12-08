@@ -1,8 +1,11 @@
 package cc
 
 import (
-	"j5.nz/cc/hypervisor/x86state"
 	"testing"
+
+	"github.com/tinyrange/trex/emulator/uefi"
+	"github.com/tinyrange/trex/vmm/ramfb"
+	"j5.nz/cc/hypervisor/x86state"
 )
 
 func TestEFIBootstrapHighRAM(t *testing.T) {
@@ -17,16 +20,31 @@ func TestEFIBootstrapHighRAM(t *testing.T) {
 				t.Fatalf("size=%x addr=%x got=%x err=%v", size, addr, got, err)
 			}
 		}
-		available := end - 0x10000
+		available := end - efiArenaBase
 		for _, r := range efiReservations(size) {
 			if r.Address+r.Pages*4096 > end {
 				t.Fatal("reservation beyond physical RAM")
 			}
 			available -= r.Pages * 4096
 		}
-		if want := size - 0x10000 - 0x80000; available != want {
+		if want := size - (4 << 20); available != want {
 			t.Fatalf("available=%x want=%x", available, want)
 		}
+	}
+}
+
+func TestGOPPixelsLeaveTheFramebufferHeaderIntact(t *testing.T) {
+	p := &pc{framebuffer: make([]byte, ramfb.Size), efi: &uefi.Firmware{}}
+	p.framebuffer[0] = 0x54
+	if efiFramebufferAddress%(4<<20) != 0 {
+		t.Fatal("GOP pixels must support an aligned 4 MiB guest page")
+	}
+	m := efiMemory{p: p}
+	if err := m.WriteMemory(efiFramebufferAddress, []byte{0x7f}); err != nil {
+		t.Fatal(err)
+	}
+	if p.framebuffer[0] != 0x54 || p.framebuffer[ramfb.Pixels] != 0x7f {
+		t.Fatal("GOP write did not reach the pixels independently of the header")
 	}
 }
 

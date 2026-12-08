@@ -42,6 +42,14 @@ def _irix():
                    fields = [field("source", "Boot media", "General", "select", default = "discs",
                                    options = [option("discs", "Original installation discs"), option("installed", "Installed CHD disk")])])
 
+def _pc_guest(id, title, year, family, description, ram, label, hint):
+    source = field("source", "Boot media", "System", "select", default = "download", options = [
+        option("download", "Download original media"),
+        option("local", "Use a local media file"),
+    ])
+    return machine(id, title, year, family, family, description, "//_trex_lab:pc_guests.star", id, "cc",
+                   fields = [memory(*ram), source], media = [disk("system", label, hint, when = "source", equals = "local")])
+
 def recipes():
     ports = [dict(id = "port%d" % i, label = "Port %d" % i, kind = "ethernet") for i in range(1, 64)]
     dos = [disk("dos%d" % i, "MS-DOS 6.22 disk %d" % i, "Original floppy image") for i in range(1, 4)]
@@ -55,6 +63,15 @@ def recipes():
                 "//_trex_lab:legacy.star", "dos622", "cc", fields = [memory(16, 16, 64)], media = dos),
         machine("win101", "Windows 1.01", 1985, "Windows", "Windows 1.x–3.x", "Build and boot an installed system from original floppies.",
                 "//_trex_lab:legacy.star", "win101", "cc", fields = [memory(16, 16, 64)], media = win),
+        _pc_guest("freedos", "FreeDOS 1.4", 2025, "DOS / Legacy",
+                  "Install the FreeDOS base packages into a temporary FAT16 disk and boot to FreeCOM.",
+                  (16, 16, 64), "FreeDOS LiteUSB", "Original FD14-LiteUSB.zip"),
+        _pc_guest("kolibrios", "KolibriOS", 2026, "KolibriOS",
+                  "Rebuild the FAT system and RAM disks and start KolibriOS with UEFI.",
+                  (128, 32, 512), "KolibriOS hybrid image", "Original English hybrid UEFI/BIOS .raw"),
+        _pc_guest("haiku", "Haiku R1/beta6", 2026, "Haiku",
+                  "Rebuild a writable BFS system and EFI boot volume from the original anyboot release.",
+                  (1024, 512, 4096), "Haiku anyboot image", "Original x86-64 anyboot ISO"),
         machine("alpine", "Alpine Linux 3.22", 2025, "Linux", "Linux", "Build and boot an Alpine shell from selected packages in memory.",
                 "//_trex_lab:linux.star", "alpine", "cc", ports = eth0,
                 fields = [memory(512, 128, 1024), _address(), field("packages", "Alpine packages", "Software", "alpine-packages", default = [])]),
@@ -78,6 +95,9 @@ def main(args):
 
 _ACCESS = {
     "dos622": "No account. Boots to the C:\\> prompt.",
+    "freedos": "No account. Boots to the C:\\> prompt. Run EDIT to open the FreeDOS editor.",
+    "kolibrios": "No account. Boots to the desktop with a relative mouse.",
+    "haiku": "Choose a language and select Try Haiku to open the live desktop. No account is required.",
     "win101": "No account. Starts Windows from MS-DOS.",
     "alpine": "A root shell runs on the serial console; there is no login.",
     "debian-live": "The live session signs in automatically as user, password \"live\".",

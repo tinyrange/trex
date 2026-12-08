@@ -360,6 +360,7 @@ var nativeStarlarkSignatures = map[string]string{
 	"archive.cpio_build":                "archive.cpio_build(entries) -> file",
 	"archive.gzip_members":              "archive.gzip_members(file, maximum_bytes=512MiB, maximum_members=1024) -> list[file]",
 	"filesystem.ext4":                   "filesystem.ext4(file, maximum_entries=100000, maximum_depth=32) -> record",
+	"filesystem.bfs_rebuild":            "filesystem.bfs_rebuild(source, size=0) -> file",
 	"filesystem.fossil_build":           "filesystem.fossil_build(entries, size, config='') -> file",
 	"filesystem.ultrix_disk":            "filesystem.ultrix_disk(root, bootstrap, sectors) -> file",
 	"filesystem.ffs_build":              "filesystem.ffs_build(entries, size=0, extra=0, layout='raw', timestamp=1700000000) -> file",

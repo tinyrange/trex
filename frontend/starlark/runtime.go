@@ -81,6 +81,7 @@ import (
 	"github.com/tinyrange/trex/filesystem/androidlp"
 	filesystemapfs "github.com/tinyrange/trex/filesystem/apfs"
 	filesystemapm "github.com/tinyrange/trex/filesystem/apm"
+	"github.com/tinyrange/trex/filesystem/befs"
 	filesystemchd "github.com/tinyrange/trex/filesystem/chd"
 	filesystemckd "github.com/tinyrange/trex/filesystem/ckd"
 	filesystemefs "github.com/tinyrange/trex/filesystem/efs"
@@ -319,6 +320,7 @@ func predeclared() starlark.StringDict {
 			name: "filesystem",
 			attrs: starlark.StringDict{
 				"fat":                  starlark.NewBuiltin("fat", filesystemfat.FATBuiltin),
+				"bfs_rebuild":          starlark.NewBuiltin("bfs_rebuild", befs.RebuildBuiltin),
 				"efs":                  starlark.NewBuiltin("efs", filesystemefs.Builtin),
 				"efs_build":            starlark.NewBuiltin("efs_build", filesystemefs.BuildBuiltin),
 				"ext4":                 starlark.NewBuiltin("ext4", filesystemext4.Builtin),
