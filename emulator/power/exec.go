@@ -587,8 +587,12 @@ var accessSize31 = func() (t [1024]uint8) {
 }()
 
 func (c *CPU) legacySegments() bool {
-	version := c.m.cfg.PVR >> 16
-	return version == 1 || version == 3 // PowerPC 601 and 603
+	return c.m.cfg.PVR>>16 == 1 || c.m.hasClassicBATs()
+}
+
+func (m *Machine) hasClassicBATs() bool {
+	version := m.cfg.PVR >> 16
+	return version == 3 || version == 8 // PowerPC 603 and 750
 }
 
 func (m *Machine) isMPC8xx() bool { return m.cfg.PVR>>16 == 0x50 }
@@ -877,6 +881,13 @@ func (c *CPU) exec31(w uint32) {
 			return
 		}
 		c.XER |= XERTAG
+	case 512: // mcrxr BF: move SO, OV and CA to a CR field, then clear them
+		if (!c.legacySegments() && !c.m.isMPC8xx()) || rt&3 != 0 || ra != 0 || rb != 0 || rc {
+			c.illegal(w)
+			return
+		}
+		c.SetCRField(uint(rt>>2), uint32(c.XER>>28)&14)
+		c.XER &^= XERSO | XEROV | XERCA
 	case 544: // AS mcrxrt BF (Book I p97): 0 || XER[41:43], non-destructive
 		if !c.m.as || c.MSR&MSRTA == 0 || rt&3 != 0 || ra != 0 || rb != 0 || w&1 != 0 {
 			c.illegal(w)
@@ -1619,6 +1630,9 @@ func (c *CPU) mfspr(n int) (uint64, bool) {
 			return uint64(ns), true
 		}
 	}
+	if c.m.cfg.PVR>>16 == 8 && n >= thrm1 && n <= thrm3 {
+		return uint64(c.thermal.read(n-thrm1, int64(c.m.TB()))), true
+	}
 	switch n {
 	case 1:
 		return c.XER, true
@@ -1637,8 +1651,14 @@ func (c *CPU) mfspr(n int) (uint64, bool) {
 	case 27:
 		return c.SRR1, true
 	case 268:
+		if c.m.usesIMacClock() {
+			return uint64(uint32(c.imacTimeBase())), true
+		}
 		return c.m.TB(), true
 	case 269:
+		if c.m.usesIMacClock() {
+			return c.imacTimeBase() >> 32, true
+		}
 		return c.m.TB() >> 32, true
 	case 848: // IC: virtual instruction count
 		return c.Instructions + c.icOffset, true
@@ -1683,14 +1703,26 @@ func (m *Machine) xerWriteMask() uint64 {
 	return XERSO | XEROV | XERCA | XEROV32 | XERCA32 | 0x7f
 }
 
-// mtspr writes an SPR. Only DEC changes interrupt timing (SetDEC ends the
-// unchecked run); the others are plain state.
+// mtspr writes an SPR. Writing a timer ends the unchecked run.
 func (c *CPU) mtspr(n int, v uint64) {
 	if n&0x10 != 0 && c.MSR&MSRPR != 0 {
 		c.program(ProgPrivileged)
 		return
 	}
 	if c.m.isMPC8xx() && c.mpc8xxWriteSPR(n, v) {
+		return
+	}
+	if c.m.cfg.PVR>>16 == 8 && n >= thrm1 && n <= thrm3 {
+		clockHz := uint64(c.m.cfg.MIPS) * 1_000_000
+		if c.m.usesIMacClock() {
+			clockHz = 700_000_000 / 3
+		}
+		c.thermal.write(n-thrm1, uint32(v), int64(c.m.TB()), clockHz)
+		c.sync = true
+		return
+	}
+	if c.m.usesIMacClock() && (n == 284 || n == 285) {
+		c.writeIMacTimeBase(n == 285, uint32(v))
 		return
 	}
 	if c.m.cfg.PVR>>16 == 1 && (n == 20 || n == 21) {
@@ -1740,7 +1772,7 @@ func (c *CPU) mtspr(n int, v uint64) {
 	case 272, 273, 274, 275:
 		c.SPRG[n-272] = v
 	default:
-		if (c.m.cfg.PVR>>16 == 3 && n >= 528 && n <= 543) || (c.legacySegments() && n == 25) {
+		if (c.m.hasClassicBATs() && n >= 528 && n <= 543) || (c.legacySegments() && n == 25) {
 			c.tlbGen++
 		}
 		if _, ok := c.SPR[n]; !ok && c.m.eventRoom() {

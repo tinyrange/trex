@@ -24,6 +24,13 @@ type AddressSpace struct {
 	trackedPages   map[uint64]struct{}
 	trackedFilter  [64]uint64
 	trackedVersion uint64
+	observeWrite   func(uint64, []byte)
+}
+
+// ObserveWrites observes completed writes to this address space. The slice is
+// borrowed for the call. Pass nil to detach the observer. It is not cloned.
+func (m *AddressSpace) ObserveWrites(observer func(address uint64, data []byte)) {
+	m.observeWrite = observer
 }
 
 // TrackPageWrites subscribes to changes to the 4 KiB page containing address.
@@ -299,6 +306,7 @@ func (m *AddressSpace) WriteMemory(address uint64, source []byte) error {
 		return err
 	}
 	m.trackWrite(address, len(source))
+	start, written := address, source
 	for len(source) > 0 {
 		r := m.find(address)
 		n := copy(r.data[address-r.start:], source)
@@ -306,6 +314,9 @@ func (m *AddressSpace) WriteMemory(address uint64, source []byte) error {
 		if len(source) != 0 {
 			address += uint64(n)
 		}
+	}
+	if m.observeWrite != nil && len(written) != 0 {
+		m.observeWrite(start, written)
 	}
 	return nil
 }

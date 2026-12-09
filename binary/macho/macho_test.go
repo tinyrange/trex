@@ -74,6 +74,79 @@ func TestThinSymbolsAndBorrowedVirtualBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestPowerPCMachO(t *testing.T) {
+	const segmentOffset, segmentSize = 28, 124
+	const symtabOffset = segmentOffset + segmentSize
+	const threadOffset = symtabOffset + 24
+	const symbolOffset = threadOffset + 176
+	const stringOffset = symbolOffset + 12
+	const base = 0x10000
+	b := make(source, stringOffset+16)
+	u32 := binary.BigEndian.PutUint32
+	u32(b, 0xfeedface)
+	u32(b[4:], PowerPC)
+	u32(b[8:], 9)
+	u32(b[12:], 2)
+	u32(b[16:], 3)
+	u32(b[20:], symbolOffset-segmentOffset)
+
+	segment := b[segmentOffset:symtabOffset]
+	u32(segment, 1)
+	u32(segment[4:], segmentSize)
+	copy(segment[8:], "__TEXT")
+	u32(segment[24:], base)
+	u32(segment[28:], 4096)
+	u32(segment[36:], uint32(len(b)))
+	u32(segment[48:], 1)
+	u32(segment[52:], 8)
+
+	table := b[symtabOffset:threadOffset]
+	u32(table, 2)
+	u32(table[4:], 24)
+	u32(table[8:], symbolOffset)
+	u32(table[12:], 1)
+	u32(table[16:], stringOffset)
+	u32(table[20:], 16)
+	sym := b[symbolOffset:stringOffset]
+	u32(sym, 1)
+	sym[4], sym[5] = 0xf, 1
+	binary.BigEndian.PutUint16(sym[6:], 0x0120)
+	u32(sym[8:], base+32)
+	copy(b[stringOffset+1:], "_allproc")
+
+	thread := b[threadOffset:symbolOffset]
+	u32(thread, 5)
+	u32(thread[4:], 176)
+	u32(thread[8:], 1)
+	u32(thread[12:], 40)
+	u32(thread[16:], base+32)
+
+	image, err := OpenSubtype(b, PowerPC, 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if image.Entry != base+32 || image.Subtype != 9 ||
+		len(image.Symbols) != 1 || image.Symbols[0] != (Symbol{"_allproc", base + 32, 0xf, 1, 0x0120}) {
+		t.Fatalf("entry %#x subtype %d symbols %+v", image.Entry, image.Subtype, image.Symbols)
+	}
+	data, err := image.At(base+stringOffset+1, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(io.NewSectionReader(data, 0, data.Size()))
+	if err != nil || string(got) != "_allproc" {
+		t.Fatalf("borrowed bytes %q, error %v", got, err)
+	}
+	if _, err := OpenSubtype(b, PowerPC, 12); err == nil {
+		t.Fatal("accepted mismatched subtype")
+	}
+	u32(segment[48:], 2)
+	if _, err := Open(b, PowerPC); err == nil {
+		t.Fatal("accepted missing section")
+	}
+}
+
 func TestFatSelectionAndInvalidMetadata(t *testing.T) {
 	thin := fixture()
 	fat := make(source, 4096+len(thin))

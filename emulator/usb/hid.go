@@ -1,16 +1,19 @@
-package cc
+// Package usb implements portable USB devices and host-controller protocols.
+package usb
 
 import (
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf16"
 )
 
 // USB 1.1 low-speed HID devices. Descriptor/control handling is independent of
 // the host-controller transport. Identities name synthetic trex devices.
-type usbHID struct {
+type HID struct {
 	pointer                                bool
+	relative                               bool
 	address, configuration, protocol, idle byte
 	pendingAddress                         byte
 	addressPending                         bool
@@ -23,16 +26,65 @@ type usbHID struct {
 	pending                                [][]byte
 	pointerMotionTail                      bool
 	controls, reports                      uint64
-	trace                                  []any
+	trace                                  []ControlRequest
 }
 
-func newUSBHID(pointer bool) *usbHID {
-	d := &usbHID{pointer: pointer, protocol: 1}
+type ControlRequest struct {
+	Type, Request        byte
+	Value, Index, Length uint16
+}
+
+const (
+	PIDSetup = 0x2d
+	PIDIn    = 0x69
+	PIDOut   = 0xe1
+	ACK      = 0
+	NAK      = 1
+	STALL    = 2
+)
+
+func NewHID(pointer bool) *HID {
+	d := &HID{pointer: pointer, protocol: 1}
 	d.report = make([]byte, 8)
 	if pointer {
 		d.report = make([]byte, 6)
 	}
 	return d
+}
+
+// NewMouse creates a low-speed boot-protocol relative mouse.
+func NewMouse() *HID {
+	return &HID{pointer: true, relative: true, protocol: 1, report: make([]byte, 3)}
+}
+
+func (d *HID) Address() byte       { return d.address }
+func (d *HID) Configuration() byte { return d.configuration }
+func (d *HID) Configured() bool    { return d.configuration != 0 }
+func (d *HID) Controls() uint64    { return d.controls }
+func (d *HID) Reports() uint64     { return d.reports }
+func (d *HID) PendingReports() int { return len(d.pending) }
+
+func (d *HID) ControlHistory() []any {
+	history := make([]any, len(d.trace))
+	for i, row := range d.trace {
+		history[i] = map[string]any{
+			"type": int(row.Type), "request": int(row.Request), "value": int(row.Value),
+			"index": int(row.Index), "length": int(row.Length),
+		}
+	}
+	return history
+}
+
+func (d *HID) Clone() *HID {
+	device := *d
+	device.output = slices.Clone(d.output)
+	device.report = slices.Clone(d.report)
+	device.trace = slices.Clone(d.trace)
+	device.pending = make([][]byte, len(d.pending))
+	for i, report := range d.pending {
+		device.pending[i] = slices.Clone(report)
+	}
+	return &device
 }
 
 // Standard boot keyboard and an absolute pointing device with wheel. The
@@ -52,7 +104,17 @@ var usbPointerDescriptor = []byte{
 	0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 8, 0x95, 1, 0x81, 6, 0xc0, 0xc0,
 }
 
-func (d *usbHID) reportDescriptor() []byte {
+var usbMouseDescriptor = []byte{
+	0x05, 1, 0x09, 2, 0xa1, 1, 0x09, 1, 0xa1, 0,
+	0x05, 9, 0x19, 1, 0x29, 3, 0x15, 0, 0x25, 1, 0x95, 3, 0x75, 1, 0x81, 2,
+	0x95, 1, 0x75, 5, 0x81, 1, 0x05, 1, 0x09, 0x30, 0x09, 0x31,
+	0x15, 0x81, 0x25, 0x7f, 0x75, 8, 0x95, 2, 0x81, 6, 0xc0, 0xc0,
+}
+
+func (d *HID) reportDescriptor() []byte {
+	if d.relative {
+		return usbMouseDescriptor
+	}
 	if d.pointer {
 		return usbPointerDescriptor
 	}
@@ -66,18 +128,23 @@ func usbString(s string) []byte {
 	}
 	return out
 }
-func (d *usbHID) descriptor(kind, index byte) []byte {
+func (d *HID) descriptor(kind, index byte) []byte {
 	hid := []byte{9, 0x21, 0x11, 1, 0, 1, 0x22, byte(len(d.reportDescriptor())), 0}
 	switch kind {
 	case 1:
 		product := byte(0x10)
 		if d.pointer {
 			product = 0x11
+			if d.relative {
+				product = 0x12
+			}
 		}
 		return []byte{18, 1, 0x10, 1, 0, 0, 0, 8, 0x34, 0x12, product, 0xcc, 0, 1, 1, 2, 0, 1}
 	case 2:
 		sub, proto := byte(1), byte(1)
-		if d.pointer {
+		if d.relative {
+			proto = 2
+		} else if d.pointer {
 			sub, proto = 0, 0
 		}
 		out := []byte{9, 2, 34, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 1, 3, sub, proto, 0}
@@ -90,6 +157,9 @@ func (d *usbHID) descriptor(kind, index byte) []byte {
 		case 1:
 			return usbString("TinyRangeX")
 		case 2:
+			if d.relative {
+				return usbString("trex USB mouse")
+			}
 			if d.pointer {
 				return usbString("trex absolute pointer")
 			}
@@ -103,7 +173,7 @@ func (d *usbHID) descriptor(kind, index byte) []byte {
 	return nil
 }
 
-func (d *usbHID) setup(data []byte) bool {
+func (d *HID) setup(data []byte) bool {
 	if len(data) != 8 {
 		return false
 	}
@@ -116,7 +186,7 @@ func (d *usbHID) setup(data []byte) bool {
 	typ, request := data[0], data[1]
 	value, index, length := binary.LittleEndian.Uint16(data[2:]), binary.LittleEndian.Uint16(data[4:]), binary.LittleEndian.Uint16(data[6:])
 	d.controls++
-	row := map[string]any{"type": int(typ), "request": int(request), "value": int(value), "index": int(index), "length": int(length)}
+	row := ControlRequest{Type: typ, Request: request, Value: value, Index: index, Length: length}
 	if len(d.trace) == 32 {
 		d.trace = d.trace[1:]
 	}
@@ -196,10 +266,10 @@ func (d *usbHID) setup(data []byte) bool {
 	return !d.stalled
 }
 
-// transaction returns USB ACK/NAK/STALL as 0/1/2. Control status applies the
+// Transaction returns USB ACK/NAK/STALL as 0/1/2. Control status applies the
 // pending address only after successful completion, so address zero remains
 // valid throughout SET_ADDRESS. Interrupt queues preserve every transition.
-func (d *usbHID) transaction(pid byte, endpoint byte, data []byte) (int, int) {
+func (d *HID) Transaction(pid byte, endpoint byte, data []byte) (int, int) {
 	if pid == 0x2d {
 		if endpoint == 0 && d.setup(data) {
 			return len(data), 0
@@ -248,14 +318,14 @@ func (d *usbHID) transaction(pid byte, endpoint byte, data []byte) (int, int) {
 	}
 	return 0, 2
 }
-func (d *usbHID) enqueue(report []byte) error {
+func (d *HID) enqueue(report []byte) error {
 	if d.configuration == 0 {
 		return fmt.Errorf("USB HID device is not configured")
 	}
 	// Absolute motion may supersede only earlier motion, never the report
 	// containing a button transition or a relative wheel delta. Keep the
 	// transition's original coordinates (including the start of a drag).
-	motion := d.pointer && report[0] == d.report[0] && report[5] == 0
+	motion := d.pointer && !d.relative && report[0] == d.report[0] && report[5] == 0
 	coalesce := motion && d.pointerMotionTail && len(d.pending) != 0
 	if !coalesce && len(d.pending) >= 1024 {
 		return fmt.Errorf("USB HID report queue full")
@@ -267,7 +337,9 @@ func (d *usbHID) enqueue(report []byte) error {
 	}
 	d.pointerMotionTail = motion
 	d.report = append(d.report[:0], report...)
-	if d.pointer {
+	if d.relative {
+		clear(d.report[1:])
+	} else if d.pointer {
 		// GET_REPORT and reconfiguration report state, not old relative input.
 		d.report[5] = 0
 	}
@@ -279,7 +351,8 @@ var usbKeys = map[string]byte{
 	"minus": 45, "equal": 46, "bracket_left": 47, "bracket_right": 48, "backslash": 49,
 	"semicolon": 51, "apostrophe": 52, "grave_accent": 53, "comma": 54, "dot": 55, "slash": 56, "caps_lock": 57,
 	"insert": 73, "home": 74, "pgup": 75, "delete": 76, "end": 77, "pgdn": 78, "right": 79, "left": 80, "down": 81, "up": 82,
-	"ctrl": 224, "control": 224, "shift": 225, "alt": 226, "meta_l": 227, "ctrl_r": 228, "shift_r": 229, "alt_r": 230, "meta_r": 231,
+	"ctrl": 224, "control": 224, "shift": 225, "alt": 226, "meta": 227, "meta_l": 227, "super": 227,
+	"ctrl_r": 228, "shift_r": 229, "alt_r": 230, "meta_r": 231, "super_r": 231,
 }
 
 func usbKey(name string) (byte, bool) {
@@ -301,7 +374,10 @@ func usbKey(name string) (byte, bool) {
 	v, ok := usbKeys[name]
 	return v, ok
 }
-func (d *usbHID) key(name string, down bool) error {
+func (d *HID) Key(name string, down bool) error {
+	if d.pointer {
+		return fmt.Errorf("USB pointer does not accept keyboard input")
+	}
 	code, ok := usbKey(name)
 	if !ok {
 		return fmt.Errorf("unknown USB keyboard key %q", name)
@@ -340,7 +416,17 @@ func (d *usbHID) key(name string, down bool) error {
 	}
 	return d.enqueue(r)
 }
-func (d *usbHID) point(x, y uint16, buttons byte, wheel int) error {
+func (d *HID) Point(x, y uint16, buttons byte, wheel int) error {
+	if !d.pointer || d.relative {
+		return fmt.Errorf("USB device does not accept absolute pointer input")
+	}
 	r := []byte{buttons, byte(x), byte(x >> 8), byte(y), byte(y >> 8), byte(wheel)}
 	return d.enqueue(r)
+}
+
+func (d *HID) Move(x, y int, buttons byte) error {
+	if !d.relative || x < -127 || x > 127 || y < -127 || y > 127 || buttons&^7 != 0 {
+		return fmt.Errorf("invalid USB mouse motion")
+	}
+	return d.enqueue([]byte{buttons, byte(x), byte(y)})
 }

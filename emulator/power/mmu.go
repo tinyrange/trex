@@ -144,18 +144,18 @@ func (c *CPU) translateEA(ea uint64, instruction bool, access int, update bool) 
 		real, writable, err := c.mpc8xxTranslate(ea, instruction, access)
 		return real, writable, PageKey{}, false, err
 	}
-	if c.m.cfg.PVR>>16 == 3 {
-		if real, writable, found, err := c.translate603BAT(ea, instruction, access); found {
-			return real, writable, PageKey{}, false, err
+	if c.m.hasClassicBATs() {
+		if real, writable, found, err := c.translateClassicBAT(ea, instruction, access); found {
+			return c.m.grackle.ramAddress(real, uint64(len(c.m.Mem))), writable, PageKey{}, false, err
 		}
 	}
 	if real, found, err := c.translateWindow(ea, access); found {
 		writable := err == nil && (access&accessWrite != 0 || c.windowWritable(ea))
 		return real, writable, PageKey{}, false, err
 	}
-	if c.m.cfg.PVR>>16 == 1 {
-		real, writable, err := c.walk601Page(ea, access, update)
-		return real, writable, PageKey{}, false, err
+	if version := c.m.cfg.PVR >> 16; version == 1 || version == 8 {
+		real, writable, err := c.walkClassicPage(ea, access, update)
+		return c.m.grackle.ramAddress(real, uint64(len(c.m.Mem))), writable, PageKey{}, false, err
 	}
 	e, ok := c.segment(ea)
 	if !ok {
@@ -174,8 +174,8 @@ func (c *CPU) translateEA(ea uint64, instruction bool, access int, update bool) 
 	return p.Real | off&(1<<shift-1), p.Write, key, true, nil
 }
 
-// translate603BAT checks the four instruction or data block address translations.
-func (c *CPU) translate603BAT(ea uint64, instruction bool, access int) (real uint64, writable, found bool, err error) {
+// translateClassicBAT checks the four instruction or data block address translations.
+func (c *CPU) translateClassicBAT(ea uint64, instruction bool, access int) (real uint64, writable, found bool, err error) {
 	first := 536
 	if instruction {
 		first = 528
@@ -278,7 +278,7 @@ func (c *CPU) translateAccess(ea uint64, access int, mmio bool) (uint64, bool) {
 	}
 	if c.MSR&bit == 0 {
 		r := c.m.realRAMAddress(ea & (1<<60 - 1))
-		if mmio && c.m.citrine.contains(r) {
+		if mmio && (c.m.citrine.contains(r) || c.m.grackle.contains(r)) {
 			return r, true
 		}
 		if access&accessWrite == 0 && c.m.romBytes(r, 1) != nil {
@@ -356,7 +356,7 @@ func (c *CPU) translateAccess(ea uint64, access int, mmio bool) (uint64, bool) {
 			slotVer: c.m.slotVersion(slot), ok: ok}
 	}
 	c.referenceHPTE(slot, access)
-	if mmio && c.m.citrine.contains(r) {
+	if mmio && (c.m.citrine.contains(r) || c.m.grackle.contains(r)) {
 		return r, true
 	}
 	if access&accessWrite == 0 && c.m.romBytes(r, 1) != nil {
@@ -380,6 +380,11 @@ func (c *CPU) referenceHPTE(slot uint64, access int) {
 
 func (c *CPU) real(r uint64, n int) (uint64, bool) {
 	if r+uint64(n) > uint64(len(c.m.Mem)) || r+uint64(n) < r {
+		if c.m.grackle != nil && c.MSR&MSRME != 0 {
+			// A missing target on the 60x bus asserts transfer-error acknowledge.
+			c.Interrupt(VecMachineCheck, c.PC, machineCheckTEA)
+			return 0, false
+		}
 		c.Stop("machine-check", fmt.Sprintf("real address %x outside %d-byte memory at pc %016x", r, len(c.m.Mem), c.PC))
 		c.fault = true
 		return 0, false
@@ -399,7 +404,7 @@ func (c *CPU) Load(ea uint64, n int) (uint64, bool) {
 		if t.tag == c.tlbTag(ea, false) && t.gen == c.tlbGen^c.m.hptGen<<32 && t.ok&accessRead != 0 && c.m.slotCurrent(t.slot, t.slotVer) {
 			return loadBE(c.m.Mem[t.real|ea&(page-1):], n), true
 		}
-	} else if c.MSR&MSRDR == 0 && ea < uint64(len(c.m.Mem)) && uint64(len(c.m.Mem))-ea >= uint64(n) {
+	} else if c.MSR&MSRDR == 0 && c.m.grackle == nil && ea < uint64(len(c.m.Mem)) && uint64(len(c.m.Mem))-ea >= uint64(n) {
 		return loadBE(c.m.Mem[ea:], n), true
 	}
 	return c.loadSlow(ea, n)
@@ -466,6 +471,13 @@ func (c *CPU) loadSlow(ea uint64, n int) (uint64, bool) {
 		return 0, false
 	}
 	if r >= uint64(len(c.m.Mem)) {
+		if c.m.grackle.contains(r) {
+			value, ok := c.m.grackle.access(c, r, n, false, 0)
+			if ok {
+				c.m.loaded(c, r, n)
+			}
+			return value, ok
+		}
 		if data := c.m.romBytes(r, n); data != nil {
 			return loadBE(data, n), true
 		}
@@ -492,7 +504,7 @@ func (c *CPU) Store(ea uint64, n int, v uint64) bool {
 			c.m.stored(c, r, n)
 			return true
 		}
-	} else if c.MSR&MSRDR == 0 && ea < uint64(len(c.m.Mem)) && uint64(len(c.m.Mem))-ea >= uint64(n) {
+	} else if c.MSR&MSRDR == 0 && c.m.grackle == nil && ea < uint64(len(c.m.Mem)) && uint64(len(c.m.Mem))-ea >= uint64(n) {
 		storeBE(c.m.Mem[ea:], n, v)
 		c.m.stored(c, ea, n)
 		return true
@@ -539,6 +551,13 @@ func (c *CPU) storeSlow(ea uint64, n int, v uint64) bool {
 		return false
 	}
 	if r >= uint64(len(c.m.Mem)) {
+		if c.m.grackle.contains(r) {
+			_, ok := c.m.grackle.access(c, r, n, true, v)
+			if ok {
+				c.m.observedStore(c, r, n)
+			}
+			return ok
+		}
 		_, ok := c.citrineAccess(r, n, true, v)
 		return ok
 	}

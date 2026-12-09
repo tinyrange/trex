@@ -54,6 +54,18 @@ func (m *Machine) StateDigest() string {
 				word(uint64(sr))
 			}
 		}
+		if m.usesIMacClock() {
+			word(c.timeBaseOffset)
+		}
+		if m.cfg.PVR>>16 == 8 {
+			t := &c.thermal
+			word(uint64(t.control))
+			buf = append(buf, t.pending)
+			for i, value := range t.threshold {
+				word(uint64(value))
+				word(uint64(t.deadline[i]))
+			}
+		}
 		if m.isMPC8xx() {
 			word(uint64(c.legacyDECZero))
 		}
@@ -83,6 +95,61 @@ func (m *Machine) StateDigest() string {
 		buf = append(buf, m.prep.pciSCSI.config[:]...)
 		buf = append(buf, m.prep.pciISA.config[:]...)
 		buf = append(buf, m.prep.serial.StateBytes()...)
+	}
+	if g := m.grackle; g != nil {
+		word(uint64(g.address))
+		buf = append(buf, g.config[:]...)
+		if v := g.video; v != nil {
+			buf = append(buf, v.pci[:]...)
+			buf = append(buf, v.registers[:]...)
+			buf = append(buf, v.pll[:]...)
+			buf = append(buf, v.dacMask)
+			word(uint64(v.dacRead))
+			word(uint64(v.dacWrite))
+			word(v.scan.period)
+			word(v.scan.active)
+			word(v.scanStart)
+			word(v.lastBlank)
+			for _, rgb := range v.palette {
+				buf = append(buf, rgb[:]...)
+			}
+			d := &v.ddc
+			buf = append(buf, b2u8(d.present), b2u8(d.clock), b2u8(d.hostData), b2u8(d.dataLow),
+				byte(d.phase), byte(d.next), d.shift, d.bits, d.index, b2u8(d.ack))
+			buf = append(buf, d.edid[:]...)
+			buf = append(buf, v.memory...)
+		}
+		if p := g.paddington; p != nil {
+			buf = append(buf, p.pci[:]...)
+			buf = append(buf, p.nvram[:]...)
+			buf = append(buf, p.cuda.workRAM[:]...)
+			buf = append(buf, p.cuda.pram[:]...)
+			word(uint64(len(p.cuda.firmware)))
+			buf = append(buf, p.cuda.firmware...)
+			word(uint64(p.cuda.memoryAddress))
+			word(uint64(p.cuda.adbMask))
+			word(p.cuda.lastSecond)
+			word(p.cuda.lastRTI)
+			buf = append(buf, b2u8(p.cuda.memoryRead), b2u8(p.cuda.announceResponse), p.cuda.secondMode, b2u8(p.cuda.fullSecond))
+			word(uint64(p.mbcr))
+			word(uint64(p.fcr))
+			word(uint64(p.aux))
+			for _, timing := range p.ataTiming {
+				buf = append(buf, timing[:]...)
+			}
+			buf = append(buf, p.mesh.register[:]...)
+			buf = append(buf, p.mesh.fifo[:p.mesh.count]...)
+			word(p.mesh.selectionAt)
+			f := &p.floppy
+			buf = append(buf, f.param, f.phases, f.setup, f.mode, f.status, f.mask, f.sector, f.transfer, f.steps)
+			word(f.timerAt)
+			word(f.stepAt)
+			for _, bank := range p.irq {
+				word(uint64(bank.events))
+				word(uint64(bank.mask))
+				word(uint64(bank.levels))
+			}
+		}
 	}
 	h.Write(buf)
 	for _, t := range m.tags {

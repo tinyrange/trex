@@ -56,12 +56,12 @@ func TestUSBKeyboardBootFallback(t *testing.T) {
 	if len(p.keyboard.queue) == 0 {
 		t.Fatal("key lost before USB enumeration")
 	}
-	p.uhci.devices[0].configuration = 1
+	configureUSBTestDevice(t, p.uhci.devices[0], 0)
 	n := len(p.keyboard.queue)
 	if err := p.keyEvent("b", true); err != nil {
 		t.Fatal(err)
 	}
-	if len(p.keyboard.queue) != n || len(p.uhci.devices[0].pending) == 0 {
+	if len(p.keyboard.queue) != n || p.uhci.devices[0].PendingReports() == 0 {
 		t.Fatal("configured USB keyboard not used")
 	}
 }

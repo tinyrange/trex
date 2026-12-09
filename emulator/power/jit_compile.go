@@ -584,7 +584,7 @@ func (j *jitCompiler) timeBase() {
 // readSPR loads mfspr n into RAX, as CPU.mfspr; false leaves it to the
 // interpreter.
 func (j *jitCompiler) readSPR(n uint32) bool {
-	if j.m.isMPC8xx() && (n == 22 || n == 268 || n == 269) {
+	if (j.m.isMPC8xx() || j.m.usesIMacClock()) && (n == 22 || n == 268 || n == 269) {
 		return false
 	}
 	a := &j.a
@@ -1528,7 +1528,7 @@ func (j *jitCompiler) rfid(msrFrom, pcFrom int32, keep uint64) bool {
 // mtDEC compiles mtspr DEC as CPU.SetDEC (decAt = TB + the signed low
 // word), ending the block with CPU.sync set for the new deadline.
 func (j *jitCompiler) mtDEC(w uint32) bool {
-	if j.m.isMPC8xx() || j.mode&MSRPR != 0 {
+	if j.m.isMPC8xx() || j.m.usesIMacClock() || j.mode&MSRPR != 0 {
 		return false
 	}
 	a := &j.a

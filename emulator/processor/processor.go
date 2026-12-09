@@ -5,23 +5,28 @@ package processor
 import (
 	"bytes"
 	"fmt"
-	"github.com/tinyrange/trex/vmm/ethernet"
+	"image"
+	"image/png"
 	"io"
 	"net"
 	"strings"
 
+	"github.com/tinyrange/trex/block"
 	blockstar "github.com/tinyrange/trex/block/star"
 	"github.com/tinyrange/trex/emulator/amd64"
 	"github.com/tinyrange/trex/emulator/arm64"
 	"github.com/tinyrange/trex/emulator/cpu"
 	"github.com/tinyrange/trex/emulator/linux"
 	"github.com/tinyrange/trex/emulator/m68k"
+	"github.com/tinyrange/trex/emulator/macii"
 	"github.com/tinyrange/trex/emulator/sparc"
 	"github.com/tinyrange/trex/emulator/sun2"
 	"github.com/tinyrange/trex/emulator/sun3"
 	"github.com/tinyrange/trex/emulator/sun4"
+	"github.com/tinyrange/trex/emulator/z8530"
 	"github.com/tinyrange/trex/storage"
 	starfile "github.com/tinyrange/trex/storage/star"
+	"github.com/tinyrange/trex/vmm/ethernet"
 	"go.starlark.net/starlark"
 )
 
@@ -56,18 +61,53 @@ type serialObserver interface {
 	SerialRegisters() (a, b [16]byte, master, pending byte)
 }
 
+type serialTraceObserver interface {
+	RecentSerialRegisters() []z8530.RegisterAccess
+}
+
 // serialInput is a board whose console serial port accepts typed characters.
 type serialInput interface {
 	SerialInput([]byte)
 }
+
+type framebufferSource interface {
+	Framebuffer() (*image.RGBA, error)
+}
+
+type viaObserver interface {
+	VIARegisters() [2][16]byte
+}
+
+type adbInput interface {
+	ADBStatus() (command byte, commands, replies uint64)
+	KeyCode(code byte, down bool) error
+	Mouse(dx, dy int, buttons byte) error
+}
+
+type pramSource interface{ PRAM() [256]byte }
 
 func (v *value) AttrNames() []string {
 	names := []string{"architecture", "plugin", "stdout", "stderr", "map", "memory_ranges", "read", "write", "get_register", "set_register", "run", "close"}
 	if _, ok := v.bus.(serialObserver); ok {
 		names = append(names, "serial_registers")
 	}
+	if _, ok := v.bus.(serialTraceObserver); ok {
+		names = append(names, "serial_trace")
+	}
 	if _, ok := v.bus.(serialInput); ok {
 		names = append(names, "serial_write")
+	}
+	if _, ok := v.bus.(framebufferSource); ok {
+		names = append(names, "screenshot")
+	}
+	if _, ok := v.bus.(viaObserver); ok {
+		names = append(names, "via_registers")
+	}
+	if _, ok := v.bus.(adbInput); ok {
+		names = append(names, "adb_status", "key_code", "mouse")
+	}
+	if _, ok := v.bus.(pramSource); ok {
+		names = append(names, "pram")
 	}
 	return names
 }
@@ -82,10 +122,36 @@ func (v *value) Attr(name string) (starlark.Value, error) {
 		return starlark.String(v.cpu.Architecture().Name), nil
 	}
 	switch name {
+	case "serial_trace":
+		if board, ok := v.bus.(serialTraceObserver); ok {
+			trace := board.RecentSerialRegisters()
+			result := make(starlark.Tuple, len(trace))
+			for i, entry := range trace {
+				result[i] = starlark.Tuple{starlark.MakeUint(uint(entry.Channel)), starlark.Bool(entry.Write), starlark.MakeUint(uint(entry.Register)), starlark.MakeUint(uint(entry.Value))}
+			}
+			return result, nil
+		}
 	case "serial_registers":
 		if board, ok := v.bus.(serialObserver); ok {
 			a, b, master, pending := board.SerialRegisters()
 			return starfile.NewRecord(starlark.StringDict{"a": starlark.Bytes(a[:]), "b": starlark.Bytes(b[:]), "master": starlark.MakeUint(uint(master)), "pending": starlark.MakeUint(uint(pending))}), nil
+		}
+	case "via_registers":
+		if board, ok := v.bus.(viaObserver); ok {
+			regs := board.VIARegisters()
+			return starlark.Tuple{starlark.Bytes(regs[0][:]), starlark.Bytes(regs[1][:])}, nil
+		}
+	case "adb_status":
+		if board, ok := v.bus.(adbInput); ok {
+			command, commands, replies := board.ADBStatus()
+			return starfile.NewRecord(starlark.StringDict{
+				"command": starlark.MakeUint(uint(command)), "commands": starlark.MakeUint64(commands), "replies": starlark.MakeUint64(replies),
+			}), nil
+		}
+	case "pram":
+		if board, ok := v.bus.(pramSource); ok {
+			data := board.PRAM()
+			return &starfile.Bytes{Name: "macintosh.pram", Data: data[:]}, nil
 		}
 	case "stdout":
 		return starlark.Bytes(v.stdout.buffer.String()), nil
@@ -117,6 +183,42 @@ func (v *value) call(_ *starlark.Thread, builtin *starlark.Builtin, args starlar
 		return nil, fmt.Errorf("processor: context is closed")
 	}
 	switch name {
+	case "key_code":
+		var code int
+		var down bool
+		if err := starlark.UnpackArgs(name, args, kwargs, "code", &code, "down", &down); err != nil {
+			return nil, err
+		}
+		if code < 0 || code >= 0x7f {
+			return nil, fmt.Errorf("processor: invalid seven-bit ADB key code")
+		}
+		return starlark.None, v.bus.(adbInput).KeyCode(byte(code), down)
+	case "mouse":
+		var dx, dy, buttons int
+		if err := starlark.UnpackArgs(name, args, kwargs, "dx", &dx, "dy", &dy, "buttons", &buttons); err != nil {
+			return nil, err
+		}
+		if dx < -16384 || dx > 16384 || dy < -16384 || dy > 16384 || buttons < 0 || buttons > 3 {
+			return nil, fmt.Errorf("processor: invalid ADB mouse delta or buttons")
+		}
+		return starlark.None, v.bus.(adbInput).Mouse(dx, dy, byte(buttons))
+	case "screenshot":
+		if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+			return nil, err
+		}
+		board, ok := v.bus.(framebufferSource)
+		if !ok {
+			return nil, fmt.Errorf("processor: this board has no framebuffer")
+		}
+		frame, err := board.Framebuffer()
+		if err != nil {
+			return nil, err
+		}
+		var output bytes.Buffer
+		if err := png.Encode(&output, frame); err != nil {
+			return nil, err
+		}
+		return &starfile.Bytes{Name: "framebuffer.png", Data: output.Bytes()}, nil
 	case "serial_write":
 		var data starlark.Bytes
 		if err := starlark.UnpackArgs(name, args, kwargs, "data", &data); err != nil {
@@ -249,7 +351,8 @@ func (v *value) call(_ *starlark.Thread, builtin *starlark.Builtin, args starlar
 	case "run":
 		var maximum uint64
 		var addresses *starlark.List
-		if err := starlark.UnpackArgs(name, args, kwargs, "maximum_steps", &maximum, "stop_at?", &addresses); err != nil {
+		var watch *starlark.List
+		if err := starlark.UnpackArgs(name, args, kwargs, "maximum_steps", &maximum, "stop_at?", &addresses, "stop_on_write?", &watch); err != nil {
 			return nil, err
 		}
 		if maximum == 0 || maximum > 10000000 || addresses != nil && addresses.Len() > 4096 {
@@ -278,8 +381,34 @@ func (v *value) call(_ *starlark.Thread, builtin *starlark.Builtin, args starlar
 		if v.exit != nil {
 			return result("exit", "", 0), nil
 		}
+		var writeMatch bool
+		var writer, watchedByte uint64
+		if watch != nil {
+			if watch.Len() != 2 {
+				return nil, fmt.Errorf("processor: stop_on_write must be [address, size]")
+			}
+			var start, size uint64
+			if err := starlark.AsInt(watch.Index(0), &start); err != nil {
+				return nil, err
+			}
+			if err := starlark.AsInt(watch.Index(1), &size); err != nil {
+				return nil, err
+			}
+			end := start + size
+			if size == 0 || end < start {
+				return nil, fmt.Errorf("processor: invalid write watch range")
+			}
+			v.memory.ObserveWrites(func(address uint64, data []byte) {
+				if !writeMatch && address < end && address+uint64(len(data)) > start {
+					writeMatch = true
+					watchedByte = max(start, address)
+				}
+			})
+			defer v.memory.ObserveWrites(nil)
+		}
 		for i := uint64(0); i < maximum; i++ {
-			if stops[v.cpu.PC()] {
+			writer = v.cpu.PC()
+			if stops[writer] {
 				return result("breakpoint", "", i), nil
 			}
 			if v.task != nil {
@@ -292,12 +421,18 @@ func (v *value) call(_ *starlark.Thread, builtin *starlark.Builtin, args starlar
 					return result("exit", "", i+1), nil
 				}
 				if handled {
+					if writeMatch {
+						return result("write", fmt.Sprintf("%#x written by syscall at %#x", watchedByte, writer), i+1), nil
+					}
 					continue
 				}
 			}
 			effect, err := v.cpu.Step(v.bus)
 			if err != nil {
 				return result("fault", err.Error(), i), nil
+			}
+			if writeMatch {
+				return result("write", fmt.Sprintf("%#x written by instruction at %#x", watchedByte, writer), i+1), nil
 			}
 			if effect == cpu.Halt {
 				return result("halt", "", i+1), nil
@@ -311,15 +446,36 @@ func (v *value) call(_ *starlark.Thread, builtin *starlark.Builtin, args starlar
 	return nil, fmt.Errorf("processor: unknown method %s", name)
 }
 
-func Builtin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func attachMacPeripherals(bus *macii.Bus, adb, pram starlark.Value, board string) error {
+	if adb != nil {
+		rom, ok := adb.(storage.Reader)
+		if !ok {
+			return fmt.Errorf("processor: %s_adb_rom must be a file", board)
+		}
+		if err := bus.AttachADBFirmware(rom); err != nil {
+			return err
+		}
+	}
+	if pram != nil {
+		data, ok := pram.(storage.Reader)
+		if !ok {
+			return fmt.Errorf("processor: %s_pram must be a file", board)
+		}
+		return bus.LoadPRAM(data)
+	}
+	return nil
+}
+
+func Builtin(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	architecture := "arm64"
 	memory := uint64(64 << 20)
 	var linuxBreak uint64
-	var disk, disk3, disk4 starlark.Value
+	var disk, disk3, disk4, macIIROM, macIIDisk, macIIVideo, macIIADB, macIIPRAM starlark.Value
+	var quadraROM, quadraDisk, quadraADB, quadraPRAM starlark.Value
 	var lan starlark.Value
 	mac := ""
 	controller := ""
-	if err := starlark.UnpackArgs("processor", args, kwargs, "architecture?", &architecture, "memory?", &memory, "linux_brk?", &linuxBreak, "sun2_disk?", &disk, "sun3_disk?", &disk3, "sun4_disk?", &disk4, "sun4_scsi?", &controller, "sun4_switch?", &lan, "sun4_mac?", &mac); err != nil {
+	if err := starlark.UnpackArgs("processor", args, kwargs, "architecture?", &architecture, "memory?", &memory, "linux_brk?", &linuxBreak, "sun2_disk?", &disk, "sun3_disk?", &disk3, "sun4_disk?", &disk4, "sun4_scsi?", &controller, "sun4_switch?", &lan, "sun4_mac?", &mac, "macintosh_ii_rom??", &macIIROM, "macintosh_ii_disk??", &macIIDisk, "macintosh_ii_video_rom??", &macIIVideo, "macintosh_ii_adb_rom??", &macIIADB, "macintosh_ii_pram??", &macIIPRAM, "quadra700_rom??", &quadraROM, "quadra700_disk??", &quadraDisk, "quadra700_adb_rom??", &quadraADB, "quadra700_pram??", &quadraPRAM); err != nil {
 		return nil, err
 	}
 	if memory == 0 || memory > 1<<30 {
@@ -327,6 +483,83 @@ func Builtin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 	}
 	v := &value{memory: cpu.NewAddressSpace(memory), plugin: starlark.NewDict(0)}
 	v.bus = v.memory
+	if quadraROM == nil && (quadraDisk != nil || quadraADB != nil || quadraPRAM != nil) {
+		return nil, fmt.Errorf("processor: Quadra 700 attachments require quadra700_rom")
+	}
+	if quadraROM != nil {
+		rom, ok := quadraROM.(storage.Reader)
+		if !ok || architecture != "m68040" || macIIROM != nil || macIIDisk != nil || macIIVideo != nil || macIIADB != nil || macIIPRAM != nil || disk != nil || disk3 != nil || disk4 != nil || controller != "" || lan != nil || mac != "" || linuxBreak != 0 {
+			return nil, fmt.Errorf("processor: quadra700_rom requires a file and m68040 without another board")
+		}
+		var device block.Device
+		if quadraDisk != nil {
+			var err error
+			device, err = blockstar.AsDevice(quadraDisk)
+			if err != nil {
+				return nil, err
+			}
+		}
+		bus, err := macii.NewQuadra700Bus(v.memory, memory, rom, device)
+		if err != nil {
+			return nil, err
+		}
+		if err := attachMacPeripherals(bus, quadraADB, quadraPRAM, "quadra700"); err != nil {
+			return nil, err
+		}
+		v.bus = bus
+		v.cpu, err = bus.ResetCPU()
+		if err != nil {
+			return nil, err
+		}
+		if quadraADB != nil {
+			return newMacDisplay(thread, v, bus)
+		}
+		return v, nil
+	}
+	if macIIROM == nil && (macIIDisk != nil || macIIVideo != nil || macIIADB != nil || macIIPRAM != nil) {
+		return nil, fmt.Errorf("processor: Macintosh II attachments require macintosh_ii_rom")
+	}
+	if macIIROM != nil {
+		if architecture != "m68020" || disk != nil || disk3 != nil || disk4 != nil || controller != "" || lan != nil || mac != "" || linuxBreak != 0 {
+			return nil, fmt.Errorf("processor: macintosh_ii_rom requires m68020 and cannot be combined with other boards")
+		}
+		rom, ok := macIIROM.(storage.Reader)
+		if !ok {
+			return nil, fmt.Errorf("processor: macintosh_ii_rom must be a file")
+		}
+		var device block.Device
+		if macIIDisk != nil && macIIDisk != starlark.None {
+			var err error
+			device, err = blockstar.AsDevice(macIIDisk)
+			if err != nil {
+				return nil, err
+			}
+		}
+		var videoROM storage.Reader
+		if macIIVideo != nil {
+			var ok bool
+			videoROM, ok = macIIVideo.(storage.Reader)
+			if !ok {
+				return nil, fmt.Errorf("processor: macintosh_ii_video_rom must be a file")
+			}
+		}
+		bus, err := macii.NewBus(v.memory, memory, rom, device, videoROM)
+		if err != nil {
+			return nil, err
+		}
+		if err := attachMacPeripherals(bus, macIIADB, macIIPRAM, "macintosh_ii"); err != nil {
+			return nil, err
+		}
+		v.bus = bus
+		v.cpu, err = bus.ResetCPU()
+		if err != nil {
+			return nil, err
+		}
+		if macIIVideo != nil && macIIADB != nil {
+			return newMacDisplay(thread, v, bus)
+		}
+		return v, nil
+	}
 	if disk != nil {
 		if architecture != "m68010" {
 			return nil, fmt.Errorf("processor: sun2_disk requires m68010")
@@ -403,6 +636,8 @@ func Builtin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 		v.cpu = sparc.New()
 	case "m68020":
 		v.cpu = m68k.New68020()
+	case "m68040":
+		v.cpu = m68k.New68040()
 	case "m68010":
 		v.cpu = m68k.New()
 	case "arm64":

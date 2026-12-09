@@ -1,9 +1,11 @@
 package macresource
 
 import (
+	"bytes"
 	"encoding/binary"
-	starfile "github.com/tinyrange/trex/storage/star"
 	"testing"
+
+	starfile "github.com/tinyrange/trex/storage/star"
 )
 
 func sample() []byte {
@@ -114,5 +116,44 @@ func TestEmptyMap(t *testing.T) {
 	f, err := Open(&starfile.Bytes{Data: b}, 1)
 	if err != nil || len(f.Entries) != 0 {
 		t.Fatalf("%+v %v", f, err)
+	}
+}
+
+func TestBuildPreservesResourceMapEntries(t *testing.T) {
+	b := sample()
+	binary.BigEndian.PutUint16(b[562:], 65534)
+	binary.BigEndian.PutUint16(b[534:], 0x0080)
+	original, err := Open(&starfile.Bytes{Data: b}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := Build(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := Open(starfile.NewReader("rebuilt", built), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Attributes != original.Attributes || !parsed.DuplicateIDs || len(parsed.Entries) != len(original.Entries) {
+		t.Fatalf("rebuilt fork: %+v", parsed)
+	}
+	for i, want := range original.Entries {
+		got := parsed.Entries[i]
+		if got.Type != want.Type || got.ID != want.ID || got.Attributes != want.Attributes ||
+			got.Occurrence != want.Occurrence || (got.Name == nil) != (want.Name == nil) || !bytes.Equal(got.Name, want.Name) {
+			t.Fatalf("rebuilt entry %d: %+v, want %+v", i, got, want)
+		}
+		actual, err := starfile.ReadAll(got.StoredData)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected, err := starfile.ReadAll(want.StoredData)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(actual, expected) {
+			t.Fatalf("rebuilt payload %d: %x, want %x", i, actual, expected)
+		}
 	}
 }

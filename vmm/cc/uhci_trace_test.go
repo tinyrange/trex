@@ -11,7 +11,8 @@ func TestUHCIFrameEvidenceSurvivesDriverDisable(t *testing.T) {
 	u, ram, irq := usbTestController()
 	// NAKing keyboard QH followed by an inactive IOC liveness TD. Neither
 	// descriptor may be consumed; the liveness interrupt must still occur.
-	u.devices[0].configuration = 1
+	configureUSBTestDevice(t, u.devices[0], 0)
+	before := u.devices[0].Reports()
 	u.ports[0] |= 4
 	binary.LittleEndian.PutUint32(ram[0x1000:], 0x3000)
 	binary.LittleEndian.PutUint32(ram[0x1004:], 0x2000)
@@ -57,7 +58,7 @@ func TestUHCIFrameEvidenceSurvivesDriverDisable(t *testing.T) {
 	if u.irqLevel || u.irqRises != 80 || u.irqFalls != 80 {
 		t.Fatalf("incorrect IRQ edges: %v %d %d", u.irqLevel, u.irqRises, u.irqFalls)
 	}
-	if binary.LittleEndian.Uint32(ram[0x1004:]) != 0x2000 || u.devices[0].reports != 0 || u.transactions != 80 {
+	if binary.LittleEndian.Uint32(ram[0x1004:]) != 0x2000 || u.devices[0].Reports() != before || u.transactions != 80 {
 		t.Fatal("observation changed schedule behavior")
 	}
 	history[0].(map[string]any)["last_td"] = int64(0)

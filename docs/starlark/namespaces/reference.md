@@ -5059,6 +5059,12 @@ Decodes one standalone LZMA stream into a bounded in-memory file. Checks header 
 
 Parses a classic Macintosh resource fork, checking map, reference, name and payload bounds and repeated type groups. Duplicate IDs retain every record in map order; duplicate_ids reports collisions, occurrence is one-based, and later occurrences have ordinal path suffixes. Returns fork attributes and entries with resource_type (four raw bytes), signed id, name (raw bytes or None), attributes, offset, size and data. Uncompressed data is a borrowed view; supported Apple dcmp 0/1/2/3 compressed resources are decoded and validated in memory. Compression requires both attribute bit0 and the a89f6572 payload tag, matching Resource Manager; raw attributes remain available when the bit is set on ordinary data. compressed reports actual decoding, while stored_data and stored_size preserve the original representation. maximum_decoded_bytes bounds total decoded compressed payload bytes and each stored compressed input. Unknown codecs and unsupported token variants fail explicitly. The synthetic path uses hexadecimal type and signed ID without interpreting names as host paths. Payload-specific formats remain separate layers.
 
+### `archive.mac_resource_build`
+
+`archive.mac_resource_build(entries, attributes=0) -> file`
+
+Builds a classic Macintosh resource fork from resource records or dictionaries. Each entry supplies resource_type (four bytes), signed id, stored_data (file or bytes), optional attributes, and optional name (raw bytes or None). Preserves stored compression and duplicate IDs. File payloads are borrowed.
+
 ### `archive.nsis`
 
 `archive.nsis(file, maximum_bytes=512MiB, maximum_scan=16MiB, maximum_metadata=64MiB, maximum_instructions=1000000) -> nsis`
@@ -5789,7 +5795,7 @@ Finds bases at which a source image, placed at that address, holds a big-endian 
 
 `binary.macho(file, architecture="x86_64", cpu_subtype=None) -> record`
 
-Inspects a bounded little-endian Mach-O64 image (architecture x86_64 or arm64), optionally selected from a big-endian fat32/fat64 universal container. cpu_subtype optionally selects an exact uint32 subtype (including arm64e capability bits) and validates the thin header; omitted selection rejects ambiguous CPU matches. Exposes the selected cpu_subtype, initial thread entry PC (zero when absent), borrowed file, segments (name, address, size, file_offset, file_size, flags), original symbols (name, address, type, section, description), dyld exports (name, address, flags, resolver, reexport_ordinal, import_name), indirect imports (name, kind stub/pointer, address, size), and fileset_entries (name, address, file_offset) for MH_FILESET kernel collections. fileset(name) opens an embedded Mach-O through the same reader, preserving collection-relative segment and linkedit offsets. Bound filesets with stripped symbol tables may contain zero indirect-symbol placeholders; these expose no named imports. Fileset offsets refer to the containing image; entries are not independent extracted binaries. at(address, size) returns borrowed file-backed virtual bytes; zero-fill, unmapped, ambiguous and overflowing ranges fail. Header, command, string, symbol and export-trie traversal bounds and aggregate name/prefix allocations are enforced. Export trie support includes ordinary, absolute, weak, thread-local, reexport and stub/resolver terminals; it does not resolve reexport dependencies. Does not relocate, link or execute the image.
+Inspects a bounded little-endian Mach-O64 image (x86_64 or arm64) or a big-endian Mach-O32 image (ppc), optionally selected from a big-endian fat32/fat64 universal container. cpu_subtype optionally selects an exact uint32 subtype (including arm64e capability bits) and validates the thin header; omitted selection rejects ambiguous CPU matches. Exposes the selected cpu_subtype, initial thread entry PC (zero when absent), borrowed file, segments (name, address, size, file_offset, file_size, flags), original symbols (name, address, type, section, description), dyld exports (name, address, flags, resolver, reexport_ordinal, import_name), indirect imports (name, kind stub/pointer, address, size), and fileset_entries (name, address, file_offset) for MH_FILESET kernel collections. fileset(name) opens an embedded Mach-O through the same reader, preserving collection-relative segment and linkedit offsets. Bound filesets with stripped symbol tables may contain zero indirect-symbol placeholders; these expose no named imports. Fileset offsets refer to the containing image; entries are not independent extracted binaries. at(address, size) returns borrowed file-backed virtual bytes; zero-fill, unmapped, ambiguous and overflowing ranges fail. Header, command, string, symbol and export-trie traversal bounds and aggregate name/prefix allocations are enforced. Export trie support includes ordinary, absolute, weak, thread-local, reexport and stub/resolver terminals; it does not resolve reexport dependencies. Does not relocate, link or execute the image.
 
 ### `binary.mips_coff`
 
@@ -6465,9 +6471,9 @@ Creates an in-process 64-bit big-endian Power ISA partition in guest (supervisor
 
 ### `emulator.processor`
 
-`emulator.processor(architecture='arm64', memory=64MiB, linux_brk=0) -> processor`
+`emulator.processor(architecture='arm64', memory=64MiB, linux_brk=0, macintosh_ii_rom=None, macintosh_ii_disk=None, macintosh_ii_video_rom=None, macintosh_ii_adb_rom=None, macintosh_ii_pram=None, quadra700_rom=None, quadra700_disk=None, quadra700_adb_rom=None, quadra700_pram=None) -> processor`
 
-Creates a portable in-process ARM64 or AMD64 instruction context. map(address,size,data=None,access=rw) copies bounded bytes or files into owned sparse memory. memory_ranges() describes owned ranges and their effective permissions. read/write, get_register/set_register and plugin expose explicit state. A positive page-aligned linux_brk enables Linux/amd64 userspace syscall handling, with empty stdin and bounded stdout and stderr byte fields. run(maximum_steps,stop_at=[]) stops before address breakpoints and returns reason, detail, steps, pc and exit_status. An exited Linux task stays stopped. ARM64 uses the baseline ARMv8-A processor. The caller supplies the initial code, memory and registers. close() releases the context.
+Creates a portable in-process instruction context. map(address,size,data=None,access=rw) copies bounded bytes or files into owned sparse memory. memory_ranges() describes owned ranges and effective permissions. read/write, get_register/set_register and plugin expose explicit state. A positive page-aligned linux_brk enables Linux/amd64 userspace syscall handling with empty stdin and bounded stdout and stderr. run(maximum_steps,stop_at=[],stop_on_write=None) returns reason, detail, steps, pc and exit_status. Address breakpoints stop before the instruction. A write watch of [address, size] stops after the first overlapping write to the owned memory backing, using physical addresses for boards. An exited Linux task stays stopped. The caller supplies initial code, memory and registers for a bare processor. With architecture=m68020, macintosh_ii_rom starts a Macintosh II with 1, 2, 4 or 8 MiB of RAM. macintosh_ii_disk attaches a block device and macintosh_ii_video_rom attaches the original 342-0008-A display-card ROM. With architecture=m68040, quadra700_rom starts an experimental Quadra 700 with 4, 8, 20, 36 or 68 MiB of RAM and a built-in display. quadra700_disk attaches a block device. The board-specific adb_rom argument attaches original PIC firmware and enables key_code and mouse input. The board-specific pram argument loads 256 bytes of saved PRAM before startup, and pram exposes an immutable snapshot. screenshot() returns an in-memory PNG once the guest configures its display. via_registers shows both 6522 register banks without acknowledging interrupts. close() releases the context.
 
 ### `emulator.r3000`
 
@@ -6528,6 +6534,24 @@ Constructs a packed headerless APFS filesystem metadata B-tree in memory from (k
 `filesystem.apm(file, block_size=512, maximum_entries=1M) -> record`
 
 Reads an Apple Partition Map as portable partition file views. block_size explicitly selects the 512-, 1024- or 2048-byte logical map; device_block_size and device_blocks retain independent driver-descriptor geometry. This distinction matters for CDs containing overlapping maps. Each partition exposes its effective block_size: a CDvr-tagged Apple_Driver43_CD record with a matching block-zero driver descriptor uses 2048-byte device units even in a 512-byte map; other records use the selected map units. Validates ER/PM signatures, consistent entry counts, allocated-partition bounds and nonoverlap. Returns partitions with index, raw name/type/processor bytes, start_block, blocks, logical data-range fields, status and boot metadata. data is the complete physical partition view; no inner filesystem is inferred. An out-of-image Apple_Free descriptor retains its declared geometry with data=None and complete=False; allocated partitions must fit fully. Boot metadata is not executed and boot checksums are not verified.
+
+### `filesystem.apm_classic_scsi`
+
+`filesystem.apm_classic_scsi(volume, driver, name) -> file`
+
+Composes a 512-byte Apple Partition Map disk with a Macintosh driver descriptor, Apple_Driver partition, and Apple_HFS partition. Both the driver and volume are borrowed file inputs.
+
+### `filesystem.apm_hfs_disk`
+
+`filesystem.apm_hfs_disk(volume, name) -> file`
+
+Wraps an existing HFS volume in a writable 512-byte Apple Partition Map disk for firmware and kernels with their own storage drivers. Borrows the volume bytes.
+
+### `filesystem.apm_hfs_optical`
+
+`filesystem.apm_hfs_optical(volume, name, driver_disc=None) -> file`
+
+Composes a read-only optical disc with 2048-byte media sectors and 512-byte Apple Partition Map records around an existing HFS volume without copying its contents. With driver_disc, retains the driver descriptors and payloads from an original Apple boot CD and clears its OS-specific Apple_Patches partitions.
 
 ### `filesystem.bfs_rebuild`
 
@@ -6729,9 +6753,15 @@ Reads classic HFS, HFS+/HFSX and embedded HFS+ volumes without mounting. Returns
 
 ### `filesystem.hfs_build`
 
-`filesystem.hfs_build(entries, size, label="Untitled") -> file`
+`filesystem.hfs_build(entries, size, label="Untitled", hfs_plus=False, blessed_path="") -> file`
 
-Builds a bounded unjournaled case-sensitive HFSX version-5 volume natively in memory from UNIX entry dictionaries. size is the volume byte length; payloads are borrowed file/string/bytes values. Entries support path, mode, uid, gid, mtime, data, target, hardlink, major, minor, finder_info (32 bytes), resource, xattrs (name to file/bytes), owner_flags and admin_flags. Preserves regular-file hardlinks through native private inodes; directory hardlinks are unsupported. Paths use POSIX components (colon becomes catalog slash); names use HFS canonical decomposition. Allocation, catalog and attribute trees include free growth nodes with bounded metadata. Does not build partitions, journal, execute guest tools or write intermediate host files.
+Builds an unjournaled HFS volume in memory from UNIX entry dictionaries. The default is case-sensitive HFSX version 5. hfs_plus selects case-insensitive HFS Plus version 4, and blessed_path identifies a Mac OS X startup folder. size is the volume byte length. Entries can supply path, mode, uid, gid, mtime, data, target, hardlink, major, minor, finder_info (32 bytes), resource, xattrs, owner_flags and admin_flags. Payload readers are borrowed. Regular-file hardlinks use native private inodes. Paths use POSIX components and HFS canonical decomposition. The allocation, catalog and attribute trees include space for guest growth.
+
+### `filesystem.hfs_classic_build`
+
+`filesystem.hfs_classic_build(entries, size, label=b"Untitled", boot_blocks=None, blessed_path="") -> file`
+
+Builds classic HFS from HFS entry records or dictionaries with path, raw Macintosh Roman name, entry_type, and optional flags, Mac-epoch dates, finder_info, data and resource. The label is raw Macintosh Roman bytes. Preserves the supplied two boot sectors and blesses the folder at blessed_path when provided.
 
 ### `filesystem.host`
 

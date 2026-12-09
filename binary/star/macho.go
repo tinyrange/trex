@@ -24,8 +24,10 @@ func machoBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, 
 		cpu = macho.AMD64
 	case "arm64":
 		cpu = macho.ARM64
+	case "ppc":
+		cpu = macho.PowerPC
 	default:
-		return nil, fmt.Errorf("macho: expected x86_64 or arm64 architecture")
+		return nil, fmt.Errorf("macho: expected x86_64, arm64 or ppc architecture")
 	}
 	var image *macho.Image
 	var err error

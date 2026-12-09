@@ -8,8 +8,9 @@ import (
 func TestUHCIKeepsInactiveQueueTail(t *testing.T) {
 	u, ram, _ := usbTestController()
 	u.ports[0] |= 4
-	u.devices[0].configuration = 1
-	if err := u.devices[0].key("a", true); err != nil {
+	configureUSBTestDevice(t, u.devices[0], 0)
+	before := u.devices[0].Reports()
+	if err := u.devices[0].Key("a", true); err != nil {
 		t.Fatal(err)
 	}
 	binary.LittleEndian.PutUint32(ram[0x1000:], 1)
@@ -25,7 +26,7 @@ func TestUHCIKeepsInactiveQueueTail(t *testing.T) {
 	if err := u.schedule(0x1002); err != nil {
 		t.Fatal(err)
 	}
-	if binary.LittleEndian.Uint32(ram[0x1004:]) != 0x2014 || u.devices[0].reports != 1 {
+	if binary.LittleEndian.Uint32(ram[0x1004:]) != 0x2014 || u.devices[0].Reports() != before+1 {
 		t.Fatal("tail changed or report replayed")
 	}
 }

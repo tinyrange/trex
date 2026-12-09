@@ -1,4 +1,4 @@
-// Package macho provides bounded, read-only inspection of 64-bit Mach-O images.
+// Package macho provides bounded, read-only inspection of Mach-O images.
 // Segment contents are borrowed storage views; this is not a linker or loader.
 package macho
 
@@ -12,6 +12,7 @@ import (
 
 const AMD64 uint32 = 0x01000007
 const ARM64 uint32 = 0x0100000c
+const PowerPC uint32 = 18
 const maxCommands = 1 << 20
 const maxSymbols = 1 << 20
 const maxStrings = 64 << 20
@@ -91,8 +92,8 @@ func span(r storage.Reader, off, size uint64) (storage.Reader, error) {
 }
 
 // Open selects the requested CPU from a universal image, or validates a thin
-// image of that CPU. It accepts little-endian 64-bit images and fat32/fat64
-// big-endian containers. Load commands and symbol allocations are bounded.
+// image of that CPU. It accepts 32-bit PowerPC and little-endian 64-bit images,
+// including within big-endian fat32/fat64 containers.
 func Open(r storage.Reader, cpu uint32) (*Image, error) {
 	return open(r, cpu, nil)
 }
@@ -105,10 +106,10 @@ func OpenSubtype(r storage.Reader, cpu, subtype uint32) (*Image, error) {
 }
 
 func open(r storage.Reader, cpu uint32, subtype *uint32) (*Image, error) {
-	if r == nil || r.Size() < 32 {
+	if r == nil || r.Size() < 8 {
 		return nil, fmt.Errorf("macho: truncated header")
 	}
-	h, err := read(r, 0, 32)
+	h, err := read(r, 0, 8)
 	if err != nil {
 		return nil, err
 	}
@@ -153,28 +154,36 @@ func open(r storage.Reader, cpu uint32, subtype *uint32) (*Image, error) {
 			return nil, fmt.Errorf("macho: CPU not present")
 		}
 		r = selected
-		h, err = read(r, 0, 32)
-		if err != nil {
-			return nil, err
-		}
 	}
 	return openThin(r, cpu, subtype, 0, false)
 }
 
 func openThin(r storage.Reader, cpu uint32, subtype *uint32, headerOffset uint64, boundFileset bool) (*Image, error) {
-	h, err := read(r, headerOffset, 32)
+	var order binary.ByteOrder = binary.LittleEndian
+	wordSize, headerSize, segmentSize, sectionSize := 8, uint64(32), 72, 80
+	magic, segmentCommand := uint32(0xfeedfacf), uint32(0x19)
+	if cpu == PowerPC {
+		order = binary.BigEndian
+		wordSize, headerSize, segmentSize, sectionSize = 4, 28, 56, 68
+		magic, segmentCommand = 0xfeedface, 1
+	}
+	h, err := read(r, headerOffset, headerSize)
 	if err != nil {
 		return nil, err
 	}
-	u32, u64 := binary.LittleEndian.Uint32, binary.LittleEndian.Uint64
-	if u32(h) != 0xfeedfacf || u32(h[4:]) != cpu || (subtype != nil && u32(h[8:]) != *subtype) {
-		return nil, fmt.Errorf("macho: expected selected little-endian 64-bit CPU")
+	u32, u64 := order.Uint32, order.Uint64
+	word := u64
+	if wordSize == 4 {
+		word = func(data []byte) uint64 { return uint64(u32(data)) }
+	}
+	if u32(h) != magic || u32(h[4:]) != cpu || (subtype != nil && u32(h[8:]) != *subtype) {
+		return nil, fmt.Errorf("macho: header does not match the selected CPU and subtype")
 	}
 	count, size := u32(h[16:]), u32(h[20:])
 	if count > 4096 || size > maxCommands || uint64(count)*8 > uint64(size) {
 		return nil, fmt.Errorf("macho: invalid load command bounds")
 	}
-	commands, err := read(r, headerOffset+32, uint64(size))
+	commands, err := read(r, headerOffset+headerSize, uint64(size))
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +198,7 @@ func openThin(r storage.Reader, cpu uint32, subtype *uint32, headerOffset uint64
 			return nil, fmt.Errorf("macho: truncated command")
 		}
 		kind, length := u32(commands), u32(commands[4:])
-		if length < 8 || length%8 != 0 || uint64(length) > uint64(len(commands)) {
+		if length < 8 || length%uint32(wordSize) != 0 || uint64(length) > uint64(len(commands)) {
 			return nil, fmt.Errorf("macho: invalid command length")
 		}
 		c := commands[:length]
@@ -209,16 +218,27 @@ func openThin(r storage.Reader, cpu uint32, subtype *uint32, headerOffset uint64
 				image.Entry = u64(c[16+256:])
 			case cpu == AMD64 && flavor == 4 && words == 42:
 				image.Entry = u64(c[16+128:])
+			case cpu == PowerPC && flavor == 1 && words == 40:
+				image.Entry = uint64(u32(c[16:]))
 			default:
 				return nil, fmt.Errorf("macho: unsupported thread state flavor %d", flavor)
 			}
-		case 0x19:
-			if length < 72 || uint64(u32(c[64:]))*80+72 != uint64(length) {
+		case 1, 0x19: // LC_SEGMENT or LC_SEGMENT_64.
+			if kind != segmentCommand || int(length) < segmentSize ||
+				uint64(u32(c[segmentSize-8:]))*uint64(sectionSize)+uint64(segmentSize) != uint64(length) {
 				return nil, fmt.Errorf("macho: invalid segment command")
 			}
-			s := Segment{Name: string(bytes.TrimRight(c[8:24], "\x00")), Address: u64(c[24:]), Size: u64(c[32:]), Offset: u64(c[40:]), FileSize: u64(c[48:]), Flags: u32(c[68:])}
+			s := Segment{
+				Name:    string(bytes.TrimRight(c[8:24], "\x00")),
+				Address: word(c[24:]), Size: word(c[24+wordSize:]),
+				Offset: word(c[24+2*wordSize:]), FileSize: word(c[24+3*wordSize:]),
+				Flags: u32(c[segmentSize-4:]),
+			}
 			if s.Size > ^uint64(0)-s.Address {
 				return nil, fmt.Errorf("macho: wrapping virtual segment")
+			}
+			if wordSize == 4 && s.Address+s.Size > 1<<32 {
+				return nil, fmt.Errorf("macho: virtual segment exceeds 32-bit addresses")
 			}
 			// Zero-VM-size metadata segments (e.g. __CTF) may still have file data.
 			s.Data, err = span(r, s.Offset, s.FileSize)
@@ -226,19 +246,20 @@ func openThin(r storage.Reader, cpu uint32, subtype *uint32, headerOffset uint64
 				return nil, err
 			}
 			image.Segments = append(image.Segments, s)
-			for off := 72; off < len(c); off += 80 {
-				section := c[off : off+80]
-				kind := u32(section[64:]) & 255
+			sectionFlags := 48 + 2*wordSize
+			for off := segmentSize; off < len(c); off += sectionSize {
+				section := c[off : off+sectionSize]
+				kind := u32(section[sectionFlags:]) & 255
 				if kind == 6 || kind == 7 || kind == 8 || kind == 16 {
-					stride := uint64(8)
+					stride := uint64(wordSize)
 					if kind == 8 {
-						stride = uint64(u32(section[72:]))
+						stride = uint64(u32(section[sectionFlags+8:]))
 					}
-					address, size := u64(section[32:]), u64(section[40:])
+					address, size := word(section[32:]), word(section[32+wordSize:])
 					if stride == 0 || size%stride != 0 || address < s.Address || address-s.Address > s.Size || size > s.Size-(address-s.Address) {
 						return nil, fmt.Errorf("macho: invalid indirect symbol section")
 					}
-					indirectSections = append(indirectSections, indirectSection{address, size, stride, u32(section[68:]), kind == 8})
+					indirectSections = append(indirectSections, indirectSection{address, size, stride, u32(section[sectionFlags+4:]), kind == 8})
 				}
 			}
 		case 2:
@@ -267,7 +288,7 @@ func openThin(r storage.Reader, cpu uint32, subtype *uint32, headerOffset uint64
 			}
 			exportOffset, exportSize = u32(c[8:]), u32(c[12:])
 		case 0x80000035: // LC_FILESET_ENTRY
-			if length < 40 || image.Type != 12 || u32(c[28:]) != 0 {
+			if wordSize != 8 || length < 40 || image.Type != 12 || u32(c[28:]) != 0 {
 				return nil, fmt.Errorf("macho: invalid fileset entry command")
 			}
 			nameOffset := u32(c[24:])
@@ -298,7 +319,8 @@ func openThin(r storage.Reader, cpu uint32, subtype *uint32, headerOffset uint64
 		if count > maxSymbols || stringsSize > maxStrings {
 			return nil, fmt.Errorf("macho: symbol resource limit")
 		}
-		symbols, err := read(r, uint64(u32(symtab[8:])), uint64(count)*16)
+		symbolSize := uint32(8 + wordSize)
+		symbols, err := read(r, uint64(u32(symtab[8:])), uint64(count)*uint64(symbolSize))
 		if err != nil {
 			return nil, err
 		}
@@ -312,7 +334,7 @@ func openThin(r storage.Reader, cpu uint32, subtype *uint32, headerOffset uint64
 		names := map[uint32]string{}
 		nameBytes := 0
 		for i := uint32(0); i < count; i++ {
-			s := symbols[i*16 : (i+1)*16]
+			s := symbols[i*symbolSize : (i+1)*symbolSize]
 			index := u32(s)
 			if index >= stringsSize {
 				return nil, fmt.Errorf("macho: symbol name outside string table")
@@ -330,7 +352,7 @@ func openThin(r storage.Reader, cpu uint32, subtype *uint32, headerOffset uint64
 				name = string(strings[index : uint64(index)+uint64(end)])
 				names[index] = name
 			}
-			image.Symbols = append(image.Symbols, Symbol{name, u64(s[8:]), s[4], s[5], binary.LittleEndian.Uint16(s[6:])})
+			image.Symbols = append(image.Symbols, Symbol{name, word(s[8:]), s[4], s[5], order.Uint16(s[6:])})
 		}
 	}
 	if exportSize != 0 {
@@ -361,7 +383,7 @@ func openThin(r storage.Reader, cpu uint32, subtype *uint32, headerOffset uint64
 		}
 	}
 	if dysymtab != nil {
-		image.Imports, err = readImports(r, dysymtab, indirectSections, image.Symbols, boundFileset)
+		image.Imports, err = readImports(r, dysymtab, indirectSections, image.Symbols, boundFileset, order)
 		if err != nil {
 			return nil, err
 		}

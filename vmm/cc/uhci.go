@@ -3,6 +3,7 @@ package cc
 import (
 	"encoding/binary"
 	"fmt"
+	"github.com/tinyrange/trex/emulator/usb"
 	"j5.nz/cc/hypervisor"
 	"time"
 )
@@ -16,7 +17,7 @@ type uhci struct {
 	base                              uint32
 	sof                               byte
 	ports                             [2]uint16
-	devices                           [2]*usbHID
+	devices                           [2]*usb.HID
 	last                              time.Time
 	memory                            func(uint64, uint64) ([]byte, error)
 	irq                               func(uint32, bool) error
@@ -80,7 +81,7 @@ func newUHCI(memory func(uint64, uint64) ([]byte, error), irq func(uint32, bool)
 	u.config[0xc1] = 0x20
 	for n := range u.ports {
 		u.ports[n] = 0x1a3
-		u.devices[n] = newUSBHID(n == 1)
+		u.devices[n] = usb.NewHID(n == 1)
 	}
 	return u
 }
@@ -163,7 +164,7 @@ func (u *uhci) io(ex hypervisor.X86Exit, now time.Time) error {
 			} else {
 				if cmd&4 != 0 && u.command&4 == 0 {
 					for i := range u.devices {
-						u.devices[i] = newUSBHID(i == 1)
+						u.devices[i] = usb.NewHID(i == 1)
 						u.ports[i] = 0x1a3
 					}
 				}
@@ -209,7 +210,7 @@ func (u *uhci) io(ex hypervisor.X86Exit, now time.Time) error {
 			changed := previous & 0xa &^ (v & 0xa)
 			control := v & 0x1244
 			if v&0x200 != 0 && previous&0x200 == 0 {
-				u.devices[i] = newUSBHID(i == 1)
+				u.devices[i] = usb.NewHID(i == 1)
 				control &^= 4
 			}
 			if (control^previous)&4 != 0 {
@@ -384,16 +385,16 @@ func (u *uhci) transfer(td []byte) (bool, bool, error) {
 	if err != nil {
 		return false, false, err
 	}
-	var device *usbHID
+	var device *usb.HID
 	for i, d := range u.devices {
-		if u.ports[i]&0x204 == 4 && d.address == address {
+		if u.ports[i]&0x204 == 4 && d.Address() == address {
 			device = d
 			break
 		}
 	}
 	n, result := 0, 3
 	if device != nil {
-		n, result = device.transaction(pid, ep, buffer)
+		n, result = device.Transaction(pid, ep, buffer)
 	}
 	u.transactions++
 	status &^= 0x007f0000 // Old transaction errors.

@@ -73,6 +73,7 @@ const (
 	VecSystemCall    = 0xc00
 	VecVecUnavail    = 0xf20
 	VecVSXUnavail    = 0xf40
+	VecThermal       = 0x1700
 )
 
 // Program interrupt SRR1 reasons.
@@ -82,6 +83,8 @@ const (
 	ProgPrivileged = uint64(1) << 18
 	ProgTrap       = uint64(1) << 17
 )
+
+const machineCheckTEA = uint64(1) << 18
 
 // SLBEntry is one segment lookaside buffer entry as written by slbmte.
 type SLBEntry struct {
@@ -139,8 +142,10 @@ type CPU struct {
 	// PURR (309) and SPURR (308) from their underlying counters.
 	ctrl, icOffset, vtbOffset, purrOffset, spurrOffset uint64
 	rtcOffsetNS                                        int64
-	legacyDECZero                                      int64 // absolute tick at which the written DEC reaches zero
-	decAt                                              int64 // time base value at which DEC becomes negative
+	timeBaseOffset                                     uint64 // supervisor writes to the 750 time base
+	legacyDECZero                                      int64  // absolute tick at which the written DEC reaches zero
+	decAt                                              int64  // time base value at which DEC becomes negative
+	thermal                                            thermal750
 
 	segmentRegisters [16]uint32
 	mpc8xx           mpc8xxMMU
@@ -255,9 +260,9 @@ func (c *CPU) SetDEC(v uint64) {
 		c.setMPC8xxDEC(uint32(v))
 	} else if c.legacySegments() {
 		old := int32(c.DEC())
-		c.legacyDECZero = now + int64(uint32(v))
+		c.legacyDECZero = int64(c.m.legacyClockTicks()) + int64(uint32(v))
 		if c.decAt > now {
-			c.decAt = c.legacyDECZero + 1
+			c.decAt = c.m.legacyClockDeadline(uint64(c.legacyDECZero) + 1)
 			if old >= 0 && int32(v) < 0 {
 				c.decAt = now
 			}
@@ -273,11 +278,10 @@ func (c *CPU) DEC() uint64 {
 	if c.m.isMPC8xx() {
 		return uint64(uint32(uint64(c.legacyDECZero) - mpc8xxClockTicks(c.m.TB())))
 	}
-	zero := c.decAt
 	if c.legacySegments() {
-		zero = c.legacyDECZero
+		return uint64(uint32(c.legacyDECZero - int64(c.m.legacyClockTicks())))
 	}
-	return uint64(uint32(zero - int64(c.m.TB())))
+	return uint64(uint32(c.decAt - int64(c.m.TB())))
 }
 
 // CRBit returns condition register bit n (0 is the most significant).
@@ -352,12 +356,17 @@ func (c *CPU) Interrupt(vector, srr0, srr1 uint64) {
 			c.decAt = mpc8xxClockDeadline(next)
 		} else if c.legacySegments() {
 			// A 60x interrupt acknowledges all pending 0 -> 1 sign transitions.
-			c.decAt = int64(c.m.TB()) + int64(c.DEC()) + 1
+			next := c.m.legacyClockTicks() + c.DEC() + 1
+			c.decAt = c.m.legacyClockDeadline(next)
 		}
 	}
 	const set = 0x0000_0000_783f_0000 // SRR1 bits 33:36 and 42:47
 	c.SRR0 = srr0
 	c.SRR1 = c.MSR&^set | srr1&set
+	legacyMachineCheck := c.m.cfg.PVR>>16 == 8 && vector == VecMachineCheck
+	if legacyMachineCheck {
+		c.SRR1 = c.MSR&0xffff | srr1&0x001f0000
+	}
 	keep := MSRHV | MSRME
 	if c.m.as {
 		// AS Book III Figure30: interrupt delivery does not change TA.
@@ -376,6 +385,9 @@ func (c *CPU) Interrupt(vector, srr0, srr1 uint64) {
 		c.MSR &= MSRME | ip
 	} else {
 		c.MSR = MSRSF | c.MSR&keep
+	}
+	if legacyMachineCheck {
+		c.MSR &^= MSRME
 	}
 	c.PC = vector
 	c.nextPC = vector

@@ -4,16 +4,22 @@ package z8530
 import (
 	"fmt"
 	"io"
+	"slices"
 )
 
 // The Z8530 has a pair of byte ports per channel. Channel B occupies the
 // lower four bytes and channel A is wired to the workstation console.
 
 type serialChannel struct {
-	pointer   byte
-	wr        [16]byte
-	txPending bool
-	rx        []byte // received characters not yet read from RR8
+	pointer    byte
+	wr         [16]byte
+	txPending  bool
+	rx         []byte // received characters not yet read from RR8
+	status     byte
+	extPending bool
+	markBits   byte
+	txBits     byte
+	txEOMReset bool
 }
 
 // receiveLimit bounds the characters an operator can queue ahead of the guest.
@@ -22,12 +28,52 @@ const receiveLimit = 4096
 type Port struct {
 	channel        [2]serialChannel
 	master, vector byte
+	disconnected   bool
+	recent         [48]RegisterAccess
+	accesses       uint64
+}
+
+// SetDisconnected selects deasserted CTS and DCD inputs for both channels.
+func (s *Port) SetDisconnected() { s.disconnected = true }
+
+// SetConnected asserts CTS and DCD for the attached console.
+func (s *Port) SetConnected() { s.disconnected = false }
+
+// Clone returns independent register and receive state.
+func (s *Port) Clone() Port {
+	copyPort := *s
+	for i := range copyPort.channel {
+		copyPort.channel[i].rx = slices.Clone(s.channel[i].rx)
+	}
+	return copyPort
+}
+
+type RegisterAccess struct {
+	Channel, Register, Value byte
+	Write                    bool
+}
+
+func (s *Port) RecentRegisters() []RegisterAccess {
+	count := min(s.accesses, uint64(len(s.recent)))
+	result := make([]RegisterAccess, count)
+	for i := range result {
+		result[i] = s.recent[(s.accesses-count+uint64(i))%uint64(len(s.recent))]
+	}
+	return result
+}
+
+func (s *Port) remember(channel, register, value byte, write bool) {
+	s.recent[s.accesses%uint64(len(s.recent))] = RegisterAccess{channel, register, value, write}
+	s.accesses++
 }
 
 func (s *Port) pending() byte {
 	var irq byte
 	for i := range s.channel {
 		ch := &s.channel[i]
+		if ch.extPending && ch.wr[1]&1 != 0 {
+			irq |= 1 << (3 * i)
+		}
 		if ch.txPending && ch.wr[1]&2 != 0 {
 			irq |= 2 << (3 * i)
 		}
@@ -54,11 +100,23 @@ func (s *Port) Access(offset uint64, value []byte, write bool, output io.Writer)
 		switch r {
 		case 0:
 			value[0] = 0x2c // CTS, DCD, empty transmitter
+			if s.disconnected {
+				value[0] = 0x04 | ch.status
+				if !ch.txEOMReset {
+					value[0] |= 0x40
+				}
+				if ch.txBits != 0 {
+					value[0] &^= 4
+				}
+			}
 			if len(ch.rx) != 0 {
 				value[0] |= 1 // receive character available
 			}
 		case 1:
 			value[0] = 1 // all sent
+			if s.disconnected && ch.txBits != 0 {
+				value[0] = 0
+			}
 		case 2:
 			value[0] = s.vector
 			if i == 0 {
@@ -82,6 +140,7 @@ func (s *Port) Access(offset uint64, value []byte, write bool, output io.Writer)
 		default:
 			return fmt.Errorf("z8530: unsupported read register %d", r)
 		}
+		s.remember(byte(i), r, value[0], false)
 		return nil
 	}
 	v := value[0]
@@ -94,16 +153,20 @@ func (s *Port) Access(offset uint64, value []byte, write bool, output io.Writer)
 		if v&0x38 == 0x28 {
 			ch.txPending = false
 		}
+		if v&0x38 == 0x10 { // Reset External/Status interrupts.
+			ch.extPending = false
+		}
+		if s.disconnected && v&0xc0 == 0xc0 { // Reset Tx underrun/EOM latch.
+			ch.txEOMReset = true
+		}
 	case 2:
 		s.vector = v
 	case 8:
-		if ch.wr[5]&8 != 0 {
-			if i == 1 && output != nil {
-				if _, err := output.Write(value); err != nil {
-					return err
-				}
-			}
-			ch.txPending = true
+		if i != 1 {
+			output = nil
+		}
+		if err := s.transmit(ch, value, output); err != nil {
+			return err
 		}
 	case 9:
 		switch v >> 6 {
@@ -112,13 +175,75 @@ func (s *Port) Access(offset uint64, value []byte, write bool, output io.Writer)
 		case 2:
 			s.channel[1] = serialChannel{}
 		case 3:
-			*s = Port{}
+			s.channel, s.master, s.vector = [2]serialChannel{}, 0, 0
 		}
 		s.master = v & 0x3f
 	default:
 		ch.wr[r] = v
+		if s.disconnected && r == 3 && v&0x10 != 0 {
+			ch.status |= 0x10 // Enter Hunt.
+		}
+	}
+	s.remember(byte(i), r, v, true)
+	return nil
+}
+
+func (s *Port) transmit(ch *serialChannel, data []byte, output io.Writer) error {
+	if ch.wr[5]&8 == 0 {
+		return nil
+	}
+	if output != nil {
+		if _, err := output.Write(data); err != nil {
+			return err
+		}
+	}
+	if s.disconnected && ch.wr[4]&0x3c == 0x20 {
+		ch.txBits = 8
+		ch.txPending = false
+	} else {
+		ch.txPending = true
 	}
 	return nil
+}
+
+// ClockDisconnectedSDLC advances the channel by one bit period on a
+// disconnected line. Idle NRZI is an uninterrupted mark and therefore an
+// SDLC abort once the receiver observes seven consecutive ones.
+func (s *Port) ClockDisconnectedSDLC() {
+	if !s.disconnected {
+		return
+	}
+	for i := range s.channel {
+		ch := &s.channel[i]
+		if ch.wr[4]&0x3c == 0x20 {
+			if ch.txBits != 0 {
+				ch.txBits--
+				if ch.txBits == 0 {
+					ch.txPending = true
+				}
+			} else if ch.txEOMReset {
+				ch.txEOMReset = false
+				if ch.wr[15]&0x40 != 0 {
+					ch.extPending = true
+				}
+			}
+		}
+		if ch.wr[3]&1 == 0 || ch.wr[4]&0x3c != 0x20 {
+			ch.markBits = 0
+			ch.status &^= 0x80
+			continue
+		}
+		if ch.markBits == 7 {
+			continue
+		}
+		ch.markBits++
+		if ch.markBits == 7 {
+			ch.status |= 0x90
+			if ch.wr[15]&0x80 != 0 {
+				ch.extPending = true
+			}
+		}
+	}
 }
 
 // InitializeConsole configures channel A for the monitor's 9600-baud console.
@@ -129,11 +254,42 @@ func (s *Port) InitializeConsole() {
 // Receive queues characters typed on the console, channel A.
 func (s *Port) Receive(data []byte) {
 	ch := &s.channel[1]
-	room := receiveLimit - len(ch.rx)
+	room := s.ReceiveCapacity()
 	if room <= 0 {
 		return
 	}
 	ch.rx = append(ch.rx, data[:min(len(data), room)]...)
+}
+
+// ReceiveCapacity reports how many more bytes channel A can accept.
+func (s *Port) ReceiveCapacity() int { return receiveLimit - len(s.channel[1].rx) }
+
+// ReceiveDMA transfers pending channel A data while the receiver's request
+// pin is enabled. An empty receive FIFO produces no DMA request.
+func (s *Port) ReceiveDMA(data []byte) int {
+	ch := &s.channel[1]
+	if ch.wr[1]&0xe0 != 0xe0 || ch.wr[3]&1 == 0 {
+		return 0
+	}
+	n := copy(data, ch.rx)
+	ch.rx = ch.rx[n:]
+	return n
+}
+
+// TransmitDMA accepts one channel A character when the request pin is
+// configured for transmit and the data register can accept a byte.
+func (s *Port) TransmitDMA(data []byte, output io.Writer) (int, error) {
+	ch := &s.channel[1]
+	// DTR/REQ also supplies transmit requests, leaving W/REQ available
+	// for simultaneous receive DMA.
+	requestEnabled := ch.wr[1]&0xe0 == 0xc0 || ch.wr[14]&4 != 0
+	if len(data) == 0 || !requestEnabled || ch.wr[5]&8 == 0 || ch.txBits != 0 {
+		return 0, nil
+	}
+	if err := s.transmit(ch, data[:1], output); err != nil {
+		return 0, err
+	}
+	return 1, nil
 }
 
 func (s *Port) Interrupt() bool { return s.master&8 != 0 && s.pending() != 0 }
@@ -150,10 +306,14 @@ func (s *Port) statusVector() byte {
 		status = 6
 	case pending&0x10 != 0:
 		status = 4
+	case pending&0x08 != 0:
+		status = 5
 	case pending&0x04 != 0:
 		status = 2
 	case pending&0x02 != 0:
 		status = 0
+	case pending&0x01 != 0:
+		status = 1
 	}
 	if s.master&0x10 == 0 {
 		return s.vector&^0x0e | status<<1

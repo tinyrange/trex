@@ -87,6 +87,8 @@ type Machine struct {
 	hashProcessTable hashProcessTable
 	prep             *prepBoard
 	cisco2600        *cisco2600Board
+	grackle          *grackle
+	displayOwned     bool // The live display has exclusive access after handoff.
 	windows          []TranslationWindow
 	roms             []romRegion
 	instructions     uint64
@@ -175,7 +177,7 @@ func NewMachine(cfg Config) *Machine {
 		}
 	}
 	msr := uint64(MSRSF | MSRME)
-	if cfg.PVR>>16 == 1 || cfg.PVR>>16 == 3 {
+	if cfg.PVR>>16 == 1 || m.hasClassicBATs() {
 		msr = MSRME
 	} else if m.isMPC8xx() {
 		msr = 0
@@ -379,6 +381,16 @@ func (m *Machine) Run(budget uint64) (StopReason, error) {
 		if m.prep != nil {
 			m.prep.pollNet(m)
 		}
+		if m.grackle != nil && m.grackle.paddington != nil {
+			p := m.grackle.paddington
+			if err := p.poll(m.CPUs[0]); err != nil {
+				return StopReason{Kind: "device", Detail: err.Error()}, nil
+			}
+			m.grackle.updateVideoIRQ(m.CPUs[0])
+			if m.grackle.usb != nil {
+				m.grackle.usb.poll(m.CPUs[0])
+			}
+		}
 		if m.prep != nil && m.prep.serial.RXCount > 0 {
 			if err := m.prep.serial.Poll(prepTime(m.TB())); err != nil {
 				return StopReason{Kind: "error"}, err
@@ -420,7 +432,7 @@ func (m *Machine) Run(budget uint64) (StopReason, error) {
 			next := int64(math.MaxInt64)
 			for _, c := range m.CPUs {
 				if !c.Parked && c.Waiting && c.MSR&MSREE != 0 {
-					next = min(next, c.decAt)
+					next = min(next, c.interruptDeadline())
 				}
 			}
 			if next == math.MaxInt64 {
@@ -474,7 +486,7 @@ func (m *Machine) skipIdle() bool {
 			m.idleStreak = 0
 			return false
 		}
-		next = min(next, c.decAt)
+		next = min(next, c.interruptDeadline())
 	}
 	if m.idleStreak++; m.idleStreak <= m.idleSkipAfter {
 		return false
@@ -515,7 +527,7 @@ func (c *CPU) run(n uint64, first bool) uint64 {
 		if breaks {
 			// As runChecked: a waiting CPU is not at a boundary, and the
 			// breakpoint precedes interrupt delivery.
-			if c.Waiting && !(c.MSR&MSREE != 0 && (c.external || int64(m.TB()) >= c.decAt)) {
+			if c.Waiting && !(c.MSR&MSREE != 0 && (c.external || int64(m.TB()) >= c.interruptDeadline())) {
 				return i
 			}
 			if m.Breakpoints[c.PC] && !(first && i == 0) {
@@ -529,11 +541,11 @@ func (c *CPU) run(n uint64, first bool) uint64 {
 		if c.stop != nil {
 			return i
 		}
-		// Between instructions that cannot change interrupt state, the only
-		// event is the decrementer deadline, so run up to it unchecked.
+		// Between instructions that cannot change interrupt state, run up to
+		// the next timer deadline without checking each instruction.
 		limit := n - i
 		if c.MSR&MSREE != 0 {
-			limit = min(limit, m.instructionsUntil(c.decAt))
+			limit = min(limit, m.instructionsUntil(c.interruptDeadline()))
 		}
 		c.sync = false
 		if m.ext != nil && m.readHi <= m.readLo {
@@ -562,7 +574,14 @@ func (c *CPU) run(n uint64, first bool) uint64 {
 	return i
 }
 
-// deliverPending takes an enabled external or decrementer interrupt at an
+func (c *CPU) interruptDeadline() int64 {
+	if c.thermal.control&thermalEnable != 0 {
+		return min(c.decAt, c.thermal.interruptDeadline())
+	}
+	return c.decAt
+}
+
+// deliverPending takes an enabled interrupt at an
 // instruction boundary. It reports false while the CPU waits.
 func (c *CPU) deliverPending() bool {
 	m := c.m
@@ -575,6 +594,9 @@ func (c *CPU) deliverPending() bool {
 	} else if int64(m.TB()) >= c.decAt {
 		c.fault = false
 		c.Interrupt(VecDecrementer, c.PC, 0)
+	} else if c.thermal.control&thermalEnable != 0 && int64(m.TB()) >= c.thermal.interruptDeadline() && c.thermal.takeInterrupt(int64(m.TB())) {
+		c.fault = false
+		c.Interrupt(VecThermal, c.PC, 0)
 	}
 	return !c.Waiting
 }
@@ -606,25 +628,15 @@ func (c *CPU) runChecked(n uint64, first bool) uint64 {
 		if c.Parked {
 			return i
 		}
-		if c.Waiting && !(c.MSR&MSREE != 0 && (c.external || int64(m.TB()) >= c.decAt)) {
+		if c.Waiting && !(c.MSR&MSREE != 0 && (c.external || int64(m.TB()) >= c.interruptDeadline())) {
 			return i
 		}
 		if m.Breakpoints[c.PC] && !(first && i == 0) {
 			c.Stop("breakpoint", fmt.Sprintf("pc %016x", c.PC))
 			return i
 		}
-		if c.MSR&MSREE != 0 && c.external {
-			c.fault = false
-			c.Interrupt(VecExternal, c.PC, 0)
-			if c.stop != nil {
-				return i
-			}
-		} else if c.MSR&MSREE != 0 && int64(m.TB()) >= c.decAt {
-			c.fault = false
-			c.Interrupt(VecDecrementer, c.PC, 0)
-			if c.stop != nil {
-				return i
-			}
+		if !c.deliverPending() || c.stop != nil {
+			return i
 		}
 		c.step()
 		if c.yielded {
@@ -743,6 +755,8 @@ type Checkpoint struct {
 	tags             []uint64
 	prep             *prepBoard
 	cisco2600        *cisco2600Board
+	grackle          *grackle
+	grackleSerial    func() error
 	windows          []TranslationWindow
 	roms             []romRegion
 	cpus             []CPU
@@ -769,6 +783,10 @@ func (m *Machine) Checkpoint() *Checkpoint {
 	cp.tags = slices.Clone(m.tags)
 	cp.prep = m.prep.clone()
 	cp.cisco2600 = m.cisco2600.clone()
+	cp.grackle = m.grackle.clone()
+	if m.grackle != nil && m.grackle.paddington != nil && m.grackle.paddington.serial != nil {
+		cp.grackleSerial, _ = m.grackle.paddington.serial.CaptureCheckpoint()
+	}
 	cp.windows = slices.Clone(m.windows)
 	cp.roms = slices.Clone(m.roms)
 	cp.hashProcessTable = m.hashProcessTable
@@ -794,6 +812,12 @@ func (m *Machine) Restore(cp *Checkpoint) error {
 	copy(m.tags, cp.tags)
 	m.prep = cp.prep.clone()
 	m.cisco2600 = cp.cisco2600.clone()
+	m.grackle = cp.grackle.clone()
+	if cp.grackleSerial != nil {
+		if err := cp.grackleSerial(); err != nil {
+			return err
+		}
+	}
 	m.windows = slices.Clone(cp.windows)
 	m.roms = slices.Clone(cp.roms)
 	m.hashProcessTable = cp.hashProcessTable

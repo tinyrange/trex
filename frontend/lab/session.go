@@ -684,7 +684,10 @@ func (n *sessionNode) screenshot(ctx context.Context, b *starlark.Builtin, args 
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	frame, err := display.Capture(ctx)
-	if err != nil || frame == nil {
+	if err != nil {
+		return nil, fmt.Errorf("screenshot: %s: %w", n.id, err)
+	}
+	if frame == nil {
 		return nil, fmt.Errorf("screenshot: %s has not drawn its display yet", n.id)
 	}
 	var out bytes.Buffer

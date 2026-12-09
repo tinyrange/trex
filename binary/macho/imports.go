@@ -13,13 +13,12 @@ type indirectSection struct {
 	stub                  bool
 }
 
-func readImports(source storage.Reader, command []byte, sections []indirectSection, symbols []Symbol, boundFileset bool) ([]Import, error) {
-	le := binary.LittleEndian
-	count := le.Uint32(command[60:])
+func readImports(source storage.Reader, command []byte, sections []indirectSection, symbols []Symbol, boundFileset bool, order binary.ByteOrder) ([]Import, error) {
+	count := order.Uint32(command[60:])
 	if count > maxSymbols {
 		return nil, fmt.Errorf("macho: excessive indirect symbol table")
 	}
-	table, err := read(source, uint64(le.Uint32(command[56:])), uint64(count)*4)
+	table, err := read(source, uint64(order.Uint32(command[56:])), uint64(count)*4)
 	if err != nil {
 		return nil, err
 	}
@@ -32,7 +31,7 @@ func readImports(source storage.Reader, command []byte, sections []indirectSecti
 		}
 		slots += n
 		for i := uint64(0); i < n; i++ {
-			index := le.Uint32(table[(uint64(s.start)+i)*4:])
+			index := order.Uint32(table[(uint64(s.start)+i)*4:])
 			if index&0xc0000000 != 0 { // INDIRECT_SYMBOL_LOCAL / ABS
 				continue
 			}

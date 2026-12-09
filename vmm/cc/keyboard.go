@@ -20,7 +20,7 @@ type ps2byte struct {
 func (d *driver) AbsolutePointer(ctx context.Context) (bool, error) {
 	var active bool
 	err := d.call(ctx, func() error {
-		active = d.pc.input.active() || (d.pc.uhci != nil && d.pc.uhci.devices[1].configuration != 0)
+		active = d.pc.input.active() || (d.pc.uhci != nil && d.pc.uhci.devices[1].Configured())
 		return nil
 	})
 	return active, err
@@ -320,7 +320,7 @@ func (d *driver) Input(ctx context.Context, input vmm.Input) error {
 			return d.call(ctx, func() error {
 				d.pc.invalidateRewind()
 				if d.pc.uhci != nil {
-					return d.pc.uhci.devices[1].point(uint16(input.X), uint16(input.Y), buttons, input.Wheel)
+					return d.pc.uhci.devices[1].Point(uint16(input.X), uint16(input.Y), buttons, input.Wheel)
 				}
 				return d.pc.input.pointer(uint32(input.X*65535/32767), uint32(input.Y*65535/32767), buttons, int32(input.Wheel))
 			})

@@ -12,6 +12,7 @@ type BusError struct {
 	Address           uint32
 	FunctionCode      uint8
 	Read, Instruction bool
+	Translation       bool
 	Size              int
 	Output            uint16
 }
@@ -20,15 +21,26 @@ func (e *BusError) Error() string {
 	return fmt.Sprintf("m68010: bus error at %#x FC %d", e.Address, e.FunctionCode)
 }
 
-// busException stacks the MC68010 format-8 frame and dispatches vector 2.
+// busException stacks the processor's bus fault frame and dispatches vector 2.
 // The emulator has no instruction prefetch queue. The saved PC identifies
 // the instruction at which execution can restart.
 func (c *CPU) busException(m cpu.Memory, fault *BusError) error {
+	if c.m040 {
+		return c.accessError040(m, fault)
+	}
 	if c.m020 {
-		var frame [32]byte
+		var storage [92]byte
+		frame := storage[:32]
+		format := uint16(0xa008)
+		// A data access faults in the middle of an instruction. The 68020
+		// saves the long format B frame in that case (MC68020UM table 6-5).
+		if !fault.Instruction {
+			frame = storage[:]
+			format = 0xb008
+		}
 		binary.BigEndian.PutUint16(frame[:], c.sr)
 		binary.BigEndian.PutUint32(frame[2:], c.pc)
-		binary.BigEndian.PutUint16(frame[6:], 0xa008)
+		binary.BigEndian.PutUint16(frame[6:], format)
 		ssw := uint16(fault.FunctionCode)
 		if fault.Instruction {
 			ssw |= 0x5000
@@ -50,8 +62,8 @@ func (c *CPU) busException(m cpu.Memory, fault *BusError) error {
 		if bus, ok := m.(interface{ SetSupervisor(bool) }); ok {
 			bus.SetSupervisor(true)
 		}
-		sp := c.a[7] - 32
-		if err := m.WriteMemory(uint64(sp), frame[:]); err != nil {
+		sp := c.a[7] - uint32(len(frame))
+		if err := m.WriteMemory(uint64(sp), frame); err != nil {
 			return fmt.Errorf("m68020: double fault stacking %v: %w", fault, err)
 		}
 		c.a[7] = sp
@@ -100,13 +112,65 @@ func (c *CPU) busException(m cpu.Memory, fault *BusError) error {
 	return nil
 }
 
+// accessError040 stacks the format-7 access-error frame. Writes made by this
+// core complete on the physical bus, so there are no deferred cache writes.
+func (c *CPU) accessError040(m cpu.Memory, fault *BusError) error {
+	var frame [60]byte
+	be := binary.BigEndian
+	be.PutUint16(frame[:], c.sr)
+	be.PutUint32(frame[2:], c.pc)
+	be.PutUint16(frame[6:], 0x7008)
+	be.PutUint32(frame[8:], fault.Address)
+	ssw := uint16(fault.FunctionCode) & 7
+	if fault.Read {
+		ssw |= 0x0100
+	}
+	if fault.Translation {
+		ssw |= 0x0400
+	}
+	switch fault.Size {
+	case 1:
+		ssw |= 0x0020
+	case 2:
+		ssw |= 0x0040
+	case 16:
+		ssw |= 0x0060
+	}
+	be.PutUint16(frame[12:], ssw)
+	be.PutUint32(frame[20:], fault.Address)
+	c.setStatus(c.sr&^0xc000 | 0x2000)
+	if bus, ok := m.(interface{ SetSupervisor(bool) }); ok {
+		bus.SetSupervisor(true)
+	}
+	sp := c.a[7] - uint32(len(frame))
+	if err := m.WriteMemory(uint64(sp), frame[:]); err != nil {
+		return fmt.Errorf("m68040: double fault stacking %v: %w", fault, err)
+	}
+	c.a[7] = sp
+	if err := c.read(m, c.vbr+8, frame[:4], cpu.Read); err != nil {
+		return fmt.Errorf("m68040: access error vector fetch: %w", err)
+	}
+	c.pc = be.Uint32(frame[:4])
+	return nil
+}
+
 // shortException delivers a format-zero exception, switching to the supervisor
 // stack before the frame write. Autovectored interrupts use vectors 25..31.
 func (c *CPU) shortException(m cpu.Memory, vector uint16, pc uint32, level uint8) error {
 	var frame [8]byte
-	binary.BigEndian.PutUint16(frame[:], c.sr)
+	return c.stackException(m, frame[:], vector, pc, 0, level)
+}
+
+func (c *CPU) instructionException(m cpu.Memory, vector uint16, next uint32) error {
+	var frame [12]byte
+	binary.BigEndian.PutUint32(frame[8:], c.pc)
+	return c.stackException(m, frame[:], vector, next, 0x2000, 0)
+}
+
+func (c *CPU) stackException(m cpu.Memory, frame []byte, vector uint16, pc uint32, format uint16, level uint8) error {
+	binary.BigEndian.PutUint16(frame, c.sr)
 	binary.BigEndian.PutUint32(frame[2:], pc)
-	binary.BigEndian.PutUint16(frame[6:], vector*4)
+	binary.BigEndian.PutUint16(frame[6:], format|vector*4)
 	status := c.sr&^0x8000 | 0x2000
 	if level != 0 {
 		status = status&^0x0700 | uint16(level)<<8
@@ -115,8 +179,8 @@ func (c *CPU) shortException(m cpu.Memory, vector uint16, pc uint32, level uint8
 	if bus, ok := m.(interface{ SetSupervisor(bool) }); ok {
 		bus.SetSupervisor(true)
 	}
-	sp := c.a[7] - 8
-	if err := m.WriteMemory(uint64(sp), frame[:]); err != nil {
+	sp := c.a[7] - uint32(len(frame))
+	if err := m.WriteMemory(uint64(sp), frame); err != nil {
 		return fmt.Errorf("m68010: stacking exception %d: %w", vector, err)
 	}
 	c.a[7] = sp
@@ -138,11 +202,32 @@ func (c *CPU) returnException(m cpu.Memory) error {
 	switch format := frame[6] >> 4; format {
 	case 0:
 		c.a[7] += 8
-	case 10:
+	case 2:
 		if !c.m020 {
-			return fmt.Errorf("m68010: invalid format A")
+			return fmt.Errorf("m68010: invalid format-2 frame")
 		}
-		c.a[7] += 32
+		c.a[7] += 12
+	case 7:
+		if !c.m040 {
+			return fmt.Errorf("%s: invalid format-7 frame", c.Architecture().Name)
+		}
+		var tail [52]byte
+		if err := c.read(m, c.a[7]+8, tail[:], cpu.Read); err != nil {
+			return err
+		}
+		if tail[7]&0x80 != 0 || tail[9]&0x80 != 0 || tail[11]&0x80 != 0 {
+			return fmt.Errorf("m68040: pending writes in access-error frame")
+		}
+		c.a[7] += 60
+	case 10, 11:
+		if !c.m020 {
+			return fmt.Errorf("m68010: invalid format %X", format)
+		}
+		if format == 10 {
+			c.a[7] += 32
+		} else {
+			c.a[7] += 92
+		}
 	case 8:
 		var tail [50]byte
 		if err := c.read(m, c.a[7]+8, tail[:], cpu.Read); err != nil {

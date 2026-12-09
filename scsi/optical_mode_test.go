@@ -5,6 +5,29 @@ import (
 	"testing"
 )
 
+func TestCDROMSpeedSelection(t *testing.T) {
+	d, err := NewCDROM(make(disc, 2048))
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := []byte{0x1a, 8, 0x2a, 0, 26, 0}
+	command := []byte{0xbb, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	for _, want := range []uint16{352, cdMaxReadSpeed} {
+		requested := want
+		if want == cdMaxReadSpeed {
+			requested = 0xffff
+		}
+		binary.BigEndian.PutUint16(command[2:], requested)
+		if result, err := d.Execute(command); err != nil || result.Status != 0 {
+			t.Fatalf("SET CD SPEED(%d): %+v, %v", requested, result, err)
+		}
+		result, err := d.Execute(query)
+		if err != nil || result.Status != 0 || len(result.Data) != 26 || binary.BigEndian.Uint16(result.Data[18:]) != want {
+			t.Fatalf("CD speed response for %d: %+v, %v", requested, result, err)
+		}
+	}
+}
+
 func TestOpticalModeSenseParametersAndMasks(t *testing.T) {
 	d, err := NewOptical(make(disc, 2048))
 	if err != nil {

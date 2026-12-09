@@ -8,10 +8,13 @@ import (
 	"github.com/tinyrange/trex/emulator/cpu"
 )
 
-// CPU executes the 68010 and 68020 instruction sets used by Sun workstations.
+// CPU executes Motorola 68010, 68020 and 68040 instructions.
 // Privilege transitions and exception delivery require a machine environment.
 type CPU struct {
 	m020                    bool
+	m040                    bool
+	mmu                     mmu040
+	fpu                     m68881State
 	stopped                 bool
 	cacr                    uint32
 	d, a                    [8]uint32
@@ -22,7 +25,13 @@ type CPU struct {
 
 func New() *CPU      { return &CPU{sr: 0x2700} }
 func New68020() *CPU { return &CPU{sr: 0x2700, m020: true} }
+func New68040() *CPU {
+	return &CPU{sr: 0x2700, m020: true, m040: true, fpu: m68881State{present: true}}
+}
 func (c *CPU) Architecture() cpu.Architecture {
+	if c.m040 {
+		return cpu.Architecture{Name: "m68040", PointerSize: 4}
+	}
 	if c.m020 {
 		return cpu.Architecture{Name: "m68020", PointerSize: 4}
 	}
@@ -141,12 +150,16 @@ func (c *CPU) condition(code uint16) bool {
 }
 
 func (c *CPU) Step(m cpu.Memory) (cpu.Effect, error) {
-	if board, ok := m.(interface{ InstructionBoundary() uint8 }); ok {
+	physical := m
+	if c.m040 && c.mmu.active() {
+		m = translated040{physical: m, cpu: c}
+	}
+	if board, ok := physical.(interface{ InstructionBoundary() uint8 }); ok {
 		level := board.InstructionBoundary()
 		if level > uint8(c.sr>>8&7) {
 			c.stopped = false
 			vector := 24 + uint16(level)
-			if bus, ok := m.(interface{ InterruptVector(uint8) uint16 }); ok {
+			if bus, ok := physical.(interface{ InterruptVector(uint8) uint16 }); ok {
 				vector = bus.InterruptVector(level)
 			}
 			return cpu.Continue, c.shortException(m, vector, c.pc, level)
@@ -216,6 +229,25 @@ func (c *CPU) step(m cpu.Memory) (cpu.Effect, error) {
 			value = c.sr&^0x1f | value&0x1f
 		}
 		c.setStatus(value)
+	case c.m040 && op&0xffe0 == 0xf500: // PFLUSH on a core without translation caches.
+		if c.sr&0x2000 == 0 {
+			return cpu.Continue, c.shortException(m, 8, c.pc, 0)
+		}
+	case c.m040 && op&0xffd8 == 0xf548: // PTESTR/PTESTW
+		if c.sr&0x2000 == 0 {
+			return cpu.Continue, c.shortException(m, 8, c.pc, 0)
+		}
+		c.testTranslation040(m, c.a[src], op&0x20 != 0)
+	case c.m040 && op&0xff00 == 0xf400 && op&0x18 != 0: // CINV/CPUSH on a cacheless core.
+		if c.sr&0x2000 == 0 {
+			return cpu.Continue, c.shortException(m, 8, c.pc, 0)
+		}
+	case c.m040 && (op&0xffe0 == 0xf600 || op&0xfff8 == 0xf620):
+		return cpu.Continue, c.move16(m, op, &next, extension)
+	case c.fpu.present && op&0xfe00 == 0xf200:
+		if err := c.coprocessor(m, op, &next, extension); err != nil {
+			return cpu.Continue, err
+		}
 	case op>>12 == 15: // absent coprocessor (line-F emulator exception)
 		return cpu.Continue, c.shortException(m, 11, c.pc, 0)
 	case op>>12 == 10:
@@ -257,6 +289,14 @@ func (c *CPU) step(m cpu.Memory) (cpu.Effect, error) {
 		}
 		c.setStatus(uint16(word))
 		c.stopped = true
+	case op == 0x4e70: // RESET asserts the peripheral reset line.
+		if c.sr&0x2000 == 0 {
+			return cpu.Continue, c.shortException(m, 8, c.pc, 0)
+		}
+		c.fpu.initialized = false
+		if board, ok := m.(interface{ ResetPeripherals() }); ok {
+			board.ResetPeripherals()
+		}
 	case op == 0x4e71: // NOP
 	case op&0xfff0 == 0x4e60: // MOVE An,USP or MOVE USP,An
 		if c.sr&0x2000 == 0 {
@@ -266,6 +306,39 @@ func (c *CPU) step(m cpu.Memory) (cpu.Effect, error) {
 			c.usp = c.a[src]
 		} else {
 			c.a[src] = c.usp
+		}
+	case op&0xf138 == 0x0108: // MOVEP transfers across alternate byte lanes.
+		displacement, err := extension(2)
+		if err != nil {
+			return cpu.Continue, err
+		}
+		address := c.a[src] + uint32(int16(displacement))
+		size := 2
+		if op&0x40 != 0 {
+			size = 4
+		}
+		binary.BigEndian.PutUint32(buf[:], c.d[dst])
+		if op&0x80 != 0 {
+			for i := range size {
+				if err := m.WriteMemory(uint64(address+uint32(2*i)), buf[4-size+i:5-size+i]); err != nil {
+					return cpu.Continue, err
+				}
+			}
+		} else {
+			for i := range size {
+				if err := c.read(m, address+uint32(2*i), buf[4-size+i:5-size+i], cpu.Read); err != nil {
+					return cpu.Continue, err
+				}
+			}
+			c.d[dst] = binary.BigEndian.Uint32(buf[:])
+		}
+	case c.m020 && (op == 0x0cfc || op == 0x0efc): // CAS2
+		if err := c.compareAndSwapPair(m, op, extension); err != nil {
+			return cpu.Continue, err
+		}
+	case c.m020 && op&0xf9c0 == 0x08c0 && op&0x600 != 0 && op&0x3f != 0x3c: // CAS
+		if err := c.compareAndSwap(m, op, &next, extension); err != nil {
+			return cpu.Continue, err
 		}
 	case (op>>8 == 0 || op>>8 == 2 || op>>8 == 4 || op>>8 == 6 || op>>8 == 10) && op&0xc0 != 0xc0 && op&0x3f != 0x3c:
 		size := 1 << (op >> 6 & 3)
@@ -284,6 +357,26 @@ func (c *CPU) step(m cpu.Memory) (cpu.Effect, error) {
 	case c.m020 && op&0xfff8 == 0x49c0: // EXTB.L
 		c.d[src] = uint32(int8(c.d[src]))
 		c.nz(c.d[src])
+	case op&0xf1c0 == 0x4180 || c.m020 && op&0xf1c0 == 0x4100: // CHK
+		size := 2
+		if op&0x80 == 0 {
+			size = 4
+		}
+		bound, err := c.sourceOperand(m, &c.a, op>>3&7, src, size, &next, extension)
+		if err != nil {
+			return cpu.Continue, err
+		}
+		value := c.d[dst]
+		if size == 2 {
+			bound, value = uint32(int16(bound)), uint32(int16(value))
+		}
+		if int32(value) < 0 || int32(value) > int32(bound) {
+			c.sr = c.sr&^8 | uint16(value>>31)<<3
+			if c.m020 {
+				return cpu.Continue, c.instructionException(m, 6, next)
+			}
+			return cpu.Continue, c.shortException(m, 6, next, 0)
+		}
 	case op&0xf1c0 == 0x41c0 || op&0xffc0 == 0x4e80 || op&0xffc0 == 0x4ec0 || op&0xffc0 == 0x4840 && op&0x38 != 0:
 		mode := op >> 3 & 7
 		if mode != 2 && mode < 5 {
@@ -317,8 +410,12 @@ func (c *CPU) step(m cpu.Memory) (cpu.Effect, error) {
 		if err := c.moves(m, op, &next, extension); err != nil {
 			return cpu.Continue, err
 		}
-	case op&0xfff8 == 0x4e50: // LINK.W An,#disp
-		v, err := extension(2)
+	case op&0xfff8 == 0x4e50 || c.m020 && op&0xfff8 == 0x4808: // LINK An,#disp
+		size := 2
+		if op&0xfff8 == 0x4808 {
+			size = 4
+		}
+		v, err := extension(size)
 		if err != nil {
 			return cpu.Continue, err
 		}
@@ -327,7 +424,10 @@ func (c *CPU) step(m cpu.Memory) (cpu.Effect, error) {
 			return cpu.Continue, err
 		}
 		c.a[src] = frame
-		c.a[7] = frame + uint32(int16(v))
+		if size == 2 {
+			v = uint32(int16(v))
+		}
+		c.a[7] = frame + v
 	case c.m020 && op&0xff80 == 0x4c00:
 		if err := c.longMultiplyDivide(m, op, &next, extension); err != nil {
 			return cpu.Continue, err
@@ -468,6 +568,10 @@ func (c *CPU) step(m cpu.Memory) (cpu.Effect, error) {
 		c.a[dst], c.a[src] = c.a[src], c.a[dst]
 	case op&0xf1f8 == 0xc188: // EXG Dx,Ay
 		c.d[dst], c.a[src] = c.a[src], c.d[dst]
+	case op&0xf1f0 == 0xc100 || op&0xf1f0 == 0x8100: // ABCD/SBCD
+		if err := c.decimalExtend(m, op, dst, src, &next, extension); err != nil {
+			return cpu.Continue, err
+		}
 	case op&0xf138 == 0xb108 && op&0xc0 != 0xc0: // CMPM (Am)+,(An)+
 		size := 1 << (op >> 6 & 3)
 		addresses := c.a
@@ -545,10 +649,20 @@ func (c *CPU) step(m cpu.Memory) (cpu.Effect, error) {
 			}
 			control = &c.cacr
 			mask = 3 // enable and freeze persist; clear commands self-clear
+			if c.m040 {
+				mask = 0x80008000
+			}
+		case 0x800:
+			control = &c.usp
 		case 0x801:
 			control = &c.vbr
 		default:
-			return cpu.Continue, fmt.Errorf("m68010: unsupported control register %#x", v&0xfff)
+			if c.m040 {
+				control, mask = c.mmu.control(v & 0xfff)
+			}
+			if control == nil {
+				return cpu.Continue, fmt.Errorf("%s: unsupported control register %#x", c.Architecture().Name, v&0xfff)
+			}
 		}
 		index := (v >> 12) & 7
 		general := &c.d[index]
@@ -601,6 +715,26 @@ func (c *CPU) step(m cpu.Memory) (cpu.Effect, error) {
 	case op&0xfff8 == 0x48c0: // EXT.L
 		c.d[src] = uint32(int16(c.d[src]))
 		c.nz(c.d[src])
+	case op == 0x4e74: // RTD #displacement
+		displacement, err := extension(2)
+		if err != nil {
+			return cpu.Continue, err
+		}
+		if err := c.read(m, c.a[7], buf[:], cpu.Read); err != nil {
+			return cpu.Continue, err
+		}
+		c.a[7] += 4 + uint32(int16(displacement))
+		c.pc = binary.BigEndian.Uint32(buf[:])
+		return cpu.Return, nil
+	case op == 0x4e77: // RTR restores CCR and PC without changing privilege.
+		var frame [6]byte
+		if err := c.read(m, c.a[7], frame[:], cpu.Read); err != nil {
+			return cpu.Continue, err
+		}
+		c.a[7] += 6
+		c.sr = c.sr&^0x1f | binary.BigEndian.Uint16(frame[:])&0x1f
+		c.pc = binary.BigEndian.Uint32(frame[2:])
+		return cpu.Return, nil
 	case op == 0x4e75 || op&0xfff8 == 0x4e58: // RTS, UNLK
 		addr := c.a[7]
 		if op != 0x4e75 {
@@ -676,7 +810,7 @@ func (c *CPU) step(m cpu.Memory) (cpu.Effect, error) {
 			next = base + uint32(int16(v))
 		}
 	default:
-		return cpu.Continue, fmt.Errorf("m68010: unsupported opcode %#04x at %#x", op, c.pc)
+		return cpu.Continue, fmt.Errorf("%s: unsupported opcode %#04x at %#x", c.Architecture().Name, op, c.pc)
 	}
 	c.pc = next
 	return cpu.Continue, nil

@@ -395,6 +395,38 @@ func TestJITMatchesInterpreter(t *testing.T) {
 	}
 }
 
+func TestJITBranchLinkUsesCurrentEffectiveAddress(t *testing.T) {
+	m := NewMachine(Config{Memory: 1 << 20})
+	if !m.SetJIT(true) {
+		t.Skip("no native JIT on this host")
+	}
+	m.IdentitySegments = true
+	c := m.CPUs[0]
+	c.MSR = MSRSF | MSRIR | MSRDR
+	for i, word := range []uint32{
+		0x429f0005, // bcl 20,31,.+4
+		0x7c6802a6, // mflr r3
+		0x48000000, // b .
+	} {
+		binary.BigEndian.PutUint32(m.Mem[0x1000+i*4:], word)
+	}
+	for _, address := range []uint64{0x2000, 0x5000} {
+		if err := m.MapPage(0, 0, address, 12, PTE{Real: 0x1000, Execute: true}); err != nil {
+			t.Fatal(err)
+		}
+		c.PC = address
+		if stop, err := m.Run(3); err != nil || stop.Kind != "budget" {
+			t.Fatalf("execution at %#x stopped: %v, %v", address, stop, err)
+		}
+		if c.PC != address+8 || c.LR != address+4 || c.GPR[3] != address+4 {
+			t.Fatalf("execution at %#x ended with PC=%#x, LR=%#x and r3=%#x", address, c.PC, c.LR, c.GPR[3])
+		}
+	}
+	if m.JITStats().NativeInstructions != 6 {
+		t.Fatal("the test did not execute both mappings natively")
+	}
+}
+
 // TestJITSelfModifyingCode stores over an instruction that has already been
 // compiled; the next execution must see the new instruction.
 func TestJITSelfModifyingCode(t *testing.T) {
