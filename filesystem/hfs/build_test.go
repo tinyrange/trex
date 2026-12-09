@@ -3,12 +3,72 @@ package hfs
 import (
 	"bytes"
 	"fmt"
+	"io"
+	"testing"
+
 	"github.com/tinyrange/trex/filesystem/unixfs"
 	"github.com/tinyrange/trex/storage"
 	starfile "github.com/tinyrange/trex/storage/star"
-	"io"
-	"testing"
 )
+
+func TestBuildHFSPlusBlessedCatalog(t *testing.T) {
+	const dir = "System/Library/CoreServices"
+	options := BuildOptions{Size: 16 << 20, Label: "Mac OS X", HFSPlus: true, BlessedPath: dir}
+	entries := []BuildEntry{
+		{Entry: unixfs.Entry{Path: dir + "/BootX", Mode: unixfs.Regular | 0755, Data: bytes.NewReader([]byte("boot"))}},
+		{Entry: unixfs.Entry{Path: dir + "/apple", Mode: unixfs.Regular | 0644, Data: bytes.NewReader(nil)}},
+	}
+	image, err := Build(entries, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := make([]byte, 512)
+	if _, err := image.ReadAt(header, 1024); err != nil {
+		t.Fatal(err)
+	}
+	if sig, version := be.Uint16(header), be.Uint16(header[2:]); sig != 0x482b || version != 4 {
+		t.Fatalf("volume signature/version = %#x/%d", sig, version)
+	}
+	reader := starfile.NewReader("HFS Plus startup volume", image)
+	volume, err := Open(reader, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var folderID uint32
+	for _, entry := range volume.Entries {
+		if entry.Path == "/"+dir {
+			folderID = entry.ID
+		}
+	}
+	if folderID == 0 || be.Uint32(header[80:]) != folderID || be.Uint32(header[100:]) != folderID {
+		t.Fatalf("blessing = %d/%d, folder = %d", be.Uint32(header[80:]), be.Uint32(header[100:]), folderID)
+	}
+	plus := plusReader{file: reader, block: allocationBlock, blocks: 4096}
+	catalog, err := plus.fork(4, 0, header[272:352])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	if err := leafRecords(catalog, 64, func(record []byte) error {
+		if be.Uint32(record[2:]) == folderID && be.Uint16(record[6:]) != 0 {
+			name, err := unicodeName(record[8 : 2+int(be.Uint16(record))])
+			if err != nil {
+				return err
+			}
+			names = append(names, string(name))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 2 || names[0] != "apple" || names[1] != "BootX" {
+		t.Fatalf("HFS Plus catalog order = %q", names)
+	}
+	entries[1].Path = dir + "/boot\u200cX"
+	if _, err := Build(entries, options); err == nil {
+		t.Fatal("case and ignorable-character collision was accepted")
+	}
+}
 
 func TestBuildHFSXNativeMetadataAndIndexLookup(t *testing.T) {
 	data := []byte("borrowed app payload")

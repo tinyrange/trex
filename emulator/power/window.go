@@ -44,7 +44,7 @@ func (m *Machine) realRAMAddress(address uint64) uint64 {
 			return w.Real + address - w.Effective
 		}
 	}
-	return address
+	return m.grackle.ramAddress(address, uint64(len(m.Mem)))
 }
 
 func (c *CPU) translateWindow(ea uint64, access int) (uint64, bool, error) {

@@ -2,13 +2,13 @@ package power
 
 import "encoding/binary"
 
-// walk601Page searches the two eight-entry PTE groups in guest RAM. A
+// walkClassicPage searches the two eight-entry PTE groups in guest RAM. A
 // debugger translation leaves the hardware reference and change bits alone.
-func (c *CPU) walk601Page(ea uint64, access int, update bool) (uint64, bool, error) {
+func (c *CPU) walkClassicPage(ea uint64, access int, update bool) (uint64, bool, error) {
 	sr := c.segmentRegisters[(ea>>28)&15]
 	// On the 601, the memory-forced direct-store BUID substitutes the
 	// segment register's low nibble for the high nibble of the address.
-	if sr>>31 != 0 && (sr>>20)&0x1ff == 0x7f && access != accessExec {
+	if c.m.cfg.PVR>>16 == 1 && sr>>31 != 0 && (sr>>20)&0x1ff == 0x7f && access != accessExec {
 		return uint64(sr&15)<<28 | ea&0xfffffff, true, nil
 	}
 	if sr>>31 != 0 {
@@ -24,7 +24,7 @@ func (c *CPU) walk601Page(ea uint64, access int, update bool) (uint64, bool, err
 	}
 	key := sr >> keyBit & 1
 	for secondary := uint64(0); secondary < 2; secondary++ {
-		group := (sdr1 & 0xffff0000) | ((hash & mask) << 6)
+		group := c.m.realRAMAddress((sdr1 & 0xffff0000) | ((hash & mask) << 6))
 		if group+64 > uint64(len(c.m.Mem)) {
 			break
 		}

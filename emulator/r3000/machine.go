@@ -12,6 +12,7 @@ import (
 
 	"github.com/tinyrange/trex/block"
 	"github.com/tinyrange/trex/channel"
+	"github.com/tinyrange/trex/emulator/dp83932"
 	"github.com/tinyrange/trex/emulator/i82077"
 	"github.com/tinyrange/trex/storage"
 	"github.com/tinyrange/trex/vmm/ethernet"
@@ -63,7 +64,7 @@ type Machine struct {
 	floppy                              i82077.Controller
 	parallelData, parallelControl       byte
 	rtc                                 rtc
-	sonic                               sonic
+	sonic                               dp83932.Chip
 	scsi                                scsiController
 	net                                 ethernet.Endpoint
 	serverPort                          ethernet.Endpoint
@@ -109,7 +110,7 @@ func NewMachine(config Config) (*Machine, error) {
 		}
 		m.uart[i] = serialPort{guest: guest, host: host, txIRQ: true}
 	}
-	m.sonic.reset()
+	m.sonic.Reset()
 	m.scsi.reg[8] = 7
 	m.scsi.reset()
 	if config.Start.IsZero() {
@@ -332,9 +333,7 @@ func (m *Machine) updateInterrupts() {
 	if m.scsi.dmaWaiting {
 		m.scsi.transferDMA(m)
 	}
-	if m.sonic.reg[sonicCommand]&0x20 != 0 {
-		m.sonic.tick(m.cycles)
-	}
+	m.sonic.Tick(m.cycles)
 	if m.cycles&63 == 0 {
 		for i := range m.uart {
 			if m.uart[i].ier&1 != 0 {
@@ -344,7 +343,7 @@ func (m *Machine) updateInterrupts() {
 		m.mopTick()
 		if m.net != nil {
 			for frame := m.net.Receive(); frame != nil; frame = m.net.Receive() {
-				m.sonic.receive(m, frame)
+				m.sonic.Receive(m.sonicBus(), frame)
 			}
 		}
 	}
@@ -369,7 +368,7 @@ func (m *Machine) updateInterrupts() {
 }
 
 func (m *Machine) irqSource() uint32 {
-	pending := truth(m.floppy.IRQ)<<1 | truth(m.sound.irq())<<2 | truth(m.videoIRQ)<<3 | truth(m.sonic.irq())<<4 | truth(m.scsi.interrupt != 0)<<5 |
+	pending := truth(m.floppy.IRQ)<<1 | truth(m.sound.irq())<<2 | truth(m.videoIRQ)<<3 | truth(m.sonic.Interrupt())<<4 | truth(m.scsi.interrupt != 0)<<5 |
 		truth(m.keyboard.irq(false))<<6 | truth(m.keyboard.irq(true))<<7 | truth(m.uart[0].interrupt() != 1)<<8 | truth(m.uart[1].interrupt() != 1)<<9
 	active := uint16(pending) & m.irqEnable
 	if active == 0 {
@@ -383,7 +382,7 @@ func (m *Machine) mmio(address, size, value uint32, write bool) (uint32, bool) {
 	case inRange(address, size, 0x80000000, 0x1000):
 		return m.boardIO(address-0x80000000, size, value, write)
 	case inRange(address, size, 0x80001000, 0x1000):
-		return m.sonic.access(m, address-0x80001000, size, value, write)
+		return m.sonicAccess(address-0x80001000, size, value, write)
 	case inRange(address, size, 0x80002000, 16):
 		return m.scsi.access(m, address-0x80002000, size, value, write)
 	case inRange(address, size, 0x80003000, 8) && size == 1:

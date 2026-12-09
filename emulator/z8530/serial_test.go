@@ -59,3 +59,32 @@ func TestReceiveIsBounded(t *testing.T) {
 		t.Fatalf("queued %d characters, want %d", len(s.channel[1].rx), receiveLimit)
 	}
 }
+
+func TestDisconnectedSDLCSignalsAbortAndTransmitUnderrun(t *testing.T) {
+	var s Port
+	s.SetDisconnected()
+	access(t, &s, 0, 4, 0x20, true)
+	access(t, &s, 0, 3, 0xdd, true)
+	access(t, &s, 0, 15, 0x80, true)
+	access(t, &s, 0, 1, 1, true)
+	access(t, &s, 0, 9, 0x0a, true)
+	for range 6 {
+		s.ClockDisconnectedSDLC()
+	}
+	if s.Interrupt() {
+		t.Fatal("an idle mark shorter than seven bits triggered an abort")
+	}
+	s.ClockDisconnectedSDLC()
+	if !s.Interrupt() || access(t, &s, 0, 0, 0, false)&0x90 != 0x90 {
+		t.Fatal("seven marks did not set the abort and hunt flags and interrupt")
+	}
+	access(t, &s, 0, 0, 0x10, true)
+	access(t, &s, 0, 0, 0xc0, true)
+	if s.Interrupt() || access(t, &s, 0, 0, 0, false)&0x40 != 0 {
+		t.Fatal("WR0 did not reset the interrupt and underrun latches")
+	}
+	s.ClockDisconnectedSDLC()
+	if access(t, &s, 0, 0, 0, false)&0x40 == 0 {
+		t.Fatal("empty serial transmitter did not report an underrun")
+	}
+}

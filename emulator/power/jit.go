@@ -11,9 +11,10 @@ import (
 // (a side exit) before any instruction it cannot complete natively, such as
 // a TLB miss, a store to a code page or an instruction it does not compile,
 // which the interpreter then executes. Blocks never cross a 4 KiB page,
-// so a block is keyed by the real address of its first instruction and the
-// MSR bits it was compiled under. Stores to a real page holding blocks
-// discard them before the stored bytes can execute.
+// so a block is keyed by its real and effective start addresses and the MSR
+// bits it was compiled under. Native branches and link-register updates use
+// effective addresses. Stores to a real page holding blocks discard them
+// before the stored bytes can execute.
 //
 // Blocks jump directly to blocks in their own page (patched in as targets
 // are compiled; they die together), and through a per-CPU cache validated
@@ -28,12 +29,11 @@ import (
 type jitBlock struct {
 	code  uintptr // native entry, 0 for an instruction the JIT leaves to the interpreter
 	n     uint64  // instructions retired when the block runs to its end
-	real  uint64
-	mode  uint64
+	key   jitKey
 	alive bool
 }
 
-type jitKey struct{ real, mode uint64 }
+type jitKey struct{ ea, real, mode uint64 }
 
 // jitState is a machine's code cache.
 type jitState struct {
@@ -249,9 +249,8 @@ func (m *Machine) jitInvalidate(r uint64, n int) {
 		for _, b := range j.pages[p] {
 			if b.alive {
 				b.alive = false
-				k := jitKey{b.real, b.mode}
-				if j.blocks[k] == b {
-					delete(j.blocks, k)
+				if j.blocks[b.key] == b {
+					delete(j.blocks, b.key)
 				}
 				j.stats.Invalidated++
 			}
@@ -331,7 +330,7 @@ func (c *CPU) jitLookup() *jitCacheEntry {
 		return nil
 	}
 	j := m.jit
-	k := jitKey{real, mode}
+	k := jitKey{ea: ea, real: real, mode: mode}
 	b := j.blocks[k]
 	if len(m.Breakpoints) != 0 && m.breakpointInPage(ea) {
 		// Shared blocks chain within their page without dispatcher
@@ -344,7 +343,7 @@ func (c *CPU) jitLookup() *jitCacheEntry {
 	if b == nil {
 		return nil
 	}
-	shared := b.code != 0 && j.blocks[jitKey{real, mode}] == b
+	shared := b.code != 0 && j.blocks[k] == b
 	*e = jitCacheEntry{ea: ea, mode: mode, gen: gen, slot: slot, slotVer: m.slotVersion(slot), blk: b,
 		brk: len(m.Breakpoints) != 0 && m.Breakpoints[ea], shared: shared, real: real}
 	if shared {
@@ -353,14 +352,14 @@ func (c *CPU) jitLookup() *jitCacheEntry {
 	return e
 }
 
-// jitBuild compiles a block. Shared blocks are found again by real address
-// and chain to shared blocks in their page; a private block (for an alias
-// whose page holds a breakpoint) leaves every direct branch to the
-// dispatcher.
+// jitBuild compiles a block. Shared blocks are found again by their mapping
+// and chain to blocks in the same effective page. A private block on a page
+// with a breakpoint leaves every direct branch to the dispatcher.
 func (m *Machine) jitBuild(ea, real, mode uint64, shared bool) *jitBlock {
 	j := m.jit
 	code, n, sites := m.jitCompile(ea, real, mode, shared)
-	b := &jitBlock{n: uint64(n), real: real, mode: mode, alive: true}
+	k := jitKey{ea: ea, real: real, mode: mode}
+	b := &jitBlock{n: uint64(n), key: k, alive: true}
 	if n > 0 {
 		entry, ok := j.code.add(code)
 		if !ok {
@@ -373,11 +372,10 @@ func (m *Machine) jitBuild(ea, real, mode uint64, shared bool) *jitBlock {
 	}
 	p := real >> 12
 	if shared {
-		k := jitKey{real, mode}
 		j.blocks[k] = b
 		for _, s := range sites {
 			site := b.code + uintptr(s.off)
-			tk := jitKey{real&^0xfff | s.target&0xfff, mode}
+			tk := jitKey{ea: s.target, real: real&^0xfff | s.target&0xfff, mode: mode}
 			if t := j.blocks[tk]; t != nil && t.alive && t.code != 0 {
 				j.code.patch(site, t.code)
 			} else {

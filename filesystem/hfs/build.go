@@ -26,8 +26,10 @@ type BuildEntry struct {
 	OwnerFlags, AdminFlags byte
 }
 type BuildOptions struct {
-	Size  int64
-	Label string
+	Size        int64
+	Label       string
+	HFSPlus     bool
+	BlessedPath string
 }
 
 const allocationBlock = 4096
@@ -109,6 +111,10 @@ type buildTreeNode struct {
 // buildTree builds actual index levels and linked leaves, with free nodes for
 // guest growth. All metadata allocations are bounded independently of disk size.
 func buildTree(records []treeRecord, maxKey uint16, compare byte) ([]byte, error) {
+	return buildCatalogTree(records, maxKey, compare, treeNodeSize, 6)
+}
+
+func buildCatalogTree(records []treeRecord, maxKey uint16, compare byte, nodeSize int, attributes uint32) ([]byte, error) {
 	nodes := []buildTreeNode{{kind: 1}}
 	pack := func(rows []treeRecord, kind, height byte) ([]buildTreeNode, error) {
 		var out []buildTreeNode
@@ -119,10 +125,10 @@ func buildTree(records []treeRecord, maxKey uint16, compare byte) ([]byte, error
 			if need&1 != 0 {
 				need++
 			}
-			if need+14+4 > treeNodeSize {
-				return nil, fmt.Errorf("hfsx: B-tree record too large")
+			if need+14+4 > nodeSize {
+				return nil, fmt.Errorf("hfs: B-tree record too large")
 			}
-			if used+need+2*(len(n.records)+2) > treeNodeSize {
+			if used+need+2*(len(n.records)+2) > nodeSize {
 				out = append(out, n)
 				n = buildTreeNode{kind: kind, height: height}
 				used = 14
@@ -160,10 +166,18 @@ func buildTree(records []treeRecord, maxKey uint16, compare byte) ([]byte, error
 		for _, n := range level {
 			child := make([]byte, 4)
 			be.PutUint32(child, n.id)
-			indices = append(indices, treeRecord{n.records[0].key, child})
+			key := n.records[0].key
+			if attributes == 0 {
+				// Classic HFS uses fixed-length index keys, even when leaf keys vary.
+				fixed := make([]byte, (int(maxKey)+2)&^1)
+				copy(fixed, key)
+				fixed[0] = byte(maxKey)
+				key = fixed
+			}
+			indices = append(indices, treeRecord{key, child})
 		}
 		if depth >= 16 {
-			return nil, fmt.Errorf("hfsx: B-tree depth exceeded")
+			return nil, fmt.Errorf("hfs: B-tree depth exceeded")
 		}
 		level, err = pack(indices, 0, depth+1)
 		if err != nil {
@@ -171,27 +185,27 @@ func buildTree(records []treeRecord, maxKey uint16, compare byte) ([]byte, error
 		}
 	}
 	// A single header map describes this deliberately bounded tree (no map nodes).
-	mapSize := treeNodeSize - 14 - 106 - 128 - 8
-	limit := min(mapSize*8, (256<<20)/treeNodeSize)
+	mapSize := nodeSize - 14 - 106 - 128 - 8
+	limit := min(mapSize*8, (256<<20)/nodeSize)
 	// Prefer 100% spare nodes for guest growth, but do not reject a valid
 	// populated catalog solely because that optional reserve exceeds the
 	// metadata ceiling. Keep at least eight free nodes and the same ceiling.
 	if len(nodes) > limit-8 {
-		return nil, fmt.Errorf("hfsx: B-tree metadata limit: %d used nodes plus growth reserve", len(nodes))
+		return nil, fmt.Errorf("hfs: B-tree metadata limit: %d used nodes plus growth reserve", len(nodes))
 	}
 	total := min(max(8, len(nodes)*2), limit)
-	out := make([]byte, total*treeNodeSize)
+	out := make([]byte, total*nodeSize)
 	write := func(id uint32, kind, height byte, rows [][]byte) {
-		n := out[int(id)*treeNodeSize : (int(id)+1)*treeNodeSize]
+		n := out[int(id)*nodeSize : (int(id)+1)*nodeSize]
 		n[8], n[9] = kind, height
 		be.PutUint16(n[10:], uint16(len(rows)))
 		pos := 14
 		for i, r := range rows {
-			be.PutUint16(n[treeNodeSize-2*(i+1):], uint16(pos))
+			be.PutUint16(n[nodeSize-2*(i+1):], uint16(pos))
 			copy(n[pos:], r)
 			pos += (len(r) + 1) &^ 1
 		}
-		be.PutUint16(n[treeNodeSize-2*(len(rows)+1):], uint16(pos))
+		be.PutUint16(n[nodeSize-2*(len(rows)+1):], uint16(pos))
 	}
 	header := make([]byte, 106)
 	be.PutUint16(header, uint16(depth))
@@ -199,13 +213,15 @@ func buildTree(records []treeRecord, maxKey uint16, compare byte) ([]byte, error
 	be.PutUint32(header[6:], uint32(len(records)))
 	be.PutUint32(header[10:], first)
 	be.PutUint32(header[14:], last)
-	be.PutUint16(header[18:], treeNodeSize)
+	be.PutUint16(header[18:], uint16(nodeSize))
 	be.PutUint16(header[20:], maxKey)
 	be.PutUint32(header[22:], uint32(total))
 	be.PutUint32(header[26:], uint32(total-len(nodes)))
-	be.PutUint32(header[32:], treeNodeSize*8)
+	if attributes != 0 {
+		be.PutUint32(header[32:], uint32(nodeSize*8))
+	}
 	header[37] = compare
-	be.PutUint32(header[38:], 6) // big keys, variable index keys.
+	be.PutUint32(header[38:], attributes)
 	bitmap := make([]byte, mapSize)
 	for i := range nodes {
 		bitmap[i/8] |= 0x80 >> uint(i%8)
@@ -219,16 +235,17 @@ func buildTree(records []treeRecord, maxKey uint16, compare byte) ([]byte, error
 		write(n.id, n.kind, n.height, rows)
 		// Sibling links at every level; leaves are also traversable without indexes.
 		if n.id > 1 && nodes[n.id-1].height == n.height {
-			be.PutUint32(out[int(n.id)*treeNodeSize+4:], n.id-1)
+			be.PutUint32(out[int(n.id)*nodeSize+4:], n.id-1)
 		}
 		if int(n.id)+1 < len(nodes) && nodes[n.id+1].height == n.height {
-			be.PutUint32(out[int(n.id)*treeNodeSize:], n.id+1)
+			be.PutUint32(out[int(n.id)*nodeSize:], n.id+1)
 		}
 	}
 	return out, nil
 }
 
-// Build creates an unjournaled, case-sensitive HFSX volume (HFS+ generation 5).
+// Build creates an unjournaled HFS volume. It defaults to case-sensitive HFSX
+// (version 5), and HFSPlus selects the older case-folded catalog (version 4).
 // It does not create partitions, execute mkfs or modify borrowed payloads.
 // Regular-file hardlinks use the TN1150 private inode directory and hlnk/hfs+
 // catalog aliases; directory hardlinks and journaling are not constructed.
@@ -486,21 +503,27 @@ func Build(input []BuildEntry, options BuildOptions) (storage.Reader, error) {
 		}
 		catalog = append(catalog, treeRecord{catalogKey(id, nil), thread})
 	}
-	// Length fields must not participate in key comparison: parentID, then name
-	// code units, ignoring the UTF-16 name length prefix.
-	sort.Slice(catalog, func(i, j int) bool {
-		a, c := catalog[i].key, catalog[j].key
-		if be.Uint32(a[2:]) != be.Uint32(c[2:]) {
-			return be.Uint32(a[2:]) < be.Uint32(c[2:])
+	compare := bytes.Compare
+	keyCompareType := byte(0xbc) // HFSX binary comparison.
+	if options.HFSPlus {
+		compare = comparePlusNames
+		keyCompareType = 0xcf
+	}
+	// Compare parent IDs first. The key length and name length are structural.
+	compareKey := func(a, c []byte) int {
+		if parent := bytes.Compare(a[2:6], c[2:6]); parent != 0 {
+			return parent
 		}
-		return bytes.Compare(a[8:], c[8:]) < 0
-	})
+		return compare(a[8:], c[8:])
+	}
+	sort.Slice(catalog, func(i, j int) bool { return compareKey(catalog[i].key, catalog[j].key) < 0 })
 	for i := 1; i < len(catalog); i++ {
-		if bytes.Equal(catalog[i].key, catalog[i-1].key) {
-			return nil, fmt.Errorf("hfsx: duplicate decomposed catalog key")
+		if compareKey(catalog[i].key, catalog[i-1].key) == 0 {
+			name, _ := unicodeName(catalog[i].key[8:])
+			return nil, fmt.Errorf("hfs: duplicate catalog key for %q", name)
 		}
 	}
-	catData, err := buildTree(catalog, 516, 0xbc)
+	catData, err := buildTree(catalog, 516, keyCompareType)
 	if err != nil {
 		return nil, err
 	}
@@ -537,6 +560,10 @@ func Build(input []BuildEntry, options BuildOptions) (storage.Reader, error) {
 	header := make([]byte, 512)
 	be.PutUint16(header, 0x4858)
 	be.PutUint16(header[2:], 5)
+	if options.HFSPlus {
+		be.PutUint16(header, 0x482b)
+		be.PutUint16(header[2:], 4)
+	}
 	be.PutUint32(header[4:], 1<<8) // cleanly unmounted, no journal.
 	copy(header[8:], "10.0")
 	be.PutUint32(header[32:], files)
@@ -553,6 +580,14 @@ func Build(input []BuildEntry, options BuildOptions) (storage.Reader, error) {
 	date := root.Mtime + hfsEpoch
 	for _, off := range []int{16, 20, 28} {
 		be.PutUint32(header[off:], date)
+	}
+	if options.BlessedPath != "" {
+		folder, err := unixfs.Clean(options.BlessedPath)
+		if err != nil || byPath[folder].Mode&0170000 != unixfs.Directory {
+			return nil, fmt.Errorf("hfs: blessed folder %q does not exist", options.BlessedPath)
+		}
+		be.PutUint32(header[80:], ids[folder])
+		be.PutUint32(header[100:], ids[folder])
 	}
 	copy(header[112:], bitmapDesc)
 	copy(header[192:], overflowDesc)

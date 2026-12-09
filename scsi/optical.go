@@ -4,9 +4,11 @@ package scsi
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
 	"maps"
 
 	"github.com/tinyrange/trex/block"
+	"github.com/tinyrange/trex/storage"
 )
 
 // Result is a SCSI command completion. Sense contains fixed-format autosense
@@ -22,6 +24,7 @@ type Result struct {
 type Optical struct {
 	media                     block.Device
 	sectorSize                uint32 // nonzero for a SCSI CD-ROM with selectable logical blocks
+	readSpeed                 uint16 // kB/s, zero selects the CD-ROM default
 	sense                     [18]byte
 	stopped, ejected, prevent bool
 	persistentPrevent         bool
@@ -134,6 +137,28 @@ func (d *Optical) ExecuteFrom(initiator uint64, cdb []byte) (Result, error) {
 
 // ExecuteDataFrom also supplies the parameter list for data-out commands.
 func (d *Optical) ExecuteDataFrom(initiator uint64, cdb, dataOut []byte) (Result, error) {
+	return d.executeDataFrom(initiator, cdb, dataOut, nil)
+}
+
+// ExecutePhased is for transports which can deliver a single command in
+// bounded phases. A large successful READ returns a media window for the
+// transport to consume. Other commands return their usual immediate result.
+func (d *Optical) ExecutePhased(cdb []byte) (Result, storage.Reader, error) {
+	var data storage.Reader
+	result, err := d.executeDataFrom(0, cdb, nil, &data)
+	return result, data, err
+}
+
+// ReadPhase reports reads that fail after a phased READ starts as medium
+// errors and retains the sense for the following REQUEST SENSE.
+func (d *Optical) ReadPhase(source storage.Reader, data []byte, offset int64) Result {
+	if n, err := source.ReadAt(data, offset); n != len(data) || err != nil {
+		return d.check(3, 0x11, 0)
+	}
+	return Result{}
+}
+
+func (d *Optical) executeDataFrom(initiator uint64, cdb, dataOut []byte, phased *storage.Reader) (Result, error) {
 	if len(cdb) < 6 {
 		return Result{}, fmt.Errorf("scsi: truncated CDB")
 	}
@@ -232,7 +257,11 @@ func (d *Optical) ExecuteDataFrom(initiator uint64, cdb, dataOut []byte) (Result
 		b := make([]byte, 36)
 		b[0], b[1], b[2], b[3], b[4] = 5, 0x80, 5, 2, 31
 		copy(b[8:16], "TINYRNGX")
-		copy(b[16:32], "VIRTUAL DVD-ROM ")
+		if d.sectorSize != 0 {
+			copy(b[16:32], "VIRTUAL CD-ROM  ")
+		} else {
+			copy(b[16:32], "VIRTUAL DVD-ROM ")
+		}
 		copy(b[32:36], "0001")
 		return Result{Data: allocation(b, n)}, nil
 	case 0x15, 0x55:
@@ -254,6 +283,27 @@ func (d *Optical) ExecuteDataFrom(initiator uint64, cdb, dataOut []byte) (Result
 		return d.readTOC(cdb), nil
 	case 0x51:
 		return d.discInformation(cdb), nil
+	case 0xa3, 0xa4: // SEND KEY, REPORT KEY.
+		// Neither optical profile advertises the DVD CSS feature.
+		return d.check(5, 0x20, 0), nil
+	case 0xad: // READ DVD STRUCTURE.
+		if d.sectorSize != 0 {
+			return d.check(5, 0x30, 0x02), nil // Cannot read an incompatible format.
+		}
+		if cdb[7] != 1 || cdb[6] != 0 {
+			return d.check(5, 0x24, 0), nil
+		}
+		// The synthesized single-layer DVD has no copyright system or region mask.
+		return Result{Data: allocation([]byte{0, 6, 0, 0, 0, 0, 0, 0}, uint32(binary.BigEndian.Uint16(cdb[8:10])))}, nil
+	case 0xbb: // SET CD SPEED.
+		if d.sectorSize == 0 {
+			return d.check(5, 0x20, 0), nil
+		}
+		if cdb[1] > 1 || binary.BigEndian.Uint32(cdb[6:10]) != 0 || cdb[10] != 0 {
+			return d.check(5, 0x24, 0), nil
+		}
+		d.readSpeed = max(176, min(cdMaxReadSpeed, binary.BigEndian.Uint16(cdb[2:4])))
+		return Result{}, nil
 	case 0x08, 0x28, 0xa8, 0x88:
 		var lba, count uint64
 		switch cdb[0] {
@@ -279,7 +329,11 @@ func (d *Optical) ExecuteDataFrom(initiator uint64, cdb, dataOut []byte) (Result
 			return d.check(5, 0x21, 0), nil
 		}
 		if count > (1<<20)/size {
-			return Result{}, fmt.Errorf("scsi: optical transfer exceeds advertised 1MiB")
+			if phased == nil {
+				return Result{}, fmt.Errorf("scsi: optical transfer exceeds advertised 1MiB")
+			}
+			*phased = io.NewSectionReader(d.media, int64(lba*size), int64(count*size))
+			return Result{}, nil
 		}
 		data := make([]byte, count*size)
 		if len(data) > 0 {
@@ -289,6 +343,8 @@ func (d *Optical) ExecuteDataFrom(initiator uint64, cdb, dataOut []byte) (Result
 			}
 		}
 		return Result{Data: data}, nil
+	case 0xbe: // READ CD
+		return d.readCD(cdb, phased)
 	case 0x1b:
 		if cdb[4]&0xf0 != 0 {
 			return d.check(5, 0x24, 0), nil

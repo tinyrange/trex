@@ -13,7 +13,12 @@ type cpuValue struct {
 	methods map[string]starlark.Value
 }
 
-func (v *cpuValue) String() string        { return v.c.String() }
+func (v *cpuValue) String() string {
+	if v.c.m.displayOwned {
+		return "<power cpu owned by display>"
+	}
+	return v.c.String()
+}
 func (v *cpuValue) Type() string          { return "power_cpu" }
 func (v *cpuValue) Freeze()               {}
 func (v *cpuValue) Truth() starlark.Bool  { return starlark.True }
@@ -97,6 +102,9 @@ func (v *cpuValue) setField(name string, x uint64) error {
 }
 
 func (v *cpuValue) Attr(name string) (starlark.Value, error) {
+	if v.c.m.displayOwned {
+		return nil, fmt.Errorf("power: the live display owns this CPU")
+	}
 	if m, ok := v.methods[name]; ok {
 		return m, nil
 	}
@@ -123,6 +131,9 @@ func (v *cpuValue) attr(name string) (starlark.Value, error) {
 	c := v.c
 	b := func(f func(args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error)) starlark.Value {
 		return starlark.NewBuiltin(name, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if c.m.displayOwned {
+				return nil, fmt.Errorf("power: the live display owns this CPU")
+			}
 			return f(args, kwargs)
 		})
 	}

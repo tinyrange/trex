@@ -9,6 +9,42 @@ system-call, floating-point/vector-unavailable and decrementer interrupts, and
 a basic floating-point and vector load/store subset. Hypervisor state is not
 emulated; the hypervisor is supplied by the host.
 
+With `pvr=0x00080202`, the core uses the PowerPC 750's 32-bit BATs and
+guest-owned hashed page table. Thermal assist registers compare programmed
+thresholds against a fixed virtual junction temperature after the sampling
+interval and can deliver the thermal exception. `m.attach_grackle()` exposes the MPC106 PCI
+configuration windows in CHRP address map B. With `paddington=True` it also
+exposes the iMac I/O controller's PCI function, interrupt registers, SCC,
+CUDA, codec and ATA registers, alongside an ATI Rage IIc display and an
+OPTi OHCI USB controller. The Rage IIc copies clipped rectangles between
+video-memory surfaces for the Panther window server, composites its hardware cursor over
+the framebuffer and sends vertical-blank interrupts on Paddington line 22
+using the programmed CRTC and pixel clock. Paddington
+audio DMA can read and write mapped device registers using descriptor key 6.
+DMA completion remains visible in the interrupt levels register until its
+channel is acknowledged. The 750 time base and decrementer follow the iMac's
+bus clock. Pass a 512-byte
+block device as `disk` for the primary ATA drive and a 2048-byte block device
+as `cdrom` for the secondary ATAPI drive.
+Pass the monitor's 128-byte EEPROM image as `display_edid` to connect
+its display data channel.
+Pass the iMac's 5,376-byte Cuda 3.02 firmware image as `cuda_rom` to serve
+controller memory reads from its original ROM address range.
+`m.grackle_nvram()` reads the iMac's 8 KiB parameter memory. Supply those
+bytes as `nvram` when attaching a fresh board. `nvram_options` updates named
+Open Firmware variables in the saved image's CHRP common partition.
+`m.grackle_serial()` connects a memory byte channel to Paddington's
+SCC channel A for a firmware console configured to use that interface.
+`m.grackle_config(device=0)` reads PCI configuration bytes for a slot
+on bus 0, and `m.screenshot()` captures the programmed native scanout.
+`m.grackle_interrupt_state()` reads the Paddington interrupt banks, CPU
+external interrupt line, CUDA VIA interrupt state and Rage IIc interrupt control.
+`m.grackle_usb_state()` reports USB keyboard and mouse enumeration.
+`m.grackle_key(key, down)` sends a keyboard transition and
+`m.grackle_mouse(x, y, buttons=0)` sends relative mouse motion in the
+range −127 through 127 on each axis. The USB endpoints accept input
+after the guest configures them.
+
 ## Hypervisor boundary
 
 - **Hypervisor calls.** `sc 1` from supervisor state calls

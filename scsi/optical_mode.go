@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 )
 
+const cdMaxReadSpeed = 4234 // Nominal 24× CD speed in kB/s.
+
 // modeSense reports current, default or changeable optical parameters.
 func (d *Optical) modeSense(cdb []byte) Result {
 	ten := cdb[0] == 0x5a
@@ -66,7 +68,16 @@ func (d *Optical) modeSense(cdb []byte) Result {
 		p := make([]byte, 22)
 		p[0], p[1] = 0x2a, 20
 		if pc != 1 {
-			p[2] = 8    // DVD-ROM read
+			if d.sectorSize == 0 {
+				p[2] = 8 // DVD-ROM read
+			} else {
+				speed := uint16(cdMaxReadSpeed)
+				if pc == 0 && d.readSpeed != 0 {
+					speed = d.readSpeed
+				}
+				binary.BigEndian.PutUint16(p[8:], cdMaxReadSpeed)
+				binary.BigEndian.PutUint16(p[14:], speed)
+			}
 			p[6] = 0x29 // tray, eject and locking supported
 			if d.prevent {
 				p[6] |= 2

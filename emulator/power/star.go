@@ -1,18 +1,23 @@
 package power
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
-	"github.com/tinyrange/trex/block"
-	blockstar "github.com/tinyrange/trex/block/star"
-	"github.com/tinyrange/trex/boot/prep"
-	"github.com/tinyrange/trex/scsi"
-	"github.com/tinyrange/trex/vmm/ethernet"
+	"image/png"
 	"io"
 	"math/big"
 	"net"
 	"sort"
 	"time"
+
+	"github.com/tinyrange/trex/block"
+	blockstar "github.com/tinyrange/trex/block/star"
+	"github.com/tinyrange/trex/boot/prep"
+	channelstar "github.com/tinyrange/trex/channel/star"
+	"github.com/tinyrange/trex/emulator/ata"
+	"github.com/tinyrange/trex/scsi"
+	"github.com/tinyrange/trex/vmm/ethernet"
 
 	starvalue "github.com/tinyrange/trex/script/value"
 	"github.com/tinyrange/trex/storage"
@@ -61,7 +66,7 @@ func (v *machineValue) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable
 
 var machineMethods = []string{"attach_cisco2600", "cisco2600_console_read", "cisco2600_console_write", "cisco2600_nvram_read", "cisco2600_nvram_seed", "cisco2600_lan_stats", "attach_prep_40p", "prep_scsi_state", "prep_serial_write", "prep_serial_read", "citrine_load_firmware_directory", "citrine_interrupt", "citrine_completions", "citrine_attach_storage", "citrine_change_optical_media", "citrine_open_optical_tray", "configure_citrine", "crq_attach_disk", "crq_attach_optical", "crq_change_optical_media", "crq_request", "crq_register", "crq_post", "crq_unregister", "create_tce_table", "tce_read", "tce_write", "tce_write_many", "dma_read", "dma_write", "break_at", "checkpoint", "clear_breaks", "cpu", "disassemble", "events", "history", "hpte_find", "hpte_probe", "hpte_read", "hpte_write", "identity_segments", "instructions", "interrupts",
 	"cisco2600_connect_lan", "cisco2600_install_module", "cisco2600_install_wic1t", "cisco2600_connect_module", "cisco2600_flash_seed", "cisco2600_start_monitor", "map_page", "map_window", "map_rom", "set_hashed_page_table", "set_idle_skip", "idle_skips", "set_mips", "mips", "on_hcall", "on_illegal", "pages", "pointer_tags", "read", "read_effective", "restore", "run", "step", "state_digest", "stop_on_interrupts", "time_base", "hcall_native", "hcall_counts", "jit_stats", "set_jit", "unmap_page",
-	"watch", "write", "write_effective", "register_hash_process_table", "hash_process_table", "rpa_block_list", "engine", "set_engine"}
+	"watch", "write", "write_effective", "register_hash_process_table", "hash_process_table", "rpa_block_list", "engine", "set_engine", "attach_grackle", "grackle_config", "grackle_interrupt_state", "grackle_nvram", "grackle_serial", "grackle_usb_state", "grackle_key", "grackle_mouse", "imac_display", "screenshot"}
 
 func (v *machineValue) AttrNames() []string { return machineMethods }
 
@@ -129,13 +134,276 @@ func Disassemble(word uint32, pc uint64) string {
 }
 
 func (v *machineValue) Attr(name string) (starlark.Value, error) {
+	if v.m.displayOwned {
+		return nil, fmt.Errorf("power: the live display owns this machine")
+	}
 	b := func(f func(thread *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error)) starlark.Value {
 		return starlark.NewBuiltin(name, func(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if v.m.displayOwned {
+				return nil, fmt.Errorf("power: the live display owns this machine")
+			}
 			return f(thread, args, kwargs)
 		})
 	}
 	m := v.m
 	switch name {
+	case "imac_display":
+		return b(func(thread *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+				return nil, err
+			}
+			if m.grackle == nil || m.grackle.video == nil || m.grackle.usb == nil {
+				return nil, fmt.Errorf("live iMac display requires Grackle video and USB")
+			}
+			if v.hcall != nil || v.illegal != nil {
+				return nil, fmt.Errorf("live iMac display cannot execute Starlark CPU callbacks")
+			}
+			return newIMacDisplay(thread, m)
+		}), nil
+	case "grackle_serial":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+				return nil, err
+			}
+			if m.grackle == nil || m.grackle.paddington == nil {
+				return nil, fmt.Errorf("Grackle serial console requires Paddington")
+			}
+			console, err := m.grackle.paddington.serialConsole()
+			if err != nil {
+				return nil, err
+			}
+			return channelstar.New("Paddington SCC A", console), nil
+		}), nil
+	case "grackle_nvram":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+				return nil, err
+			}
+			if m.grackle == nil || m.grackle.paddington == nil {
+				return nil, fmt.Errorf("Grackle NVRAM requires Paddington")
+			}
+			return starlark.Bytes(m.grackle.paddington.nvram[:]), nil
+		}), nil
+	case "grackle_config":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			device := 0
+			if err := starlark.UnpackArgs(name, args, kwargs, "device?", &device); err != nil {
+				return nil, err
+			}
+			if m.grackle == nil {
+				return nil, fmt.Errorf("no Grackle attached")
+			}
+			switch {
+			case device == 0:
+				return starlark.Bytes(m.grackle.config[:]), nil
+			case device == imacVideoSlot && m.grackle.video != nil:
+				return starlark.Bytes(m.grackle.video.pci[:]), nil
+			case device == imacIOSlot && m.grackle.paddington != nil:
+				return starlark.Bytes(m.grackle.paddington.pci[:]), nil
+			case device == imacUSBSlot && m.grackle.usb != nil:
+				return starlark.Bytes(m.grackle.usb.pci[:]), nil
+			default:
+				return nil, fmt.Errorf("no Grackle PCI device at slot %d", device)
+			}
+		}), nil
+	case "grackle_interrupt_state":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+				return nil, err
+			}
+			if m.grackle == nil || m.grackle.paddington == nil {
+				return nil, fmt.Errorf("Grackle interrupt inspection requires the iMac I/O board")
+			}
+			p := m.grackle.paddington
+			banks := make(starlark.Tuple, len(p.irq))
+			for i, bank := range p.irq {
+				banks[i] = starfile.NewRecord(starlark.StringDict{
+					"events": starlark.MakeUint64(uint64(bank.events)),
+					"mask":   starlark.MakeUint64(uint64(bank.mask)),
+					"levels": starlark.MakeUint64(uint64(bank.levels)),
+				})
+			}
+			return starfile.NewRecord(starlark.StringDict{
+				"banks":         banks,
+				"external":      starlark.Bool(m.CPUs[0].external),
+				"cuda_flags":    starlark.MakeInt(int(p.cuda.via.Read(13, 0xff, 0xff))),
+				"cuda_mask":     starlark.MakeInt(int(p.cuda.via.Read(14, 0xff, 0xff)) & 0x7f),
+				"cuda_rtc":      starlark.MakeInt(int(p.cuda.secondMode)),
+				"video_control": starlark.MakeUint64(uint64(binary.LittleEndian.Uint32(m.grackle.video.registers[mach64CRTCInterrupt:]))),
+			}), nil
+		}), nil
+	case "grackle_usb_state", "grackle_key", "grackle_mouse":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if m.grackle == nil || m.grackle.usb == nil {
+				return nil, fmt.Errorf("Grackle USB requires the iMac I/O board")
+			}
+			host := m.grackle.usb.host
+			switch name {
+			case "grackle_usb_state":
+				if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+					return nil, err
+				}
+				devices := host.Devices()
+				var ports starlark.Tuple
+				for _, device := range host.HIDState() {
+					requests := make(starlark.Tuple, 0, len(device.Requests))
+					for _, request := range device.Requests {
+						requests = append(requests, starlark.Tuple{
+							starlark.MakeInt(int(request.Type)), starlark.MakeInt(int(request.Request)),
+							starlark.MakeInt(int(request.Value)), starlark.MakeInt(int(request.Index)), starlark.MakeInt(int(request.Length)),
+						})
+					}
+					ports = append(ports, starfile.NewRecord(starlark.StringDict{
+						"address": starlark.MakeInt(int(device.Address)), "reports": starlark.MakeUint64(device.Reports),
+						"pending": starlark.MakeInt(device.Pending), "requests": requests,
+						"last_interrupt": starfile.NewRecord(starlark.StringDict{
+							"frame": starlark.MakeUint(uint(device.LastInterrupt.Frame)), "ed": starlark.MakeUint(uint(device.LastInterrupt.ED)),
+							"hcca": starlark.MakeUint(uint(device.LastInterrupt.HCCA)), "microseconds": starlark.MakeUint64(device.LastInterrupt.Microseconds),
+							"td": starlark.MakeUint(uint(device.LastInterrupt.TD)), "requested": starlark.MakeInt(device.LastInterrupt.Requested),
+							"received": starlark.MakeInt(device.LastInterrupt.Received), "condition": starlark.MakeInt(device.LastInterrupt.Condition),
+						}),
+					}))
+				}
+				return starfile.NewRecord(starlark.StringDict{
+					"keyboard": starlark.Bool(devices[0]), "mouse": starlark.Bool(devices[1]), "fault": starlark.String(host.Fault()),
+					"ports": ports,
+				}), nil
+			case "grackle_key":
+				var key string
+				var down bool
+				if err := starlark.UnpackArgs(name, args, kwargs, "key", &key, "down", &down); err != nil {
+					return nil, err
+				}
+				return starlark.None, host.Key(key, down)
+			default:
+				var x, y, buttons int
+				if err := starlark.UnpackArgs(name, args, kwargs, "x", &x, "y", &y, "buttons?", &buttons); err != nil {
+					return nil, err
+				}
+				if buttons < 0 || buttons > 7 {
+					return nil, fmt.Errorf("invalid USB mouse button mask %d", buttons)
+				}
+				return starlark.None, host.Mouse(x, y, byte(buttons))
+			}
+		}), nil
+	case "screenshot":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+				return nil, err
+			}
+			if m.grackle == nil || m.grackle.video == nil {
+				return nil, fmt.Errorf("Power machine has no attached display")
+			}
+			frame, err := m.grackle.video.screen()
+			if err != nil {
+				return nil, err
+			}
+			var output bytes.Buffer
+			if err := png.Encode(&output, frame); err != nil {
+				return nil, err
+			}
+			return starlark.Bytes(output.String()), nil
+		}), nil
+	case "attach_grackle":
+		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var enablePaddington bool
+			var optical, edid, nvram, cudaROM, disk starlark.Value
+			var nvramOptions *starlark.Dict
+			if err := starlark.UnpackArgs(name, args, kwargs, "paddington?", &enablePaddington, "cdrom??", &optical,
+				"display_edid??", &edid, "nvram??", &nvram, "nvram_options??", &nvramOptions, "cuda_rom??", &cudaROM, "disk??", &disk); err != nil {
+				return nil, err
+			}
+			if (disk != nil || optical != nil || edid != nil || nvram != nil || nvramOptions != nil || cudaROM != nil) && !enablePaddington {
+				return nil, fmt.Errorf("the Grackle ATA drives, display, NVRAM and CUDA ROM require Paddington")
+			}
+			var device *paddington
+			var display *mach64
+			if enablePaddington {
+				dimms, err := imacSDRAM(len(m.Mem))
+				if err != nil {
+					return nil, err
+				}
+				device = newPaddington()
+				device.cuda.spd = dimms
+				if cudaROM != nil {
+					data, err := bytesOf(cudaROM)
+					if err != nil {
+						return nil, err
+					}
+					if len(data) != cudaROMSize {
+						return nil, fmt.Errorf("the Cuda 3.02 ROM must contain %d bytes", cudaROMSize)
+					}
+					device.cuda.firmware = data
+				}
+				if nvram != nil {
+					data, err := bytesOf(nvram)
+					if err != nil {
+						return nil, err
+					}
+					if len(data) != len(device.nvram) {
+						return nil, fmt.Errorf("the iMac NVRAM image must contain 8192 bytes")
+					}
+					copy(device.nvram[:], data)
+				}
+				if nvramOptions != nil && nvramOptions.Len() != 0 {
+					options := make(map[string]string, nvramOptions.Len())
+					for _, pair := range nvramOptions.Items() {
+						key, keyOK := starlark.AsString(pair[0])
+						value, valueOK := starlark.AsString(pair[1])
+						if !keyOK || !valueOK {
+							return nil, fmt.Errorf("nvram_options must map strings to strings")
+						}
+						options[key] = value
+					}
+					if err := setCHRPVariables(device.nvram[:], options); err != nil {
+						return nil, err
+					}
+				}
+				display = newMach64()
+				if edid != nil {
+					data, err := bytesOf(edid)
+					if err != nil {
+						return nil, err
+					}
+					if len(data) != len(display.ddc.edid) {
+						return nil, fmt.Errorf("the iMac display EEPROM must contain 128 bytes")
+					}
+					copy(display.ddc.edid[:], data)
+					display.ddc.present = true
+				}
+				if disk != nil {
+					media, err := blockstar.AsDevice(disk)
+					if err != nil {
+						return nil, err
+					}
+					drive, err := ata.NewDisk(media)
+					if err != nil {
+						return nil, err
+					}
+					device.disk = &drive
+				}
+				if optical != nil {
+					media, err := blockstar.AsDevice(optical)
+					if err != nil {
+						return nil, err
+					}
+					drive, err := ata.NewPacket(media)
+					if err != nil {
+						return nil, err
+					}
+					device.cdrom = &drive
+				}
+			}
+			if err := m.AttachGrackle(); err != nil {
+				return nil, err
+			}
+			m.grackle.paddington = device
+			m.grackle.video = display
+			if enablePaddington {
+				m.grackle.usb = newOptiUSB()
+			}
+			return starlark.None, nil
+		}), nil
 	case "prep_scsi_state":
 		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
@@ -1086,6 +1354,7 @@ func (v *machineValue) Attr(name string) (starlark.Value, error) {
 		return b(func(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			m.Breakpoints = map[uint64]bool{}
 			m.Watch(0, 0)
+			m.WatchReads(0, 0)
 			return starlark.None, starlark.UnpackArgs(name, args, kwargs)
 		}), nil
 	case "watch":
@@ -1237,12 +1506,20 @@ func (v *machineValue) Attr(name string) (starlark.Value, error) {
 			var out []starlark.Value
 			for i := 0; i < count; i++ {
 				pc := a + uint64(4*i)
-				r, err := c.Translate(pc, true, accessRead)
-				if err != nil || r+4 > uint64(len(m.Mem)) {
+				r, err := c.Translate(pc, true, accessExec)
+				var data []byte
+				if err == nil {
+					if r <= uint64(len(m.Mem))-4 {
+						data = m.Mem[r : r+4]
+					} else {
+						data = m.romBytes(r, 4)
+					}
+				}
+				if data == nil {
 					out = append(out, starlark.String(fmt.Sprintf("%016x (untranslated)", pc)))
 					continue
 				}
-				w := binary.BigEndian.Uint32(m.Mem[r:])
+				w := binary.BigEndian.Uint32(data)
 				out = append(out, starlark.String(fmt.Sprintf("%016x %08x %s", pc, w, Disassemble(w, pc))))
 			}
 			return starlark.NewList(out), nil

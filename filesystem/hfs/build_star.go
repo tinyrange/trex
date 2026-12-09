@@ -11,7 +11,8 @@ import (
 func BuildBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var input starlark.Value
 	options := BuildOptions{Label: "Untitled"}
-	if err := starlark.UnpackArgs("hfs_build", args, kwargs, "entries", &input, "size", &options.Size, "label?", &options.Label); err != nil {
+	if err := starlark.UnpackArgs("hfs_build", args, kwargs, "entries", &input, "size", &options.Size, "label?", &options.Label,
+		"hfs_plus?", &options.HFSPlus, "blessed_path?", &options.BlessedPath); err != nil {
 		return nil, err
 	}
 	iter := starlark.Iterate(input)
@@ -93,7 +94,11 @@ func BuildBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, 
 	if err != nil {
 		return nil, err
 	}
-	return starfile.NewReader("HFSX volume", r), nil
+	name := "HFSX volume"
+	if options.HFSPlus {
+		name = "HFS Plus volume"
+	}
+	return starfile.NewReader(name, r), nil
 }
 func buildPayload(v starlark.Value) (storage.Reader, error) {
 	switch v := v.(type) {

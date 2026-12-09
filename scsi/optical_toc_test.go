@@ -1,9 +1,41 @@
 package scsi
 
 import (
+	"bytes"
 	"encoding/binary"
 	"testing"
 )
+
+func TestOpticalRawTOCAcceptsSFF8020iAndMMC(t *testing.T) {
+	d, err := NewOptical(make(disc, 321*2048))
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := []byte{0x43, 2, 0, 0, 0, 0, 0, 0, 4, 0x80}
+	short, err := d.Execute(command)
+	if err != nil || short.Status != 0 || !bytes.Equal(short.Data, []byte{0, 46, 1, 1}) {
+		t.Fatalf("legacy raw TOC header: %x, status=%#x, err=%v", short.Data, short.Status, err)
+	}
+	command[8] = 48
+	legacy, err := d.Execute(command)
+	if err != nil || legacy.Status != 0 || len(legacy.Data) != 48 {
+		t.Fatalf("legacy raw TOC: %x, status=%#x, err=%v", legacy.Data, legacy.Status, err)
+	}
+	command[2], command[9] = 2, 0
+	mmc, err := d.Execute(command)
+	if err != nil || mmc.Status != 0 || !bytes.Equal(mmc.Data, legacy.Data) {
+		t.Fatalf("MMC raw TOC: %x, status=%#x, err=%v", mmc.Data, mmc.Status, err)
+	}
+	for i, point := range []byte{0xa0, 0xa1, 0xa2, 1} {
+		p := mmc.Data[4+i*11 : 4+(i+1)*11]
+		if p[0] != 1 || p[1] != 0x14 || p[3] != point {
+			t.Fatalf("session descriptor %d: %x", i, p)
+		}
+	}
+	if !bytes.Equal(mmc.Data[34:37], []byte{0, 6, 21}) || !bytes.Equal(mmc.Data[45:48], []byte{0, 2, 0}) {
+		t.Fatalf("unexpected lead-out and track times: %x", mmc.Data)
+	}
+}
 
 func TestOpticalTOCSessionGeometryAndAllocation(t *testing.T) {
 	d, err := NewOptical(make(disc, 321*2048))
