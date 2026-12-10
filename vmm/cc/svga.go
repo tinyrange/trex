@@ -20,6 +20,8 @@ const (
 	svgaRectangleCopy = 3
 	svgaDefineCursor  = 19
 	svgaUpdate        = 1
+	svgaPitchLock     = 32
+	svgaCapPitchLock  = 1 << 17
 )
 
 const (
@@ -60,6 +62,7 @@ type svgaDisplay struct {
 	version      uint32
 	guestID      uint32
 	x, y         int
+	pitchLock    uint32
 	enabled      bool
 	configured   bool
 
@@ -145,13 +148,15 @@ func (d *svgaDisplay) read(index uint32) uint32 {
 	case svgaBlueMask:
 		return 0x0000ff
 	case svgaBytesPerLine:
-		return uint32(d.x * 4)
+		return uint32(d.stride())
 	case svgaFramebufferStart:
 		return ramfb.Address
 	case svgaVRAMSize, svgaFramebufferSize:
 		return svgaVRAM
 	case svgaCapabilities:
-		return 1<<0 | 1<<1 | 1<<5 // rectangle fill, rectangle copy, cursor
+		return 1<<0 | 1<<1 | 1<<5 | svgaCapPitchLock // rectangle fill, rectangle copy, cursor, pitch lock
+	case svgaPitchLock:
+		return d.pitchLock
 	case svgaFIFOStart:
 		return ramfb.Address + svgaVRAM
 	case svgaFIFOLength:
@@ -191,6 +196,10 @@ func (d *svgaDisplay) write(index, value uint32) error {
 	case svgaHeight:
 		if value > 0 && value <= svgaMaxHeight {
 			d.y = int(value)
+		}
+	case svgaPitchLock:
+		if value&3 == 0 && value <= svgaVRAM/svgaMaxHeight {
+			d.pitchLock = value
 		}
 	case svgaConfigured:
 		d.configured = value != 0
@@ -287,15 +296,18 @@ func (d *svgaDisplay) drainFIFO() error {
 	return nil
 }
 
+func (d *svgaDisplay) stride() int { return max(d.x*4, int(d.pitchLock)) }
+
 func (d *svgaDisplay) fill(pixel uint32, x, y, width, height int) {
 	width, height = min(width, d.x-x), min(height, d.y-y)
 	if width <= 0 || height <= 0 {
 		return
 	}
+	stride := d.stride()
 	for dy := range height {
-		row := (y+dy)*d.x + x
+		row := (y+dy)*stride + x*4
 		for dx := range width {
-			binary.LittleEndian.PutUint32(d.pixels[(row+dx)*4:], pixel)
+			binary.LittleEndian.PutUint32(d.pixels[row+dx*4:], pixel)
 		}
 	}
 }
@@ -305,12 +317,13 @@ func (d *svgaDisplay) copy(sx, sy, dx, dy, width, height int) {
 	if width <= 0 || height <= 0 {
 		return
 	}
+	stride := d.stride()
 	for line := range height {
 		y := line
 		if dy > sy {
 			y = height - line - 1
 		}
-		from, to := ((sy+y)*d.x+sx)*4, ((dy+y)*d.x+dx)*4
+		from, to := (sy+y)*stride+sx*4, (dy+y)*stride+dx*4
 		copy(d.pixels[to:to+width*4], d.pixels[from:from+width*4])
 	}
 }
@@ -320,9 +333,10 @@ func (d *svgaDisplay) capture(out *image.RGBA) *image.RGBA {
 	if out == nil || out.Bounds() != bounds {
 		out = image.NewRGBA(bounds)
 	}
+	stride := d.stride()
 	for y := range d.y {
 		for x := range d.x {
-			i := (y*d.x + x) * 4
+			i := y*stride + x*4
 			j := y*out.Stride + x*4
 			out.Pix[j], out.Pix[j+1], out.Pix[j+2], out.Pix[j+3] = d.pixels[i+2], d.pixels[i+1], d.pixels[i], 255
 		}

@@ -553,3 +553,25 @@ func TestMultiblockDirectoryAndCycles(t *testing.T) {
 		t.Fatal("depth limit ignored")
 	}
 }
+
+func TestSharedXattrInBlockZero(t *testing.T) {
+	b := baseFixture(false)
+	root := b[2048:]
+	directorySize := int(le.Uint32(root[8:]))
+	copy(root[48:], root[32:32+directorySize])
+	clear(root[32:48])
+	le.PutUint16(root[2:], 2) // 12-byte header and one 4-byte shared ID.
+	root[36] = 1
+	le.PutUint32(root[44:], 384)
+	copy(b[1536:], []byte{1, 1, 1, 0, 'x', 'y', 0, 0})
+	checksum(b)
+	source := &starfile.Bytes{Data: b}
+	opened, err := Open(b[:4096], source, auto.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootAttrs := opened.(*directory).node.fs.rootXattrs
+	if got := string(rootAttrs["user.x"]); got != "y" {
+		t.Fatalf("user.x = %q", got)
+	}
+}

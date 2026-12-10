@@ -25,7 +25,7 @@ func (i inspection) prepareRewind(_ *starlark.Thread, _ *starlark.Builtin, args 
 		cpu, ok := d.pc.cpu.(interface {
 			PrepareRewind([]byte, []byte) (func([]uint64) (int, error), error)
 		})
-		if !ok || len(d.pc.preparedTemplate) == 0 || d.pc.channelName != "" {
+		if !ok || len(d.pc.preparedTemplate) == 0 || d.pc.channelName != "" || len(d.pc.virtioConsoles) != 0 {
 			return fmt.Errorf("prepare_rewind requires private RAM, shared direct workers and no channels")
 		}
 		restore, err := cpu.PrepareRewind(d.pc.ram[:len(d.pc.preparedTemplate)], d.pc.preparedTemplate)

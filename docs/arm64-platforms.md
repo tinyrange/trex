@@ -19,8 +19,9 @@ machine = vmm.machine(architecture="arm64", memory=64<<20, boot=boot, platform=p
 `arm64_boot` supplies the immutable image, physical load/entry addresses and
 optional X0–X30/system registers. It does not select a board. Generic bounds
 checks impose instruction alignment and nonoverlapping load ranges; the native
-backend separately checks host-page alignment. Native cc currently executes
-one CPU at EL1, with headless output. Unsupported operations fail explicitly.
+backend separately checks host-page alignment. Native cc executes one CPU at
+EL1. Pass `guest_debug_exceptions=True` for kernels that use `BRK` for their
+own exception handlers. The default traps debug exceptions at the backend.
 
 `darwin_arm64_boot(kernel, device_tree, memory, memory_base, virtual_base, ...)`
 constructs XNU's revision-2 handoff and returns a generic boot value. Both bases
@@ -93,13 +94,18 @@ board-specific defaults. Options not listed for a kind are rejected.
 
 | Kind | Options |
 | --- | --- |
-| `pl011` | `address`, `channel` (a named machine byte channel). Buffered serial evidence is emitted on stop; byte-channel traffic remains live. |
+| `pl011` | `address`, `channel` (a named machine byte channel). Optional `irq` is a GIC SPI ID and `clock_hz` defaults to 24 MHz. Without an IRQ the channel is polled. Buffered serial evidence is emitted on stop. |
 | `pl031` | `address`; counter/epoch come from the runtime. |
 | `pl061` | `address`; static eight-pin GPIO register semantics. |
+| `virtio-mmio-console` | `address` (512-byte aligned), `irq` (GIC SPI ID), `channel`; modern single-port VirtIO console with separate receive and transmit queues backed by the named byte channel. |
+| `virtio-mmio-gpu` | `address` (512-byte aligned), `irq` (GIC SPI ID), `width`, `height`; modern VirtIO GPU with 2D scanout for `vm.screenshot()` on a capturable machine. |
+| `virtio-mmio-rng` | `address` (512-byte aligned), `irq` (GIC SPI ID). The device supplies host entropy over a modern VirtIO split queue. |
+| `goldfish-fb` | `address`, `irq` (GIC SPI ID), `width`, `height`; Goldfish framebuffer registers, guest-clock IRQs, and RGB565 scanout for `vm.screenshot()` on a capturable machine. |
 | `apple-aes` | `address`, optional `irq`; software-key FIFO/DMA protocol only. |
 | `apple-rtc` | `address`; microsecond counter and host-change controls. |
 | `apple-ctrr` | `address`, optional `seed_bank`, `seed_address`, `seed_size`; version-1 register protocol. Lockdown enforces CPU and DMA permissions. |
 | `virtio-block` | `config_base`, `bar`, `disk`, optional `msi(address,data)` callback. Standard modern VirtIO block, including writable backing and flush. |
+| `virtio-mmio-block` | `address`, `disk`, `irq` (GIC SPI ID), optional `version` (defaults to legacy v1). Version 2 uses feature negotiation and separately addressed split queues. |
 | `apple-storage-pci` | Same placement/backing/MSI options plus required `role` byte; Apple storage role/capability protocol. |
 | `apple-usb-pci` | `config_base`, `bar`, `channel`, optional `msi`; framed Apple USB over modern split queues. |
 | `apple-simple-storage` | `address`, `disk`, optional `version=1`, `device_id=0`, `page_size=4096`; sequential-descriptor firmware transport. |

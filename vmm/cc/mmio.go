@@ -2,7 +2,9 @@ package cc
 
 import (
 	"fmt"
+
 	"github.com/tinyrange/trex/vmm/device"
+	"github.com/tinyrange/trex/vmm/goldfish"
 
 	"j5.nz/cc/hypervisor"
 )
@@ -62,7 +64,12 @@ func (p *pc) handleMMIO(ex hypervisor.X86Exit) error {
 	if p.nvme != nil && p.nvme.contains(ex.Address, ex.Size) {
 		return p.nvme.mmio(ex, p.cpu)
 	}
-	if p.virtioGPU != nil && p.virtioGPU.Contains(ex.Address, int(ex.Size)) {
+	if p.hasVirtioPCI() {
+		if handled, err := p.virtioPCIMMIO(ex); handled {
+			return err
+		}
+	}
+	if p.virtioGPU != nil && p.virtioGPUPCI == nil && p.virtioGPU.Contains(ex.Address, int(ex.Size)) {
 		if ex.Write {
 			var value uint64
 			for i := uint8(0); i < ex.Size; i++ {
@@ -78,6 +85,9 @@ func (p *pc) handleMMIO(ex hypervisor.X86Exit) error {
 	}
 	if p.hpet != nil && ex.Address >= hpetAddress && ex.Address < hpetAddress+0x400 {
 		return p.hpet.mmio(ex, p.cpu, p.now())
+	}
+	if p.goldfishFB != nil && ex.Address >= goldfishFBAddress && ex.Address+uint64(ex.Size) <= goldfishFBAddress+goldfish.FramebufferSize {
+		return p.goldfishFramebufferMMIO(ex)
 	}
 	if ex.Address >= inputAddress && ex.Address < inputAddress+0x1000 {
 		return p.input.mmio(ex, p.cpu)

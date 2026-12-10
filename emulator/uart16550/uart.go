@@ -2,7 +2,6 @@ package uart16550
 
 import (
 	"encoding/binary"
-	"fmt"
 	"time"
 )
 
@@ -29,6 +28,13 @@ func (u *UART) Capacity() int {
 	}
 	return 1
 }
+
+// THRE permits a driver to write the entire hardware FIFO without another
+// status read. Reserve that burst when the host channel is backpressured.
+func (u *UART) transmitterReady() bool {
+	return len(u.TX) <= CapacityBytes-u.Capacity()
+}
+
 func (u *UART) trigger() int {
 	if u.fcr&1 == 0 {
 		return 1
@@ -64,7 +70,7 @@ func (u *UART) Cause() byte {
 		return 4
 	case u.IER&1 != 0 && u.RXCount != 0 && u.Timeout:
 		return 12
-	case u.IER&2 != 0 && u.THRE && len(u.TX) < CapacityBytes:
+	case u.IER&2 != 0 && u.THRE && u.transmitterReady():
 		return 2
 	case u.IER&8 != 0 && u.delta != 0:
 		return 0
@@ -130,7 +136,7 @@ func (u *UART) Read(reg int, now time.Time) (byte, error) {
 	case 4:
 		value = u.MCR
 	case 5:
-		if len(u.TX) < CapacityBytes {
+		if u.transmitterReady() {
 			value = 0x60
 		}
 		if u.RXCount != 0 {
@@ -164,7 +170,10 @@ func (u *UART) Write(reg int, value byte, now time.Time, console func(byte)) err
 		} else {
 			if u.Attached {
 				if len(u.TX) == CapacityBytes {
-					return fmt.Errorf("16550: transmit without available holding register")
+					// A write to a full transmitter loses the byte on the wire.
+					// It must not terminate the machine.
+					u.THRE = true
+					return u.SyncIRQ()
 				}
 				u.TX = append(u.TX, value)
 			}

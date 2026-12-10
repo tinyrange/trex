@@ -3,18 +3,28 @@ package cc
 import (
 	"context"
 	"fmt"
+	"image"
 	"io"
 	"os"
 	"sync"
 	"time"
 
 	"github.com/tinyrange/trex/channel"
+	starfile "github.com/tinyrange/trex/storage/star"
 	"github.com/tinyrange/trex/vmm"
 	"j5.nz/cc/hypervisor"
 )
 
 func arm64Capabilities() []string {
 	return []string{"boot.arm64", "lifecycle.stop", "disk", "disk.snapshot", "channel", "platform.arm64", "extension.cc.v1"}
+}
+
+func arm64MachineCapabilities(m vmm.Machine) []string {
+	caps := arm64Capabilities()
+	if m.Display.Mode == "capturable" {
+		caps = append(caps, "display.capturable", "screenshot")
+	}
+	return caps
 }
 
 func (b *Backend) validateARM64(m vmm.Machine) []vmm.ValidationIssue {
@@ -62,15 +72,15 @@ func (b *Backend) validateARM64(m vmm.Machine) []vmm.ValidationIssue {
 			add("disks", "disk requires matching writable backing or snapshot overlay")
 		}
 	}
-	if m.Display.Mode != "none" && m.Display.Mode != "" {
-		add("display", "ARM64 firmware profile is headless")
+	if m.Display.Mode != "" && m.Display.Mode != "none" && (m.Display.Mode != "capturable" || m.ARM64Platform == nil) {
+		add("display", "ARM64 capture requires an explicit display platform")
 	}
 	if m.StartPaused {
 		add("start_paused", "ARM64 paused startup is not implemented")
 	}
 	for _, required := range m.RequiredCapabilities {
 		found := false
-		for _, c := range arm64Capabilities() {
+		for _, c := range arm64MachineCapabilities(m) {
 			if c == required {
 				found = true
 			}
@@ -91,6 +101,7 @@ type arm64Driver struct {
 	done            chan struct{}
 	events          chan vmm.Event
 	ready           chan struct{}
+	requests        chan request
 	mu              sync.Mutex
 	result          *vmm.Result
 	closeErr        error
@@ -203,7 +214,7 @@ func (b *Backend) startARM64(ctx context.Context, m vmm.Machine) (vmm.Driver, er
 	if err := cpu.Restore(state); err != nil {
 		return nil, err
 	}
-	if err := cpu.SetDebugExceptionTrapping(true); err != nil {
+	if err := cpu.SetDebugExceptionTrapping(!boot.GuestDebugExceptions); err != nil {
 		return nil, err
 	}
 	limit := b.RunTimeout
@@ -213,6 +224,9 @@ func (b *Backend) startARM64(ctx context.Context, m vmm.Machine) (vmm.Driver, er
 	runCtx, cancel := context.WithTimeout(ctx, limit)
 	d = &arm64Driver{cpu: cpu, ram: ram, base: boot.MemoryBase, ctx: runCtx, cancel: cancel, done: make(chan struct{}), events: make(chan vmm.Event, 32), ready: make(chan struct{}, 1)}
 	d.machine = m
+	if m.Display.Mode == "capturable" {
+		d.requests = make(chan request, 1)
+	}
 	d.epoch = uint64(time.Now().UnixMicro())
 	d.permissions = []arm64Permission{{address: boot.MemoryBase, size: uint64(m.Memory), read: true, write: true, execute: true}}
 	d.channels = make(map[string]channel.ByteChannel)
@@ -236,7 +250,7 @@ func (b *Backend) startARM64(ctx context.Context, m vmm.Machine) (vmm.Driver, er
 	return d, nil
 }
 func (d *arm64Driver) BackendID() string           { return "cc.v1" }
-func (d *arm64Driver) Capabilities() []string      { return arm64Capabilities() }
+func (d *arm64Driver) Capabilities() []string      { return arm64MachineCapabilities(d.machine) }
 func (d *arm64Driver) DebugReady() <-chan struct{} { return d.ready }
 func (d *arm64Driver) emit(kind string, payload any) {
 	e := vmm.Event{Kind: kind, Payload: payload, Backend: d.BackendID(), Timestamp: time.Now()}
@@ -302,6 +316,11 @@ func (d *arm64Driver) loop() {
 	reason, detail, clean := "guest_failure", "", false
 	var ex hypervisor.Exit
 	for {
+		select {
+		case req := <-d.requests:
+			req.execute()
+		default:
+		}
 		var err error
 		if p, ok := d.device.(interface{ Poll() error }); ok {
 			if err = p.Poll(); err != nil {
@@ -460,6 +479,42 @@ func (d *arm64Driver) Close(ctx context.Context) error {
 	case <-d.done:
 		return d.closeResources()
 	}
+}
+
+func (d *arm64Driver) Screenshot(ctx context.Context, format string) (starfile.File, error) {
+	source, ok := d.device.(vmm.ARM64FrameSource)
+	if !ok || d.requests == nil || format != "png" {
+		return nil, &vmm.Error{Code: vmm.ErrorUnsupported, Message: "ARM64 PNG capture requires a capturable display platform"}
+	}
+	var frame *image.RGBA
+	req := request{ctx: ctx, reply: make(chan error, 1), run: func() error {
+		var err error
+		frame, err = source.CaptureFrame()
+		return err
+	}}
+	stopped := &vmm.Error{Code: vmm.ErrorState, Message: "ARM64 VM is stopped"}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-d.done:
+		return nil, stopped
+	case d.requests <- req:
+		d.wake()
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-d.done:
+		return nil, stopped
+	case err := <-req.reply:
+		if err != nil {
+			return nil, err
+		}
+	}
+	if frame == nil {
+		return nil, &vmm.Error{Code: vmm.ErrorState, Message: "ARM64 display has no active scanout"}
+	}
+	return encodeScreenshot(frame, "cc-arm64.png")
 }
 
 func (d *arm64Driver) Channel(_ context.Context, name string) (channel.ByteChannel, error) {

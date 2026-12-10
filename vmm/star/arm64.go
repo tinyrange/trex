@@ -186,16 +186,24 @@ func (v *arm64BootValue) Attr(name string) (starlark.Value, error) {
 func arm64BootBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var image starlark.Value
 	var address, base uint64
+	var guestDebugExceptions bool
 	entry := starlark.Value(starlark.None)
 	var registers, system starlark.Value = starlark.None, starlark.None
-	if err := starlark.UnpackArgs("arm64_boot", args, kwargs, "image", &image, "address", &address, "memory_base", &base, "entry?", &entry, "registers?", &registers, "system?", &system); err != nil {
+	if err := starlark.UnpackArgs("arm64_boot", args, kwargs,
+		"image", &image, "address", &address, "memory_base", &base,
+		"entry?", &entry, "registers?", &registers, "system?", &system,
+		"guest_debug_exceptions?", &guestDebugExceptions,
+	); err != nil {
 		return nil, err
 	}
 	r, ok := image.(storage.Reader)
 	if !ok {
 		return nil, fmt.Errorf("arm64_boot: image must be a file")
 	}
-	b := vmmapi.ARM64Boot{Image: r, Address: address, Entry: address, MemoryBase: base, System: map[uint16]uint64{}}
+	b := vmmapi.ARM64Boot{
+		Image: r, Address: address, Entry: address, MemoryBase: base,
+		System: map[uint16]uint64{}, GuestDebugExceptions: guestDebugExceptions,
+	}
 	if entry != starlark.None {
 		if err := starlark.AsInt(entry, &b.Entry); err != nil {
 			return nil, err

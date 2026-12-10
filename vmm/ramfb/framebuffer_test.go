@@ -3,8 +3,31 @@ package ramfb
 import (
 	"encoding/binary"
 	"image"
+	"image/color"
 	"testing"
 )
+
+func TestRGB565CaptureUsesLittleEndianPixelsAndPaddedRows(t *testing.T) {
+	memory := make([]byte, Pixels+12)
+	for i, value := range []uint32{Magic, 1, 2, 2, 6, FormatRGB565} {
+		binary.LittleEndian.PutUint32(memory[i*4:], value)
+	}
+	copy(memory[Pixels:], []byte{0x00, 0xf8, 0xe0, 0x07, 0xff, 0xff, 0x1f, 0x00, 0x21, 0x08})
+	frame, err := Capture(memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []color.RGBA{{R: 255, A: 255}, {G: 255, A: 255}, {B: 255, A: 255}, {R: 8, G: 4, B: 8, A: 255}}
+	for i, pixel := range want {
+		if got := frame.RGBAAt(i%2, i/2); got != pixel {
+			t.Errorf("pixel %d = %v, want %v", i, got, pixel)
+		}
+	}
+	binary.LittleEndian.PutUint32(memory[16:], 3)
+	if _, err := Capture(memory); err == nil {
+		t.Fatal("short RGB565 row accepted")
+	}
+}
 
 func TestCaptureLayoutAndOwnership(t *testing.T) {
 	m := make([]byte, Pixels+32)

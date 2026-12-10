@@ -12,20 +12,22 @@ import (
 // PCI transport, using OASIS VirtIO 1.2 section 5.2.
 type virtioPCIBlock struct {
 	*virtioPCI
-	disk block.Device
+	virtioBlock
 }
 
+type virtioBlock struct{ disk block.Device }
+
 func newVirtioPCIBlock(configBase uint64, bar uint32, disk block.Device, memory func(uint64, uint64, bool) ([]byte, error), msi func(uint64, uint32) error) *virtioPCIBlock {
-	v := &virtioPCIBlock{disk: disk}
+	v := &virtioPCIBlock{virtioBlock: virtioBlock{disk: disk}}
 	v.virtioPCI = newVirtioPCI(virtioPCIOptions{
 		ConfigBase: configBase, BAR: bar,
 		VendorID: 0x1af4, DeviceID: 0x1042, SubsystemVendorID: 0x1af4, SubsystemID: 2,
 		Revision: 1, Class: 1, Subclass: 0x80,
-		Offered: v.offered, DeviceConfig: v.deviceConfig, Request: v.request,
+		Offered: v.blockFeatures, DeviceConfig: v.deviceConfig, Request: v.request,
 	}, memory, msi)
 	return v
 }
-func (v *virtioPCIBlock) offered(selectID uint32) uint32 {
+func (v *virtioBlock) blockFeatures(selectID uint32) uint32 {
 	if selectID == 1 {
 		return 1
 	} // VIRTIO_F_VERSION_1
@@ -41,18 +43,18 @@ func (v *virtioPCIBlock) offered(selectID uint32) uint32 {
 	}
 	return f
 }
-func (v *virtioPCIBlock) deviceConfig() (c [64]byte) {
+func (v *virtioBlock) deviceConfig() (c [64]byte) {
 	binary.LittleEndian.PutUint64(c[:], uint64(v.disk.Geometry().Size)/512)
 	binary.LittleEndian.PutUint32(c[20:], 512)
 	return c
 }
-func (v *virtioPCIBlock) request(parts []virtioBuffer) (uint32, error) {
+func (v *virtioBlock) request(parts []virtioBuffer) (uint32, error) {
 	var total uint64
 	for _, part := range parts {
 		total += uint64(len(part.data))
 	}
 	if len(parts) < 2 || parts[0].write || len(parts[0].data) != 16 || !parts[len(parts)-1].write || len(parts[len(parts)-1].data) != 1 {
-		return 0, fmt.Errorf("virtio PCI block: invalid request framing")
+		return 0, fmt.Errorf("virtio block: invalid request framing")
 	}
 	header := parts[0].data
 	kind := binary.LittleEndian.Uint32(header)
@@ -66,7 +68,7 @@ func (v *virtioPCIBlock) request(parts []virtioBuffer) (uint32, error) {
 	case 0, 1:
 		for _, p := range data {
 			if p.write != (kind == 0) {
-				return 0, fmt.Errorf("virtio PCI block: wrong descriptor direction")
+				return 0, fmt.Errorf("virtio block: wrong descriptor direction")
 			}
 		}
 		if length%512 != 0 || sector > uint64(v.disk.Geometry().Size)/512 || length > uint64(v.disk.Geometry().Size)-sector*512 {
@@ -116,7 +118,7 @@ func (v *virtioPCIBlock) request(parts []virtioBuffer) (uint32, error) {
 		}
 		for _, p := range data {
 			if !p.write {
-				return 0, fmt.Errorf("virtio PCI block: ID buffer is not writable")
+				return 0, fmt.Errorf("virtio block: ID buffer is not writable")
 			}
 		}
 		id := [20]byte{}

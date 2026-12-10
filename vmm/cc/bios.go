@@ -9,6 +9,7 @@ import (
 	"github.com/tinyrange/trex/emulator/uefi"
 	"github.com/tinyrange/trex/vmm"
 	"github.com/tinyrange/trex/vmm/device"
+	"github.com/tinyrange/trex/vmm/goldfish"
 	"j5.nz/cc/hypervisor"
 	"j5.nz/cc/hypervisor/x86state"
 )
@@ -41,6 +42,8 @@ type pc struct {
 	nic             *ne2000
 	pciNIC          *e1000
 	framebuffer     []byte
+	goldfishFB      *goldfish.Framebuffer
+	goldfishScanout []byte
 	legacyDisplay   bool
 	input           *virtioInput
 	channelMemory   []byte
@@ -79,6 +82,10 @@ type pc struct {
 	pciDisplay      *pciDisplay
 	svga            *svgaDisplay
 	virtioGPU       *hypervisor.VirtioGPU
+	virtioGPUPCI    *virtioPCI
+	virtioConsoles  []*virtioConsole
+	virtioDisks     [pcVirtioDiskCount]*virtioPCI
+	hasVirtioDisk   bool
 	uhci            *uhci
 
 	runSlots         chan struct{}

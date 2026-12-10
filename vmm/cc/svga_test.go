@@ -27,6 +27,12 @@ func TestSVGAEnumeratesWithoutACPI(t *testing.T) {
 func TestSVGAFIFOWrapAndCapture(t *testing.T) {
 	d := newSVGA(make([]byte, ramfb.Size))
 	d.x, d.y, d.configured = 6, 3, true
+	if err := d.write(svgaPitchLock, 32); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.read(svgaBytesPerLine); got != 32 {
+		t.Fatalf("locked pitch = %d, want 32", got)
+	}
 	le := binary.LittleEndian
 	minimum, maximum, stop := 16, 96, 88
 	at := stop
@@ -54,6 +60,9 @@ func TestSVGAFIFOWrapAndCapture(t *testing.T) {
 	want := color.RGBA{R: 0x11, G: 0x22, B: 0x33, A: 0xff}
 	if frame.RGBAAt(4, 2) != want || frame.RGBAAt(5, 2) != (color.RGBA{A: 0xff}) {
 		t.Fatal("SVGA rendered the wrong pixels")
+	}
+	if pixel := binary.LittleEndian.Uint32(d.pixels[2*32+4*4:]); pixel != 0x112233 {
+		t.Fatalf("SVGA did not honor locked pitch when copying pixels: %#x", pixel)
 	}
 	le.PutUint32(d.fifo[8:], uint32(maximum))
 	if err := d.write(svgaSync, 1); err == nil {

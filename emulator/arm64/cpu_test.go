@@ -326,3 +326,31 @@ func TestBitfieldAndLogicalImmediate(t *testing.T) {
 		t.Fatalf("mask=%x", c.x[0])
 	}
 }
+
+func TestSPSelBanksKernelStack(t *testing.T) {
+	m := memory(t)
+	c := New()
+	c.SetRegister("current_el", 4)
+	c.SetRegister("sp", 0x2000)
+	step(t, c, m, 0xd50041bf) // MSR SPSel,#1
+	c.SetRegister("sp", 0x3000)
+	step(t, c, m, 0xd10083ff) // SUB SP,SP,#32
+	step(t, c, m, 0xd5384200) // MRS X0,SPSel
+	if got, _ := c.Register("sp"); got != 0x2fe0 || c.x[0] != 1 {
+		t.Fatalf("SP_EL1 = %#x, SPSel = %d", got, c.x[0])
+	}
+	step(t, c, m, 0xd5384101) // MRS X1,SP_EL0
+	if c.x[1] != 0x2000 {
+		t.Fatalf("SP_EL0 system register = %#x", c.x[1])
+	}
+	c.x[1] = 0x2400
+	step(t, c, m, 0xd5184101) // MSR SP_EL0,X1
+	step(t, c, m, 0xd50040bf) // MSR SPSel,#0
+	if got, _ := c.Register("sp"); got != 0x2400 {
+		t.Fatalf("SP_EL0 = %#x", got)
+	}
+	step(t, c, m, 0xd50041bf)
+	if got, _ := c.Register("sp"); got != 0x2fe0 {
+		t.Fatalf("restored SP_EL1 = %#x", got)
+	}
+}

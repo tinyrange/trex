@@ -107,6 +107,7 @@ import (
 	filesystemultrix "github.com/tinyrange/trex/filesystem/ultrix"
 	filesystemvhdx "github.com/tinyrange/trex/filesystem/vhdx"
 	filesystemxfs "github.com/tinyrange/trex/filesystem/xfs"
+	"github.com/tinyrange/trex/filesystem/yaffs2"
 	acpistar "github.com/tinyrange/trex/firmware/acpi/star"
 	"github.com/tinyrange/trex/installer/burn"
 	"github.com/tinyrange/trex/installer/installshield"
@@ -166,6 +167,7 @@ func dataBuiltins() starlark.StringDict {
 				"wim":                 starlark.NewBuiltin("wim", wim.Builtin),
 				"xz":                  starlark.NewBuiltin("xz", xz.Builtin),
 				"lzma":                starlark.NewBuiltin("lzma", compressed.LZMABuiltin),
+				"lz4":                 starlark.NewBuiltin("lz4", compressed.Builtin),
 				"rar":                 starlark.NewBuiltin("rar", rar.Builtin),
 				"zstd":                starlark.NewBuiltin("zstd", zstd.Builtin),
 				"zip":                 starlark.NewBuiltin("zip", ziparchive.Builtin),
@@ -324,6 +326,7 @@ func predeclared() starlark.StringDict {
 				"bfs_rebuild":          starlark.NewBuiltin("bfs_rebuild", befs.RebuildBuiltin),
 				"efs":                  starlark.NewBuiltin("efs", filesystemefs.Builtin),
 				"efs_build":            starlark.NewBuiltin("efs_build", filesystemefs.BuildBuiltin),
+				"yaffs2_factory":       starlark.NewBuiltin("yaffs2_factory", yaffs2.Builtin),
 				"ext4":                 starlark.NewBuiltin("ext4", filesystemext4.Builtin),
 				"ext4_build":           starlark.NewBuiltin("ext4_build", filesystemext4.BuildBuiltin),
 				"ffs_build":            starlark.NewBuiltin("ffs_build", filesystemufs.BuildBuiltin),

@@ -43,6 +43,8 @@ type driver struct {
 	cpuMu          sync.Mutex // protects cancellation targets across reconstruction
 	rebuild        func() (*pc, error)
 	resetRequested bool
+	resetSource    string
+	resetCPU       hypervisor.X86
 	platformClosed bool
 	ctx            context.Context
 	cancel         context.CancelFunc
@@ -130,6 +132,9 @@ func (d *driver) closePlatform() error {
 	if d.pc.nic != nil {
 		err = errors.Join(err, d.pc.nic.port.Close())
 	}
+	if d.pc.virtioGPU != nil {
+		err = errors.Join(err, d.pc.virtioGPU.Close())
+	}
 	return errors.Join(err, d.pc.devices.Close(), d.pc.cpu.Close())
 }
 
@@ -161,6 +166,9 @@ func (d *driver) loop() {
 		if !d.resetRequested {
 			return
 		}
+		reset := d.resetDetails()
+		d.resetCPU = nil
+		d.resetSource = ""
 		// Both execution loops have joined all vCPUs before returning here.
 		// Free the old RAM before allocating the replacement machine.
 		var variables []uefi.Variable
@@ -189,7 +197,7 @@ func (d *driver) loop() {
 		}
 		d.breakpointHit = false
 		d.entered = false
-		d.emit("reset", nil)
+		d.emit("reset", reset)
 	}
 }
 
@@ -207,6 +215,13 @@ func (d *driver) firmwareTransition(err error) error {
 	}
 	if d.rebuild == nil {
 		return fmt.Errorf("cc: machine cannot be reconstructed for reset")
+	}
+	if !d.resetRequested {
+		d.resetSource = "acpi"
+		if reset != nil {
+			d.resetSource = "uefi"
+		}
+		d.resetCPU = d.pc.cpu
 	}
 	d.resetRequested = true
 	return nil
@@ -542,11 +557,15 @@ func (d *driver) Screenshot(ctx context.Context, format string) (starfile.File, 
 	if err != nil {
 		return nil, err
 	}
+	return encodeScreenshot(img, "cc-vga.png")
+}
+
+func encodeScreenshot(img *image.RGBA, name string) (starfile.File, error) {
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
 		return nil, err
 	}
-	return &starfile.Bytes{Name: "cc-vga.png", Data: buf.Bytes()}, nil
+	return &starfile.Bytes{Name: name, Data: buf.Bytes()}, nil
 }
 
 func (p *pc) capture() (*image.RGBA, error) {

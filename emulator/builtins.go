@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	binaryapi "github.com/tinyrange/trex/binary"
+	"github.com/tinyrange/trex/emulator/armgoldfish"
 	"github.com/tinyrange/trex/emulator/machine"
 	"github.com/tinyrange/trex/emulator/power"
 	"github.com/tinyrange/trex/emulator/processor"
@@ -38,6 +39,8 @@ func Builtins() starlark.StringDict {
 	values["vax"] = starlark.NewBuiltin("vax", vax.Builtin)
 	values["r3000"] = starlark.NewBuiltin("r3000", r3000.Builtin)
 	values["ip24"] = starlark.NewBuiltin("ip24", r3000.IP24Builtin)
+	values["arm_goldfish"] = starlark.NewBuiltin("arm_goldfish", armgoldfish.MachineBuiltin)
+	values["goldfish_nand_image"] = starlark.NewBuiltin("goldfish_nand_image", armgoldfish.NANDImageBuiltin)
 	values["ip12"] = starlark.NewBuiltin("ip12", r3000.IP12Builtin)
 	return values
 }

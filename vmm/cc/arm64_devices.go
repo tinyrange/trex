@@ -4,21 +4,27 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"image"
 	"io"
+	"math"
+	"time"
 
 	"github.com/tinyrange/trex/block"
 	blockstar "github.com/tinyrange/trex/block/star"
 	"github.com/tinyrange/trex/channel"
 	"github.com/tinyrange/trex/vmm"
+	"github.com/tinyrange/trex/vmm/goldfish"
 	"github.com/tinyrange/trex/vmm/pl011"
+	"github.com/tinyrange/trex/vmm/ramfb"
 	vmmstar "github.com/tinyrange/trex/vmm/star"
 	"go.starlark.net/starlark"
+	"j5.nz/cc/hypervisor"
 )
 
 // These are configurable protocol primitives. Board placement, identity,
 // attachment selection, and interrupt routing belong to the caller's platform.
 func init() {
-	for _, kind := range []string{"pl011", "pl031", "pl061", "apple-aes", "apple-rtc", "apple-ctrr", "virtio-block", "apple-storage-pci", "apple-usb-pci", "apple-simple-storage", "apple-simple-usb"} {
+	for _, kind := range []string{"pl011", "pl031", "pl061", "goldfish-fb", "apple-aes", "apple-rtc", "apple-ctrr", "virtio-block", "virtio-mmio-block", "virtio-mmio-console", "virtio-mmio-gpu", "virtio-mmio-rng", "apple-storage-pci", "apple-usb-pci", "apple-simple-storage", "apple-simple-usb"} {
 		kind := kind
 		vmmstar.RegisterARM64Device(kind, func(runtime vmm.ARM64Runtime, thread *starlark.Thread, options *starlark.Dict) (vmm.ARM64Device, error) {
 			return makeARM64Device(runtime, thread, kind, options)
@@ -75,6 +81,8 @@ func makeARM64Device(runtime vmm.ARM64Runtime, thread *starlark.Thread, kind str
 	var diskValue, msiValue starlark.Value = starlark.None, starlark.None
 	var role uint8
 	var irq int = -1
+	var uartClock uint32 = 24000000
+	var width, height uint32
 	var seedBank int = -1
 	var seedAddress, seedSize uint64
 	version, deviceID := uint32(1), uint32(0)
@@ -87,10 +95,20 @@ func makeARM64Device(runtime vmm.ARM64Runtime, thread *starlark.Thread, kind str
 		args = append(args, "address", &address)
 	}
 	switch kind {
-	case "pl011", "apple-usb-pci", "apple-simple-usb":
+	case "virtio-mmio-rng":
+		args = append(args, "irq", &irq)
+	case "virtio-mmio-console":
+		args = append(args, "channel", &channelName, "irq", &irq)
+	case "pl011":
+		args = append(args, "channel", &channelName, "irq?", &irq, "clock_hz?", &uartClock)
+	case "apple-usb-pci", "apple-simple-usb":
 		args = append(args, "channel", &channelName)
 	case "virtio-block", "apple-storage-pci", "apple-simple-storage":
 		args = append(args, "disk", &diskValue)
+	case "virtio-mmio-block":
+		args = append(args, "irq", &irq, "disk", &diskValue, "version?", &version)
+	case "goldfish-fb", "virtio-mmio-gpu":
+		args = append(args, "irq", &irq, "width", &width, "height", &height)
 	case "apple-aes":
 		args = append(args, "irq?", &irq)
 	case "apple-ctrr":
@@ -113,7 +131,7 @@ func makeARM64Device(runtime vmm.ARM64Runtime, thread *starlark.Thread, kind str
 			return nil, fmt.Errorf("PCI placement requires 4 KiB config and 64 KiB BAR alignment")
 		}
 	}
-	if (kind == "virtio-block" || kind == "apple-storage-pci" || kind == "apple-simple-storage") && diskValue == starlark.None {
+	if (kind == "virtio-block" || kind == "virtio-mmio-block" || kind == "apple-storage-pci" || kind == "apple-simple-storage") && diskValue == starlark.None {
 		return nil, fmt.Errorf("storage requires block device")
 	}
 	if kind == "pl011" && channelName == "" {
@@ -131,7 +149,7 @@ func makeARM64Device(runtime vmm.ARM64Runtime, thread *starlark.Thread, kind str
 		}
 	}
 	var host channel.ByteChannel
-	if channelName != "" {
+	if channelName != "" && kind != "virtio-mmio-console" {
 		var err error
 		host, err = runtime.GuestChannel(channelName)
 		if err != nil {
@@ -161,6 +179,52 @@ func makeARM64Device(runtime vmm.ARM64Runtime, thread *starlark.Thread, kind str
 	memory := runtime.Memory
 
 	switch kind {
+	case "goldfish-fb":
+		if irq < 32 || irq > 1019 || address&0xff != 0 || width == 0 || height == 0 ||
+			width > ramfb.MaxWidth || height > ramfb.MaxHeight {
+			return nil, fmt.Errorf("Goldfish framebuffer requires a 256-byte aligned address, GIC SPI ID, and valid dimensions")
+		}
+		return newARM64GoldfishFramebuffer(runtime, address, uint32(irq), width, height), nil
+	case "virtio-mmio-gpu":
+		if irq < 32 || irq > 1019 || address&0x1ff != 0 || width == 0 || height == 0 ||
+			width > ramfb.MaxWidth || height > ramfb.MaxHeight {
+			return nil, fmt.Errorf("virtio MMIO GPU requires 512-byte alignment, a GIC SPI ID, and valid dimensions")
+		}
+		bus := arm64VirtioGPUBus{runtime}
+		gpu, err := hypervisor.NewVirtioGPU(address, 0x200, uint32(irq), int(width), int(height), bus, bus)
+		if err != nil {
+			return nil, err
+		}
+		return &arm64VirtioGPU{gpu}, nil
+	case "virtio-mmio-rng":
+		if irq < 32 || irq > 1019 || address&0x1ff != 0 {
+			return nil, fmt.Errorf("virtio MMIO RNG requires 512-byte alignment and a GIC SPI ID")
+		}
+		return newVirtioMMIORNG(address, memory, func(level bool) error {
+			return runtime.SetSPI(uint32(irq), level)
+		}), nil
+	case "virtio-mmio-console":
+		if irq < 32 || irq > 1019 || address&0x1ff != 0 {
+			return nil, fmt.Errorf("virtio MMIO console requires 512-byte alignment and a GIC SPI ID")
+		}
+		port, err := runtime.GuestChannel(channelName)
+		if err != nil {
+			return nil, err
+		}
+		stream, ok := port.(*channel.Memory)
+		if !ok {
+			return nil, fmt.Errorf("virtio MMIO console requires a memory channel")
+		}
+		return newVirtioMMIOConsole(address, stream, memory, func(level bool) error {
+			return runtime.SetSPI(uint32(irq), level)
+		}), nil
+	case "virtio-mmio-block":
+		if irq < 32 || irq > 1019 || address&0x1ff != 0 || (version != 1 && version != 2) {
+			return nil, fmt.Errorf("virtio MMIO block requires 512-byte alignment, a GIC SPI ID in 32..1019, and version 1 or 2")
+		}
+		return newVirtioMMIOBlock(address, version == 2, disk, memory, func(level bool) error {
+			return runtime.SetSPI(uint32(irq), level)
+		}), nil
 	case "virtio-block":
 		return nativeARM64PCI(newVirtioPCIBlock(configBase, bar, disk, memory, msi).virtioPCI), nil
 	case "apple-storage-pci":
@@ -217,6 +281,9 @@ func makeARM64Device(runtime vmm.ARM64Runtime, thread *starlark.Thread, kind str
 		}
 		return &avpRTC{address: address, clock: runtime.Counter, start: ticks, epoch: runtime.EpochMicroseconds()}, nil
 	case "pl011":
+		if irq != -1 && (irq < 32 || irq > 1019) || uartClock == 0 {
+			return nil, fmt.Errorf("PL011 needs a positive clock and optional SPI ID in 32..1019")
+		}
 		var serial []byte
 		uart := pl011.New(address, func(b byte) error {
 			if len(serial) >= 1<<20 {
@@ -232,7 +299,7 @@ func makeARM64Device(runtime vmm.ARM64Runtime, thread *starlark.Thread, kind str
 				if err != nil {
 					return 0, err
 				}
-				if flags&0x10 != 0 {
+				if flags&0x10 != 0 && uart.InputCapacity() > 0 {
 					var b [1]byte
 					count, err := host.Read(b[:])
 					if err != nil && !errors.Is(err, channel.ErrWouldBlock) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) {
@@ -247,7 +314,30 @@ func makeARM64Device(runtime vmm.ARM64Runtime, thread *starlark.Thread, kind str
 			}
 			return uart.Read(a, n)
 		}
-		return &nativeARM64Device{contains: uart.Contains, read: read, write: uart.Write, flush: func() {
+		var poll func() error
+		if irq >= 0 {
+			uart.IRQ = func(level bool) error { return runtime.SetSPI(uint32(irq), level) }
+			poll = func() error {
+				var input [32]byte
+				if free := uart.InputCapacity(); free > 0 {
+					n, err := host.Read(input[:free])
+					if err != nil && !errors.Is(err, channel.ErrWouldBlock) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) {
+						return err
+					}
+					if n > 0 {
+						if err := uart.Receive(input[:n]); err != nil {
+							return err
+						}
+					}
+				}
+				ticks, freq, err := runtime.Counter()
+				if err != nil {
+					return err
+				}
+				return uart.Poll(ticks, freq, uartClock)
+			}
+		}
+		return &nativeARM64Device{contains: uart.Contains, read: read, write: uart.Write, poll: poll, flush: func() {
 			if len(serial) != 0 {
 				runtime.Emit("serial", string(serial))
 				serial = nil
@@ -255,4 +345,99 @@ func makeARM64Device(runtime vmm.ARM64Runtime, thread *starlark.Thread, kind str
 		}}, nil
 	}
 	return nil, fmt.Errorf("unknown device protocol %q", kind)
+}
+
+type arm64GoldfishFramebuffer struct {
+	*nativeARM64Device
+	framebuffer *goldfish.Framebuffer
+	scanout     []byte
+}
+
+func (d *arm64GoldfishFramebuffer) CaptureFrame() (*image.RGBA, error) {
+	if d.scanout == nil {
+		fb := d.framebuffer
+		d.scanout = make([]byte, ramfb.Pixels+int(fb.Width*fb.Height)*2)
+	}
+	if !d.framebuffer.Scanout(d.scanout) {
+		return nil, nil
+	}
+	return ramfb.Capture(d.scanout)
+}
+
+func newARM64GoldfishFramebuffer(runtime vmm.ARM64Runtime, base uint64, irq, width, height uint32) *arm64GoldfishFramebuffer {
+	fb := goldfish.Framebuffer{
+		Width: width, Height: height,
+		IRQ: func(level bool) error { return runtime.SetSPI(irq, level) },
+		Pixels: func(address, size uint64) ([]byte, error) {
+			return runtime.Memory(address, size, false)
+		},
+	}
+	now := func() (time.Time, error) {
+		ticks, freq, err := runtime.Counter()
+		if err != nil {
+			return time.Time{}, err
+		}
+		if freq == 0 || freq > math.MaxUint64/uint64(time.Second) {
+			return time.Time{}, fmt.Errorf("Goldfish framebuffer has invalid guest clock frequency %d", freq)
+		}
+		return time.Unix(int64(ticks/freq), int64(ticks%freq*uint64(time.Second)/freq)), nil
+	}
+	device := &nativeARM64Device{
+		contains: func(address uint64, size int) bool {
+			return size > 0 && address >= base && address-base < goldfish.FramebufferSize &&
+				uint64(size) <= goldfish.FramebufferSize-(address-base)
+		},
+		read: func(address uint64, size int) (uint64, error) { return fb.Read(address-base, size) },
+		write: func(address uint64, size int, value uint64) error {
+			t, err := now()
+			if err != nil {
+				return err
+			}
+			return fb.Write(address-base, size, value, t)
+		},
+		poll: func() error {
+			if fb.Deadline().IsZero() {
+				return nil
+			}
+			t, err := now()
+			if err != nil {
+				return err
+			}
+			return fb.Poll(t)
+		},
+	}
+	return &arm64GoldfishFramebuffer{nativeARM64Device: device, framebuffer: &fb}
+}
+
+// arm64VirtioGPUBus keeps DMA and interrupt delivery on the machine runtime.
+type arm64VirtioGPUBus struct{ vmm.ARM64Runtime }
+
+func (b arm64VirtioGPUBus) ReadIPA(address uint64, size int) ([]byte, error) {
+	if size < 0 {
+		return nil, fmt.Errorf("virtio GPU: invalid DMA size %d", size)
+	}
+	data, err := b.Memory(address, uint64(size), false)
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(nil), data...), nil
+}
+
+func (b arm64VirtioGPUBus) WriteIPA(address uint64, p []byte) error {
+	data, err := b.Memory(address, uint64(len(p)), true)
+	if err != nil {
+		return err
+	}
+	copy(data, p)
+	return nil
+}
+
+func (b arm64VirtioGPUBus) SetIRQ(id uint32, level bool) error {
+	return b.SetSPI(id, level)
+}
+
+type arm64VirtioGPU struct{ *hypervisor.VirtioGPU }
+
+func (g *arm64VirtioGPU) CaptureFrame() (*image.RGBA, error) {
+	return g.Capture(), nil
 }

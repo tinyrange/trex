@@ -83,6 +83,49 @@ func (c *CPU) systemInstruction(i uint32) (bool, error) {
 		}
 		return true, nil
 	}
+	if encoding == 0x8012 { // MDSCR_EL1
+		if c.currentEL == 0 {
+			return true, fmt.Errorf("arm64: MDSCR_EL1 access at EL0")
+		}
+		if read {
+			c.w(rd, c.mdscr, 64, false)
+			return true, nil
+		}
+		value := c.r(rd, false)
+		if value&(1<<15|1<<13|1) != 0 {
+			return true, fmt.Errorf("arm64: guest monitor debug and single-stepping are unsupported")
+		}
+		// TDCC controls EL0's access to debug communications, which this CPU
+		// already rejects. Retain the configuration for kernel save/restore.
+		c.mdscr = value & (1 << 12)
+		return true, nil
+	}
+	if encoding == 0xc208 { // SP_EL0
+		if c.currentEL == 0 || !c.useELStack {
+			return true, fmt.Errorf("arm64: SP_EL0 system register requires a privileged stack")
+		}
+		if read {
+			c.w(rd, c.sp, 64, false)
+		} else {
+			c.sp = c.r(rd, false)
+		}
+		return true, nil
+	}
+	if encoding == 0xc210 { // SPSel
+		if c.currentEL == 0 {
+			return true, fmt.Errorf("arm64: SPSel access at EL0")
+		}
+		if read {
+			var selected uint64
+			if c.useELStack {
+				selected = 1
+			}
+			c.w(rd, selected, 64, false)
+		} else {
+			c.useELStack = c.r(rd, false)&1 != 0
+		}
+		return true, nil
+	}
 	if encoding == 0xda10 {
 		if read {
 			c.w(rd, c.nzcv, 64, false)

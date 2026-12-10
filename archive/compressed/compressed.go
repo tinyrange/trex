@@ -1,4 +1,4 @@
-// Package compressed decodes gzip, bzip2, UNIX compress and UNIX pack streams
+// Package compressed decodes gzip, bzip2, LZ4, UNIX compress and UNIX pack streams
 // into bounded, in-memory random-access files. It validates complete streams
 // and their available size/checksum fields before publishing a file.
 package compressed
@@ -11,6 +11,7 @@ import (
 
 	"github.com/tinyrange/trex/archive/internal/bzip2"
 
+	"github.com/pierrec/lz4/v4"
 	"github.com/tinyrange/trex/storage"
 	starfile "github.com/tinyrange/trex/storage/star"
 	"go.starlark.net/starlark"
@@ -70,6 +71,11 @@ func open(source storage.Reader, format string, maximum int64, zeroPadding bool)
 		r = g
 	case "bzip2":
 		r = bzip2.NewReader(r)
+	case "lz4":
+		if source.Size() < 4 {
+			return nil, fmt.Errorf("lz4: truncated frame magic")
+		}
+		r = lz4.NewReader(r)
 	case "compress":
 		var err error
 		r, err = newUnixReader(source)

@@ -166,3 +166,91 @@ func TestVirtioPCIBlockQueueAndMSIX(t *testing.T) {
 		}
 	}
 }
+
+func TestVirtioMMIOBlockQueue(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { testVirtioMMIOBlockQueue(t, false) })
+	t.Run("modern", func(t *testing.T) { testVirtioMMIOBlockQueue(t, true) })
+}
+
+func testVirtioMMIOBlockQueue(t *testing.T, modern bool) {
+	image := bytes.Repeat([]byte{0xa5}, 512)
+	disk, err := block.NewFileDevice(darwinTestSource{bytes.NewReader(image)}, block.FileDeviceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ram := make([]byte, 0x4000)
+	memory := func(address, size uint64, _ bool) ([]byte, error) {
+		if address > uint64(len(ram)) || size > uint64(len(ram))-address {
+			return nil, block.ErrOutOfRange
+		}
+		return ram[address : address+size], nil
+	}
+	var irq bool
+	v := newVirtioMMIOBlock(0xa000000, modern, disk, memory, func(level bool) error {
+		irq = level
+		return nil
+	})
+	write := func(offset, value uint64) {
+		t.Helper()
+		if err := v.Write(v.base+offset, 4, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queueRegister := uint64(0x40)
+	if modern {
+		queueRegister = 0x44
+		if version, err := v.Read(v.base+4, 4); err != nil || version != 2 {
+			t.Fatalf("version = %d, %v", version, err)
+		}
+		write(0x70, 3)
+		write(0x70, 11) // The device must reject negotiation without VERSION_1.
+		if status, err := v.Read(v.base+0x70, 4); err != nil || status != 3 {
+			t.Fatalf("status without VERSION_1 = %d, %v", status, err)
+		}
+		write(0x24, 1)
+		write(0x20, 1) // VERSION_1
+		write(0x70, 11)
+		write(0x38, 8)
+		write(0x80, 0x1000)
+		write(0x90, 0x1080)
+		write(0xa0, 0x2000)
+		write(0x44, 1)
+		write(0x70, 15)
+	} else {
+		write(0x28, 4096)
+		write(0x70, 0)
+		write(0x38, 8)
+		write(0x3c, 4096)
+		write(0x40, 1) // Descriptor ring at 0x1000, aligned used ring at 0x2000.
+		write(0x70, 7)
+	}
+
+	for i, descriptor := range []struct {
+		address     uint64
+		size        uint32
+		flags, next uint16
+	}{
+		{0x3000, 16, 1, 1}, {0x3100, 512, 3, 2}, {0x3300, 1, 2, 0},
+	} {
+		entry := ram[0x1000+i*16:]
+		binary.LittleEndian.PutUint64(entry, descriptor.address)
+		binary.LittleEndian.PutUint32(entry[8:], descriptor.size)
+		binary.LittleEndian.PutUint16(entry[12:], descriptor.flags)
+		binary.LittleEndian.PutUint16(entry[14:], descriptor.next)
+	}
+	ram[0x3300] = 0xff
+	binary.LittleEndian.PutUint16(ram[0x1082:], 1)
+	write(0x50, 0)
+	if !irq || ram[0x3300] != 0 || !bytes.Equal(ram[0x3100:0x3300], image) ||
+		binary.LittleEndian.Uint16(ram[0x2002:]) != 1 || binary.LittleEndian.Uint32(ram[0x2008:]) != 513 {
+		t.Fatal("queue did not complete the read")
+	}
+	write(0x64, 1)
+	if irq {
+		t.Fatal("interrupt acknowledge did not lower the SPI")
+	}
+	write(0x70, 0)
+	if value, err := v.Read(v.base+queueRegister, 4); err != nil || value != 0 {
+		t.Fatalf("queue activation register after reset = %d, %v", value, err)
+	}
+}

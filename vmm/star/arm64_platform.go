@@ -2,6 +2,7 @@ package star
 
 import (
 	"fmt"
+	"image"
 	"sync"
 
 	scriptvalue "github.com/tinyrange/trex/script/value"
@@ -233,6 +234,17 @@ func (d *starARM64Devices) Poll() error {
 		}
 	}
 	return nil
+}
+func (d *starARM64Devices) CaptureFrame() (*image.RGBA, error) {
+	for _, device := range d.devices {
+		if source, ok := device.(vmmapi.ARM64FrameSource); ok {
+			frame, err := source.CaptureFrame()
+			if frame != nil || err != nil {
+				return frame, err
+			}
+		}
+	}
+	return nil, nil
 }
 func (d *starARM64Devices) Flush() {
 	for _, dev := range d.devices {

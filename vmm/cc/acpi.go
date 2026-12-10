@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/tinyrange/trex/firmware/acpi"
+	"github.com/tinyrange/trex/vmm/goldfish"
 	"j5.nz/cc/hypervisor"
 )
 
@@ -198,14 +199,15 @@ func (p *pc) installACPI() error {
 		}
 		aml = append(aml, data...)
 	}
-	if p.virtioGPU != nil {
-		data, err := (acpi.ISADevice{Name: "VGPU", ID: "LNRO0005", StringID: true, LevelIRQs: []uint32{virtioGPUIRQ}, Memory: [][2]uint32{{virtioGPUAddress, virtioGPUSize}}}).AML()
+	if p.goldfishFB != nil {
+		data, err := (acpi.ISADevice{Name: "GFFB", ID: "GFSH0004", StringID: true,
+			IRQs: []uint8{goldfishFBIRQ}, Memory: [][2]uint32{{goldfishFBAddress, goldfish.FramebufferSize}}}).AML()
 		if err != nil {
 			return err
 		}
 		aml = append(aml, data...)
 	}
-	if p.virtioGPU != nil {
+	if p.virtioGPU != nil && p.virtioGPUPCI == nil {
 		data, err := (acpi.ISADevice{Name: "VGPU", ID: "LNRO0005", StringID: true, LevelIRQs: []uint32{virtioGPUIRQ}, Memory: [][2]uint32{{virtioGPUAddress, virtioGPUSize}}}).AML()
 		if err != nil {
 			return err
@@ -257,7 +259,13 @@ func (p *pc) installACPI() error {
 	madt = append(madt, 1, 12, 0, 0)
 	madt = binary.LittleEndian.AppendUint32(madt, 0xfec00000)
 	madt = binary.LittleEndian.AppendUint32(madt, 0)
-	madt = append(madt, 2, 10, 0, 0, 2, 0, 0, 0, 0, 0)    // PIT IRQ0 -> GSI2.
+	timerPin := byte(2)
+	if cpu, ok := p.cpu.(interface{ LegacyPITIOAPICPin() byte }); ok {
+		timerPin = cpu.LegacyPITIOAPICPin()
+	}
+	if timerPin != 0 {
+		madt = append(madt, 2, 10, 0, 0, timerPin, 0, 0, 0, 0, 0)
+	}
 	madt = append(madt, 2, 10, 0, 9, 9, 0, 0, 0, 0x0d, 0) // SCI high/level.
 	madt = append(madt, 4, 6, 0xff, 0, 0, 1)              // NMI on LINT1.
 	madtAddr, err := table("APIC", 1, madt)

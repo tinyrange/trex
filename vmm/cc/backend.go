@@ -5,13 +5,14 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
-	"github.com/tinyrange/trex/vmm/ramfb"
 	"runtime"
 	"time"
 
 	blockstar "github.com/tinyrange/trex/block/star"
 	"github.com/tinyrange/trex/vmm"
 	"github.com/tinyrange/trex/vmm/device"
+	"github.com/tinyrange/trex/vmm/goldfish"
+	"github.com/tinyrange/trex/vmm/ramfb"
 	"j5.nz/cc/hypervisor"
 )
 
@@ -37,6 +38,11 @@ type Backend struct {
 	NestedVMX bool
 	I486      bool
 	VirtioGPU bool
+	VirGL     bool
+	// LinuxRGB565 selects RGB565 for the direct Linux VESA framebuffer.
+	LinuxRGB565 bool
+	// GoldfishFB exposes the RGB565 Goldfish device through ACPI.
+	GoldfishFB bool
 	// USB enables the UHCI keyboard and absolute pointer.
 	USB bool
 	// SB16 opts into ISA DSP 4.05 PCM with DMA1/5 and bounded capture.
@@ -65,7 +71,7 @@ func Available() bool {
 }
 func Capabilities() []string {
 	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
-		return arm64Capabilities()
+		return arm64MachineCapabilities(vmm.Machine{Display: vmm.Display{Mode: "capturable"}})
 	}
 	caps := pcCapabilities()
 	if hypervisor.ARM64Available() {
@@ -82,7 +88,11 @@ func Capabilities() []string {
 	return caps
 }
 func pcCapabilities() []string {
-	return []string{"boot.darwin", "boot.linux", "boot.amd64", "disk", "disk.bus.ide", "disk.bus.nvme", "disk.snapshot", "disk.geometry.chs", "display.capturable", "screenshot", "video.record.raw", "input.key", "input.pointer", "lifecycle.pause", "lifecycle.stop", "extension.cc.v1", "network.ethernet", "channel.shared-memory", "channel.serial"}
+	caps := []string{"boot.darwin", "boot.linux", "boot.amd64", "disk", "disk.bus.ide", "disk.bus.nvme", "disk.snapshot", "disk.geometry.chs", "display.capturable", "screenshot", "video.record.raw", "input.key", "input.pointer", "lifecycle.pause", "lifecycle.stop", "extension.cc.v1", "network.ethernet", "channel.shared-memory", "channel.serial"}
+	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
+		caps = append(caps, "disk.bus.virtio", "channel.virtio-console")
+	}
+	return caps
 }
 func (b *Backend) ID() string {
 	if b.Name != "" {
@@ -105,6 +115,15 @@ func (b *Backend) Capabilities() []string {
 	return caps
 }
 func (b *Backend) Validate(m vmm.Machine) []vmm.ValidationIssue {
+	if b.VirGL && (!b.VirtioGPU || b.UEFI || m.Architecture != "x86_64" || m.Boot == nil || runtime.GOOS != "linux") {
+		return []vmm.ValidationIssue{{Code: "cc.unsupported", Field: "virgl", Message: "VirGL requires a direct-boot x86-64 Linux PC with virtio_gpu on Linux", Backend: b.ID()}}
+	}
+	if b.LinuxRGB565 && (m.Boot == nil || m.Architecture != "x86_64" || m.Display.Mode != "capturable") {
+		return []vmm.ValidationIssue{{Code: "cc.unsupported", Field: "linux_rgb565", Message: "RGB565 requires x86-64 direct Linux boot with a capturable display", Backend: b.ID()}}
+	}
+	if b.GoldfishFB && (m.Boot == nil || m.Architecture != "x86_64" || m.Display.Mode != "capturable" || b.LinuxRGB565 || b.SVGA || b.PCIDisplay || b.UEFI) {
+		return []vmm.ValidationIssue{{Code: "cc.unsupported", Field: "goldfish_fb", Message: "Goldfish requires x86-64 direct Linux boot and exclusive use of the capturable display", Backend: b.ID()}}
+	}
 	if m.Architecture == "arm64" {
 		if b.I486 || b.PCIISABridge {
 			return []vmm.ValidationIssue{{Code: "cc.unsupported", Field: "architecture", Message: "i486 and PCI ISA bridge options require x86", Backend: b.ID()}}
@@ -113,7 +132,7 @@ func (b *Backend) Validate(m vmm.Machine) []vmm.ValidationIssue {
 			return []vmm.ValidationIssue{{Code: "cc.unsupported", Field: "nested_vmx", Message: "nested VMX requires the native Linux x86 accelerator", Backend: b.ID()}}
 		}
 		if b.VirtioGPU {
-			return []vmm.ValidationIssue{{Code: "cc.unsupported", Field: "virtio_gpu", Message: "ACPI virtio graphics requires the x86_64 UEFI platform", Backend: b.ID()}}
+			return []vmm.ValidationIssue{{Code: "cc.unsupported", Field: "virtio_gpu", Message: "this option requires the x86-64 platform", Backend: b.ID()}}
 		}
 		if len(b.deviceSpecs()) != 0 {
 			return []vmm.ValidationIssue{{Code: "cc.unsupported", Field: "devices", Message: "PCI attachments require an x86 PC", Backend: b.ID()}}
@@ -139,8 +158,8 @@ func (b *Backend) Validate(m vmm.Machine) []vmm.ValidationIssue {
 	if b.NestedVMX && (m.Boot == nil || m.Architecture != "x86_64" || b.CPUFactory != nil || runtime.GOOS != "linux") {
 		add("nested_vmx", "nested VMX requires Linux direct boot with the Linux native x86 accelerator")
 	}
-	if b.VirtioGPU && (!b.UEFI || m.Architecture != "x86_64") {
-		add("virtio_gpu", "ACPI virtio graphics requires the x86_64 UEFI platform")
+	if b.VirtioGPU && (m.Architecture != "x86_64" || (!b.UEFI && m.Boot == nil) || b.SVGA || b.GoldfishFB) {
+		add("virtio_gpu", "virtio graphics requires x86-64 UEFI or direct Linux boot and exclusive use of the display")
 	}
 	if b.SVGA && (b.PCIDisplay || b.UEFI || m.DarwinBoot != nil) {
 		add("svga", "SVGA II occupies the PCI display slot and requires BIOS boot")
@@ -200,7 +219,7 @@ func (b *Backend) Validate(m vmm.Machine) []vmm.ValidationIssue {
 	if len(b.deviceSpecs()) != 0 && (m.CPUs != 1 || b.UEFI || m.DarwinBoot != nil) {
 		add("devices", "experimental PCI attachments require a single-CPU BIOS PC without direct Darwin boot")
 	}
-	if err := device.Validate(b.deviceSpecs(), device.Profile{Architecture: m.Architecture, CPUs: m.CPUs, UEFI: b.UEFI}, b.reservedPCISlots()); err != nil {
+	if err := device.Validate(b.deviceSpecs(), device.Profile{Architecture: m.Architecture, CPUs: m.CPUs, UEFI: b.UEFI}, b.reservedPCISlots(m.Disks, m.Channels)); err != nil {
 		add("devices", err.Error())
 	}
 	if b.SB16 && m.CPUs > 1 {
@@ -240,16 +259,30 @@ func (b *Backend) Validate(m vmm.Machine) []vmm.ValidationIssue {
 	if m.Memory < 16<<20 || m.Memory > maxMemory || m.Memory%4096 != 0 {
 		add("memory", fmt.Sprintf("memory must be page-aligned and between 16 MiB and %d GiB", maxMemory>>30))
 	}
-	if len(m.Disks) > 1 || len(m.Disks) == 0 && m.Boot == nil && m.AMD64Boot == nil {
+	usesVirtio := len(m.Disks) > 0 && m.Disks[0].Bus == "virtio"
+	if !usesVirtio && (len(m.Disks) > 1 || len(m.Disks) == 0 && m.Boot == nil && m.AMD64Boot == nil) {
 		add("disks", "cc PC requires one IDE or NVMe disk")
 	}
+	if usesVirtio && (m.Architecture != "x86_64" || m.Boot == nil || b.UEFI) {
+		add("disks", "virtio disks require direct x86_64 Linux boot")
+	}
+	var virtioUnits [pcVirtioDiskCount]bool
 	for i, d := range m.Disks {
 		field := fmt.Sprintf("disks[%d]", i)
 		if d.Device == nil {
 			add(field, "disk device is required")
 			continue
 		}
-		if d.Bus != "" && d.Bus != "auto" && d.Bus != "ide" && d.Bus != "nvme" || d.Unit != 0 || d.Media != "" && d.Media != "disk" {
+		if usesVirtio {
+			switch {
+			case d.Bus != "virtio" || d.Media != "" && d.Media != "disk" || d.CHS != nil:
+				add(field, "virtio disks require disk media without CHS geometry and cannot be mixed with IDE or NVMe")
+			case d.Unit < 0 || d.Unit >= len(virtioUnits) || virtioUnits[d.Unit]:
+				add(field, "virtio disk must use a unique unit in the range 0–7")
+			default:
+				virtioUnits[d.Unit] = true
+			}
+		} else if d.Bus != "" && d.Bus != "auto" && d.Bus != "ide" && d.Bus != "nvme" || d.Unit != 0 || d.Media != "" && d.Media != "disk" {
 			add(field, "disk must use IDE or NVMe, unit zero and disk media")
 		}
 		if d.Bus == "nvme" && (!b.UEFI || m.Architecture != "x86_64" || b.PCIIDE || b.PIOOnly || b.IDEModel != "" && b.IDEModel != "synthetic" || d.CHS != nil) {
@@ -277,13 +310,27 @@ func (b *Backend) Validate(m vmm.Machine) []vmm.ValidationIssue {
 			add("networks", "Ethernet requires a switch and a unicast MAC")
 		}
 	}
-	if len(m.Channels) > 1 {
+	var legacyChannels, consoles int
+	names := make(map[string]bool)
+	for _, ch := range m.Channels {
+		if ch.Name == "" || names[ch.Name] {
+			add("channels", "each channel requires a unique nonempty name")
+		}
+		names[ch.Name] = true
+		switch ch.Kind {
+		case "serial", "shared-memory":
+			legacyChannels++
+		case "virtio-console":
+			consoles++
+		default:
+			add("channels", "unsupported PC channel kind: "+ch.Kind)
+		}
+	}
+	if legacyChannels > 1 {
 		add("channels", "cc PC supports one shared-memory or COM1 serial channel")
 	}
-	for _, channel := range m.Channels {
-		if channel.Kind != "shared-memory" && channel.Kind != "serial" || channel.Name == "" {
-			add("channels", "cc PC requires a named shared-memory or serial channel")
-		}
+	if consoles > pcVirtioConsoleCount || consoles != 0 && (m.Boot == nil || m.Architecture != "x86_64" || b.UEFI) {
+		add("channels", "PCI virtio consoles require direct x86-64 Linux boot and up to 32 ports")
 	}
 	if m.Display.Mode != "" && m.Display.Mode != "none" && m.Display.Mode != "capturable" {
 		add("display", "cc PC supports headless VGA capture")
@@ -318,28 +365,11 @@ func (b *Backend) Start(ctx context.Context, m vmm.Machine) (vmm.Driver, error) 
 	if issues := b.Validate(m); len(issues) != 0 {
 		return nil, &vmm.Error{Code: vmm.ErrorInvalid, Message: "invalid cc machine", Detail: issues[0].Field + ": " + issues[0].Message}
 	}
-	if m.Architecture == "arm64" {
-		m.Disks = append([]vmm.Disk(nil), m.Disks...)
-		for i, disk := range m.Disks {
-			if disk.Snapshot {
-				limit := b.OverlayLimit
-				if limit == 0 {
-					limit = 256 << 20
-				}
-				overlay, err := blockstar.NewOverlayDevice(disk.Device, limit, blockstar.DefaultOverlayChunk)
-				if err != nil {
-					return nil, err
-				}
-				m.Disks[i].Device = overlay
-			}
+	m.Disks = append([]vmm.Disk(nil), m.Disks...)
+	for i, disk := range m.Disks {
+		if !disk.Snapshot {
+			continue
 		}
-		return b.startARM64(ctx, m)
-	}
-	var disk vmm.Disk
-	if len(m.Disks) != 0 {
-		disk = m.Disks[0]
-	}
-	if disk.Snapshot {
 		limit := b.OverlayLimit
 		if limit == 0 {
 			limit = 256 << 20
@@ -348,7 +378,14 @@ func (b *Backend) Start(ctx context.Context, m vmm.Machine) (vmm.Driver, error) 
 		if err != nil {
 			return nil, err
 		}
-		disk.Device = overlay
+		m.Disks[i].Device = overlay
+	}
+	if m.Architecture == "arm64" {
+		return b.startARM64(ctx, m)
+	}
+	var disk vmm.Disk
+	if len(m.Disks) != 0 && m.Disks[0].Bus != "virtio" {
+		disk = m.Disks[0]
 	}
 	platform, err := b.newPlatform(ctx, m, disk)
 	if err != nil {
@@ -414,7 +451,10 @@ func (b *Backend) newPlatform(ctx context.Context, m vmm.Machine, disk vmm.Disk)
 		})
 	}
 	total := uint64(m.Memory) + ramfb.Size
-	if len(m.Channels) == 1 && m.Channels[0].Kind == "shared-memory" {
+	for _, ch := range m.Channels {
+		if ch.Kind != "shared-memory" {
+			continue
+		}
 		regions = append(regions, hypervisor.RAMRegion{Address: channelAddress, Offset: total, Size: channelSize})
 		total += channelSize
 	}
@@ -434,12 +474,26 @@ func (b *Backend) newPlatform(ctx context.Context, m vmm.Machine, disk vmm.Disk)
 		platform.sound = newSB16(platform.ram, cpu.SetIRQ)
 	}
 	platform.framebuffer = ram[m.Memory : uint64(m.Memory)+ramfb.Size]
+	if b.GoldfishFB {
+		platform.goldfishFB = &goldfish.Framebuffer{Width: 1280, Height: 720, Pixels: platform.inputMemory,
+			IRQ: func(level bool) error { return cpu.SetIRQ(goldfishFBIRQ, level) }}
+	}
+	devicesOwned := false
 	if b.VirtioGPU {
-		platform.virtioGPU, err = hypervisor.NewVirtioGPU(virtioGPUAddress, virtioGPUSize, virtioGPUIRQ, 1280, 720, nvmeMemory{platform}, cpu)
+		if b.UEFI {
+			platform.virtioGPU, err = hypervisor.NewVirtioGPU(virtioGPUAddress, virtioGPUSize, virtioGPUIRQ, 1280, 720, nvmeMemory{platform}, cpu)
+		} else {
+			err = platform.attachVirtioPCIGPU(b.VirGL)
+		}
 		if err != nil {
 			cpu.Close()
 			return nil, err
 		}
+		defer func() {
+			if !devicesOwned {
+				_ = platform.virtioGPU.Close()
+			}
+		}()
 	}
 	if disk.Bus == "nvme" {
 		platform.nvme = newPCINVMe(platform)
@@ -451,6 +505,12 @@ func (b *Backend) newPlatform(ctx context.Context, m vmm.Machine, disk vmm.Disk)
 		}
 		platform.ide.dmaEnabled = !b.PIOOnly
 		platform.ide.irq = platform.setIDEIRQ
+	}
+	if len(m.Disks) != 0 && m.Disks[0].Bus == "virtio" {
+		if err = platform.attachVirtioDisks(m.Disks); err != nil {
+			cpu.Close()
+			return nil, err
+		}
 	}
 	if b.HPET {
 		platform.hpet = newHPET(platform.now(), cpu.SetIRQ)
@@ -499,9 +559,16 @@ func (b *Backend) newPlatform(ctx context.Context, m vmm.Machine, disk vmm.Disk)
 			platform.nic = newNE2000(port, network.MAC, func(level bool) error { return cpu.SetIRQ(9, level) })
 		}
 	}
-	if len(m.Channels) == 1 {
-		platform.channelName = m.Channels[0].Name
-		platform.channelKind = m.Channels[0].Kind
+	for _, ch := range m.Channels {
+		if ch.Kind == "virtio-console" {
+			if err = platform.attachVirtioConsole(ch.Name); err != nil {
+				cpu.Close()
+				return nil, err
+			}
+			continue
+		}
+		platform.channelName = ch.Name
+		platform.channelKind = ch.Kind
 		if platform.channelKind == "serial" {
 			platform.serial.Attached = true
 			binary.LittleEndian.PutUint16(platform.ram[0x400:], 0x3f8)
@@ -514,11 +581,10 @@ func (b *Backend) newPlatform(ctx context.Context, m vmm.Machine, disk vmm.Disk)
 	}
 	platform.devices.Reserved = platform.deviceReservations
 	platform.devices.SetIRQ = platform.setDeviceIRQ
-	if err = platform.devices.Attach(b.deviceSpecs(), device.Profile{Architecture: m.Architecture, CPUs: m.CPUs, UEFI: b.UEFI}, b.reservedPCISlots()); err != nil {
+	if err = platform.devices.Attach(b.deviceSpecs(), device.Profile{Architecture: m.Architecture, CPUs: m.CPUs, UEFI: b.UEFI}, b.reservedPCISlots(m.Disks, m.Channels)); err != nil {
 		cpu.Close()
 		return nil, err
 	}
-	devicesOwned := false
 	defer func() {
 		if !devicesOwned {
 			_ = platform.devices.Close()
@@ -547,7 +613,14 @@ func (b *Backend) newPlatform(ctx context.Context, m vmm.Machine, disk vmm.Disk)
 		}
 	}
 	if m.Boot != nil {
-		if err = platform.installLinux(m.Boot, m.Display.Mode == "capturable"); err != nil {
+		var format uint32
+		if m.Display.Mode == "capturable" && !b.GoldfishFB {
+			format = ramfb.FormatBGRX
+			if b.LinuxRGB565 {
+				format = ramfb.FormatRGB565
+			}
+		}
+		if err = platform.installLinux(m.Boot, format); err != nil {
 			cpu.Close()
 			return nil, err
 		}

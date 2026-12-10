@@ -19,13 +19,21 @@ const channelCapacity = 1024
 
 type memoryChannel struct {
 	driver   *driver
+	console  *virtioConsole
 	mu       sync.Mutex
 	deadline time.Time
 	closed   bool
 }
 
 func (d *driver) Channel(ctx context.Context, name string) (channel.ByteChannel, error) {
+	c := &memoryChannel{driver: d}
 	if err := d.call(ctx, func() error {
+		for _, console := range d.pc.virtioConsoles {
+			if console.name == name {
+				c.console = console
+				return nil
+			}
+		}
 		if d.pc.channelName == "" || name != d.pc.channelName {
 			return fmt.Errorf("unknown cc channel %q", name)
 		}
@@ -33,7 +41,7 @@ func (d *driver) Channel(ctx context.Context, name string) (channel.ByteChannel,
 	}); err != nil {
 		return nil, err
 	}
-	return &memoryChannel{driver: d}, nil
+	return c, nil
 }
 func (c *memoryChannel) SetDeadline(t time.Time) error {
 	c.mu.Lock()
@@ -102,7 +110,9 @@ func (c *memoryChannel) operation(data []byte, write, wait bool) (int, error) {
 		n := 0
 		err := c.driver.call(ctx, func() error {
 			var err error
-			if c.driver.pc.channelKind == "serial" {
+			if c.console != nil {
+				n, err = c.console.transfer(data, write)
+			} else if c.driver.pc.channelKind == "serial" {
 				n, err = c.driver.pc.serialTransfer(data, write)
 			} else {
 				n, err = transfer(c.driver.pc.channelMemory, data, write)
