@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/hex"
-	starfile "github.com/tinyrange/trex/storage/star"
 	"io"
 	"testing"
+
+	"github.com/pierrec/lz4/v4"
+	starfile "github.com/tinyrange/trex/storage/star"
 )
 
 func gzipBytes(t *testing.T, data []byte) []byte {
@@ -80,5 +82,43 @@ func TestChunkBoundaries(t *testing.T) {
 	empty, err := Open(&starfile.Bytes{Data: gzipBytes(t, nil)}, "gzip", 1)
 	if err != nil || empty.Size() != 0 {
 		t.Fatalf("empty %v", err)
+	}
+}
+
+func TestLZ4Frames(t *testing.T) {
+	payload := bytes.Repeat([]byte("initramfs contents\x00"), chunkSize/19+100)
+	for _, frame := range []struct {
+		name   string
+		legacy bool
+	}{{"framed", false}, {"legacy", true}} {
+		t.Run(frame.name, func(t *testing.T) {
+			var out bytes.Buffer
+			writer := lz4.NewWriter(&out)
+			if err := writer.Apply(lz4.LegacyOption(frame.legacy)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writer.Write(payload); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			encoded := &starfile.Bytes{Data: out.Bytes()}
+			decoded, err := Open(encoded, "lz4", int64(len(payload)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := starfile.ReadAll(decoded)
+			if err != nil || !bytes.Equal(got, payload) {
+				t.Fatalf("decoded %d bytes: %v", len(got), err)
+			}
+			if _, err := Open(encoded, "lz4", int64(len(payload)-1)); err == nil {
+				t.Fatal("accepted oversized output")
+			}
+			truncated := &starfile.Bytes{Data: out.Bytes()[:out.Len()/2]}
+			if _, err := Open(truncated, "lz4", int64(len(payload))); err == nil {
+				t.Fatal("accepted a partial compressed block")
+			}
+		})
 	}
 }

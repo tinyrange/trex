@@ -11,12 +11,12 @@ import (
 // request sectors already include any region offset from the guest device tree.
 // An eight-byte zero Apple capability selects unencrypted VirtIO block requests.
 func newAppleStoragePCI(configBase uint64, bar uint32, role uint8, store block.Device, memory func(uint64, uint64, bool) ([]byte, error), msi func(uint64, uint32) error) *virtioPCI {
-	block := &virtioPCIBlock{disk: store}
+	block := &virtioBlock{disk: store}
 	v := newVirtioPCI(virtioPCIOptions{
 		ConfigBase: configBase, BAR: bar,
 		VendorID: 0x106b, DeviceID: 0x1a00, SubsystemVendorID: 0x106b, SubsystemID: 2,
 		Revision: 1, Class: 1, Subclass: 0x80,
-		Offered: block.offered,
+		Offered: block.blockFeatures,
 		DeviceConfig: func() [64]byte {
 			c := block.deviceConfig()
 			c[0x3c] = role

@@ -3,7 +3,10 @@ package cc
 import (
 	"encoding/binary"
 	"fmt"
+
+	"github.com/tinyrange/trex/vmm"
 	"github.com/tinyrange/trex/vmm/device"
+	"github.com/tinyrange/trex/vmm/goldfish"
 	"github.com/tinyrange/trex/vmm/ramfb"
 )
 
@@ -13,10 +16,22 @@ func reservedPCISlots() map[uint16]bool {
 	return map[uint16]bool{0: true, 8: true, 16: true, 24: true, 32: true}
 }
 
-func (b *Backend) reservedPCISlots() map[uint16]bool {
+func (b *Backend) reservedPCISlots(disks []vmm.Disk, channels []vmm.Channel) map[uint16]bool {
 	slots := reservedPCISlots()
 	if b.PCIISABridge {
 		slots[isaBridgeSlot<<3] = true
+	}
+	for _, disk := range disks {
+		if disk.Bus == "virtio" && disk.Unit >= 0 && disk.Unit < pcVirtioDiskCount {
+			slots[uint16(pcVirtioDiskSlot+disk.Unit)<<3] = true
+		}
+	}
+	bdf := uint16(pcVirtioConsoleSlot << 3)
+	for _, ch := range channels {
+		if ch.Kind == "virtio-console" {
+			slots[bdf] = true
+			bdf++
+		}
 	}
 	return slots
 }
@@ -41,7 +56,7 @@ func (p *pc) setDeviceIRQ(line uint32, on bool) error {
 	if p.uhci != nil {
 		reserved = reserved || line == uint32(p.uhci.config[0x3c])
 	}
-	if reserved {
+	if reserved || p.goldfishFB != nil && line == goldfishFBIRQ {
 		return fmt.Errorf("device: IRQ %d conflicts with the PC platform", line)
 	}
 	return p.cpu.SetIRQ(line, on)
@@ -57,6 +72,9 @@ func (p *pc) deviceReservations() []device.Region {
 	}
 	if len(p.ram) > pciMemoryBase {
 		regions = append(regions, device.Region{Space: device.Memory, Base: highRAMBase, Size: uint64(len(p.ram)) - pciMemoryBase})
+	}
+	if p.goldfishFB != nil {
+		regions = append(regions, device.Region{Space: device.Memory, Base: goldfishFBAddress, Size: goldfish.FramebufferSize})
 	}
 	if p.hpet != nil {
 		regions = append(regions, device.Region{Space: device.Memory, Base: hpetAddress, Size: 0x400})
@@ -76,6 +94,16 @@ func (p *pc) deviceReservations() []device.Region {
 		}
 		if p.pciNIC.config[4]&1 != 0 {
 			regions = append(regions, device.Region{Space: device.IO, Base: uint64(binary.LittleEndian.Uint32(p.pciNIC.config[0x14:]) &^ 7), Size: 8})
+		}
+	}
+	for _, disk := range p.virtioDisks {
+		if disk != nil && disk.config[4]&2 != 0 {
+			regions = append(regions, device.Region{Space: device.Memory, Base: uint64(disk.bar), Size: pcVirtioBARSize})
+		}
+	}
+	for _, c := range p.virtioConsoles {
+		if c.config[4]&2 != 0 {
+			regions = append(regions, device.Region{Space: device.Memory, Base: uint64(c.bar), Size: pcVirtioBARSize})
 		}
 	}
 	return regions

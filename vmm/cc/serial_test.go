@@ -201,6 +201,35 @@ func TestSerialChannelBackpressureAndRawBytes(t *testing.T) {
 	}
 }
 
+func TestSerialTHREReservesCompleteFIFOBurst(t *testing.T) {
+	now := time.Unix(100, 0)
+	u := uart16550Device{Attached: true}
+	if err := u.Write(2, 1, now, nil); err != nil {
+		t.Fatal(err)
+	}
+	u.TX = make([]byte, serialCapacity-16)
+	status, err := u.Read(5, now)
+	if err != nil || status&0x20 == 0 {
+		t.Fatalf("FIFO burst unavailable: %#x, %v", status, err)
+	}
+	for i := 0; i < 16; i++ {
+		if err := u.Write(0, byte(i), now, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := u.Write(0, 0xff, now, nil); err != nil || len(u.TX) != serialCapacity || u.TX[len(u.TX)-1] != 15 {
+		t.Fatalf("full FIFO write changed output: %v", err)
+	}
+	u.TX = u.TX[1:]
+	if status, _ = u.Read(5, now); status&0x20 != 0 {
+		t.Fatal("THRE with space for only one byte of a FIFO burst")
+	}
+	u.TX = u.TX[15:]
+	if status, _ = u.Read(5, now); status&0x20 == 0 {
+		t.Fatal("THRE did not recover after host drain")
+	}
+}
+
 func TestSerialChannelValidation(t *testing.T) {
 	for _, tc := range []struct {
 		channels []vmm.Channel

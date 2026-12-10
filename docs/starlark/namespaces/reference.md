@@ -5041,6 +5041,12 @@ Returns the decoded KWAJ file together with its original name, method and compre
 
 Reads level-0 LHA headers and stored lh0 or Huffman/LZSS lh5 payloads. Checks header byte sums, file CRC-16, declared sizes, terminal marker, path components and duplicate paths. Returns entries, files and find(path). Entries preserve raw name/header bytes, the packed DOS timestamp, DOS attributes, method, CRC, decoded data and a borrowed stored view. Backslashes become path separators; parent traversal and empty components are rejected. maximum_entries bounds records; maximum_decoded_bytes bounds total decoded bytes and each stored payload. Other header levels, directory records, compression methods and self-extractors are explicit gaps. Nested containers are not automatically decoded.
 
+### `archive.lz4`
+
+`archive.lz4(file, maximum_bytes=2GiB) -> file`
+
+Decodes LZ4 framed data into a bounded in-memory random-access file. Supports both current frames and the legacy frames used in Android initramfs images. Checks frame checksums when present. Legacy frames have no checksum.
+
 ### `archive.lzfse`
 
 `archive.lzfse(file, maximum_bytes=<unlimited>) -> file`
@@ -5341,6 +5347,12 @@ Builds a four-level x86-64 root and 4 KiB page tables. Each mapping is a tuple o
 
 Reads Android boot and vendor_boot v3/v4 headers, exposing bounded section files, command_line, version and page_size. Vendor v4 includes ramdisk fragments with type and board identifiers, plus a bootconfig section. Validates section/table bounds; does not decompress ramdisks or authenticate AVB signatures.
 
+### `binary.android_sparse`
+
+`binary.android_sparse(file, verify=False) -> file`
+
+Opens an Android sparse v1 image as a read-only raw file. Raw chunks borrow their source bytes, fill chunks repeat their four-byte pattern, and don't-care ranges read as zero. verify=True checks CRC records and any checksum in the image header.
+
 ### `binary.annotate`
 
 `binary.annotate(file, attrs) -> file`
@@ -5448,6 +5460,12 @@ Encodes a string into bytes using the selected character encoding, including exp
 `binary.encode_apple_device_tree(tree) -> file`
 
 Encodes an Apple flattened device tree from recursive records or dictionaries with properties (string-to-bytes), optional property_flags, and children lists. Uses the same bounded layout and validation as binary.apple_device_tree, preserves explicit flags, and creates a portable in-memory file. Template expressions require caller policy before kernel handoff.
+
+### `binary.encode_fdt`
+
+`binary.encode_fdt(tree) -> file`
+
+Builds a Linux flattened device tree from nested dictionaries with name, properties (string to bytes, with empty bytes for flags), and children. The root name is empty. Depth and encoded size are bounded.
 
 ### `binary.extents`
 
@@ -6147,9 +6165,9 @@ Returns a read-only file view of a live block device. Later device changes remai
 
 ### `cc.backend`
 
-`cc.backend(acpi=False, pci_ide=False, pci_display=False, virtio_gpu=False, hpet=False, uefi=False, usb=False, sb16=False, ide_model='synthetic', ide_dma=True, overlay_limit=268435456, run_timeout=30.0, private_apple_isa=False, nested_vmx=False, cpu_model='default', pci_isa_bridge=False, p390=False, p390_s370=False, p390_start='', devices=[], svga=False) -> vmm_backend`
+`cc.backend(acpi=False, pci_ide=False, pci_display=False, virtio_gpu=False, hpet=False, uefi=False, usb=False, sb16=False, ide_model='synthetic', ide_dma=True, overlay_limit=268435456, run_timeout=30.0, private_apple_isa=False, nested_vmx=False, cpu_model='default', pci_isa_bridge=False, p390=False, p390_s370=False, p390_start='', devices=[], svga=False, linux_rgb565=False, goldfish_fb=False, virgl=False) -> vmm_backend`
 
-Creates an in-process CrumbleCracker backend for Linux/amd64 KVM or native macOS ARM64 HVF. The i486 CPU model selects a uniprocessor i386 BIOS machine. pci_isa_bridge exposes a PCI-to-ISA bridge for fixed legacy devices. For direct Linux x86-64 boot, nested_vmx=True exposes Intel VMX when the accelerator supports it. ARM64 uses explicit CPU/load state and an optional caller-composed vmm.arm64_platform. The native loop dispatches MMIO, optional polling/lifecycle hooks and platform HVC before PSCI; it has no board map or OEM service policy. Native protocol devices receive placement, backing and wiring from the platform factory. run_timeout bounds ARM64 execution in seconds (default 30). private_apple_isa=True selects HVF private ISA level 3 before VM creation and requires com.apple.private.hypervisor on a configured host; this host option is independent of board selection and nested EL2. ARM64 is headless and supports one CPU, named byte channels and snapshot-backed block resources. RAM must align to host pages; memory protection applies to both guest CPU access and emulated DMA. PC devices and Intel symbol/disassembly helpers below apply to x86 guests. devices accepts independent native PCI construction specifications, currently on single-CPU x86 BIOS PCs without direct Darwin boot; model-specific profile checks also apply. See docs/device-models.md for the portable model/backend boundary and adding new models without editing dispatch. cc.backend(devices=[cc.p390(...)]) opts into an experimental i386-only IBM P/390 PCI adapter (1014:0036, subsystem 1014:0059) with a 32-byte I/O BAR and 4 MiB memory aperture. A portable HLE monitor connects original OS/2 support to the native ESA/390 engine and 32 MiB storage; it does not execute IBM ASIC microcode. Implemented paths include bootstrap/LIC upload retention, monitor initialization/storage size/cache-key mode, distinct normal/initial/clear reset semantics, manual start/stop/all-register commit and snapshot/Store Status/channel reset/restart, exact instruction-count stepping, coherent storage windows, PCI interrupt acknowledgment, and original AWSCHAN device-manager channel handoff. Format-0/format-1 WRITE+READ chains through the supplied IBM AWSXAMP manager, asynchronous ESA I/O interruption and TSCH are verified by the fresh-image smoke, including channel service after instruction stepping with the original MANOPS stop-event consumer registered. Original AWSCKD READ IPL/READ DATA from a native-constructed CKD_P370 3390 volume and original AWS3215 WRITE/READ INQUIRY with exact EBCDIC keyboard response are verified. Normal/clear and Stop Yes sample-record IPL through original AWSCHAN/AWSXAMP are also verified: the manual completion waits for actual host start acceptance, successful terminal status and a valid loaded PSW. Manual preparation 22 is a stopped/idle synchronization barrier preserving architectural state, tested natively and through original AWSIPL. p390_s370=True selects the native classic S/370 CPU with SIO/TIO/HIO/TCH/STIDC, CSW and BC/EC interrupts over the same ESA OS/2 monitor ABI, not original ASIC dynamic-mode selection. cc.p390(s370=True, start=...) selects those CPU/clock options; start is an RFC3339 TOD epoch. Legacy p390/p390_s370/p390_start backend options remain compatibility shorthands using exactly the same attachment path. cc.v1.state()['devices'] maps attachment names to native model state; device_read(name, space, address, size) observes model-defined storage with a 64 KiB bound. P/390 exposes main and aperture spaces, without guest descriptor/key mutation. Original AWSIPL/AWSCKD/AWS3215 reaches MVS 3.8j NIP and paging initialization; this is not a completed MVS/JES2 or GUI IPL proof. Nonblank load parameters, remaining monitor operations and full channel/IPL compatibility are not implemented. Unsupported replies/commands fail explicitly. cc.v1.state()['p390'] reports actual CPU/mailbox state, request/completion/status counts and bounded/coalesced transfers; read_physical can inspect the decoded adapter aperture with the usual 64 KiB limit; p390_read(address, size) observes absolute architectural storage, read-only with a 64 KiB limit and without changing keys or OS/2 descriptors. Original-host storage reads set reference bits and writes set reference/change bits. The i386 and x86_64 platforms provide Go BIOS services, one ATA disk, VGA capture and PS/2 input. ACPI is automatic for x86_64 and optional for i386. uefi=True selects native Go UEFI for x86_64 GPT disks, enables PCI IDE, and provides a 1280x720 GOP framebuffer. Native UEFI PCs accept cpus=1..4 as one package without SMT; other PC profiles remain single-CPU. All-core pause/stop/capture barriers precede inspection and teardown. cc.v1.cpus() returns per-core register summaries; state/read_virtual use CPU0, and breakpoint/step require one CPU. RAM supports 16 MiB through 8 GiB for x86_64 BIOS/direct Darwin, 3 GiB for i386, or 16 GiB with uefi=True. usb=True on x86_64 enables a UHCI keyboard and absolute pointer with wheel; PS/2 keyboard fallback remains until USB enumeration. RAM beyond 3 GiB is mapped above 4 GiB, leaving the PCI MMIO window unmapped as RAM. hpet=True adds a 100 MHz HPET with three comparators and enables ACPI. pci_display=True exposes the 1234:cc02 TRF1 PCI framebuffer at bus 0 device 2, with an 8 MiB BAR at 0xe0000000; it requires a compatible guest display driver. svga=True selects a VMware SVGA II adapter with a 32-bit linear framebuffer, legacy FIFO and hardware cursor on the BIOS PC. virtio_gpu=True adds a native 2D virtio-MMIO display on x86_64 UEFI, with guest scanout available to capture. pci_ide enables ACPI and a generic PCI IDE controller with PIO and bus-master DMA; ide_dma=False selects a PIO-only disk. ide_model='synthetic' preserves the generic compatibility controller; 'ich7-pata' requires PCI IDE and selects the 8086:27df profile with one primary disk, compatibility IRQ14 and native INTA routed to GSI16. The secondary channel has no disk. Timing registers are recorded; electrical cable timing is not simulated. The cc.v1 extension provides bounded read_virtual, original kernel symbol lookup and read-only disassemble observations for direct Darwin boot. overlay_limit bounds dirty snapshot memory in bytes (default 256 MiB). vmm.start creates the guest from portable memory and disk intent.
+Creates an in-process CrumbleCracker backend for Linux/amd64 KVM or native macOS ARM64 HVF. The i486 CPU model selects a uniprocessor i386 BIOS machine. pci_isa_bridge exposes a PCI-to-ISA bridge for fixed legacy devices. For direct Linux x86-64 boot with a capturable display, linux_rgb565=True selects a 16-bit RGB565 VESA framebuffer. goldfish_fb=True selects the ACPI Goldfish RGB565 framebuffer instead of VESA. For direct Linux x86-64 boot, nested_vmx=True exposes Intel VMX when the accelerator supports it. ARM64 uses explicit CPU/load state and an optional caller-composed vmm.arm64_platform. The native loop dispatches MMIO, optional polling/lifecycle hooks and platform HVC before PSCI; it has no board map or OEM service policy. Native protocol devices receive placement, backing and wiring from the platform factory. run_timeout bounds ARM64 execution in seconds (default 30). private_apple_isa=True selects HVF private ISA level 3 before VM creation and requires com.apple.private.hypervisor on a configured host; this host option is independent of board selection and nested EL2. ARM64 is headless and supports one CPU, named byte channels and snapshot-backed block resources. RAM must align to host pages; memory protection applies to both guest CPU access and emulated DMA. PC devices and Intel symbol/disassembly helpers below apply to x86 guests. devices accepts independent native PCI construction specifications, currently on single-CPU x86 BIOS PCs without direct Darwin boot; model-specific profile checks also apply. See docs/device-models.md for the portable model/backend boundary and adding new models without editing dispatch. cc.backend(devices=[cc.p390(...)]) opts into an experimental i386-only IBM P/390 PCI adapter (1014:0036, subsystem 1014:0059) with a 32-byte I/O BAR and 4 MiB memory aperture. A portable HLE monitor connects original OS/2 support to the native ESA/390 engine and 32 MiB storage; it does not execute IBM ASIC microcode. Implemented paths include bootstrap/LIC upload retention, monitor initialization/storage size/cache-key mode, distinct normal/initial/clear reset semantics, manual start/stop/all-register commit and snapshot/Store Status/channel reset/restart, exact instruction-count stepping, coherent storage windows, PCI interrupt acknowledgment, and original AWSCHAN device-manager channel handoff. Format-0/format-1 WRITE+READ chains through the supplied IBM AWSXAMP manager, asynchronous ESA I/O interruption and TSCH are verified by the fresh-image smoke, including channel service after instruction stepping with the original MANOPS stop-event consumer registered. Original AWSCKD READ IPL/READ DATA from a native-constructed CKD_P370 3390 volume and original AWS3215 WRITE/READ INQUIRY with exact EBCDIC keyboard response are verified. Normal/clear and Stop Yes sample-record IPL through original AWSCHAN/AWSXAMP are also verified: the manual completion waits for actual host start acceptance, successful terminal status and a valid loaded PSW. Manual preparation 22 is a stopped/idle synchronization barrier preserving architectural state, tested natively and through original AWSIPL. p390_s370=True selects the native classic S/370 CPU with SIO/TIO/HIO/TCH/STIDC, CSW and BC/EC interrupts over the same ESA OS/2 monitor ABI, not original ASIC dynamic-mode selection. cc.p390(s370=True, start=...) selects those CPU/clock options; start is an RFC3339 TOD epoch. Legacy p390/p390_s370/p390_start backend options remain compatibility shorthands using exactly the same attachment path. cc.v1.state()['devices'] maps attachment names to native model state; device_read(name, space, address, size) observes model-defined storage with a 64 KiB bound. P/390 exposes main and aperture spaces, without guest descriptor/key mutation. Original AWSIPL/AWSCKD/AWS3215 reaches MVS 3.8j NIP and paging initialization; this is not a completed MVS/JES2 or GUI IPL proof. Nonblank load parameters, remaining monitor operations and full channel/IPL compatibility are not implemented. Unsupported replies/commands fail explicitly. cc.v1.state()['p390'] reports actual CPU/mailbox state, request/completion/status counts and bounded/coalesced transfers; read_physical can inspect the decoded adapter aperture with the usual 64 KiB limit; p390_read(address, size) observes absolute architectural storage, read-only with a 64 KiB limit and without changing keys or OS/2 descriptors. Original-host storage reads set reference bits and writes set reference/change bits. The i386 and x86_64 platforms provide Go BIOS services, one ATA disk, VGA capture and PS/2 input. On Linux/amd64 KVM, direct x86-64 Linux boot also accepts up to eight PCI Virtio block disks using bus='virtio' and units 0 through 7. The units occupy PCI slots 00:08.0 through 00:0f.0 and require guest MSI-X support. ACPI is automatic for x86_64 and optional for i386. uefi=True selects native Go UEFI for x86_64 GPT disks, enables PCI IDE, and provides a 1280x720 GOP framebuffer. Native x86_64 UEFI and direct Linux PCs accept cpus=1..4 as one package without SMT; other PC profiles remain single-CPU. All-core pause/stop/capture barriers precede inspection and teardown. cc.v1.cpus() returns per-core register summaries; state/read_virtual use CPU0, and breakpoint/step require one CPU. RAM supports 16 MiB through 8 GiB for x86_64 BIOS/direct Darwin, 3 GiB for i386, or 16 GiB with uefi=True. usb=True on x86_64 enables a UHCI keyboard and absolute pointer with wheel; PS/2 keyboard fallback remains until USB enumeration. RAM beyond 3 GiB is mapped above 4 GiB, leaving the PCI MMIO window unmapped as RAM. hpet=True adds a 100 MHz HPET with three comparators and enables ACPI. pci_display=True exposes the 1234:cc02 TRF1 PCI framebuffer at bus 0 device 2, with an 8 MiB BAR at 0xe0000000; it requires a compatible guest display driver. svga=True selects a VMware SVGA II adapter with a 32-bit linear framebuffer, pitch lock, legacy FIFO and hardware cursor on the BIOS PC. virtio_gpu=True adds a capturable native 2D display using virtio-MMIO on x86_64 UEFI or virtio PCI at 00:10.0 on direct x86_64 Linux boot. On a Linux host, virgl=True enables 3D VirGL on the PCI GPU using a surfaceless EGL desktop OpenGL 4.1 context. pci_ide enables ACPI and a generic PCI IDE controller with PIO and bus-master DMA; ide_dma=False selects a PIO-only disk. ide_model='synthetic' preserves the generic compatibility controller; 'ich7-pata' requires PCI IDE and selects the 8086:27df profile with one primary disk, compatibility IRQ14 and native INTA routed to GSI16. The secondary channel has no disk. Timing registers are recorded; electrical cable timing is not simulated. The cc.v1 extension provides bounded read_virtual, original kernel symbol lookup and read-only disassemble observations for direct Darwin boot. overlay_limit bounds dirty snapshot memory in bytes (default 256 MiB). vmm.start creates the guest from portable memory and disk intent.
 
 ### `cc.boot_bsd`
 
@@ -6432,6 +6450,18 @@ Reads IBM/Microsoft MAPSYM .SYM bytes or a file into unrelocated symbol records 
 `debug.select(values, timeout=-1)`
 
 Waits until one of the supplied selectable values is ready, returning that value, or None on timeout. Read the event from the returned source separately; selection itself does not consume the event. For byte channels, readiness includes data, stream closure, or a spurious change notification (such as checkpoint restoration): retry the read to distinguish them. A closed debugger/event session still reports EOF.
+
+### `emulator.arm_goldfish`
+
+`emulator.arm_goldfish(kernel, initrd, banks, memory=128MiB, command_line="", page_size=2048, spare_size=64, pages_per_block=64) -> arm_goldfish_machine`
+
+Starts an in-process ARM926 Goldfish from a Linux zImage and initramfs. The banks dictionary maps MTD names to packed NAND block devices in enumeration order.
+
+### `emulator.goldfish_nand_image`
+
+`emulator.goldfish_nand_image(capacity, factory=None, page_size=2048, spare_size=64, pages_per_block=64) -> file`
+
+Extends complete packed factory pages with erased bytes. Capacity counts the data bytes, excluding spare area.
 
 ### `emulator.ip12`
 
@@ -6951,6 +6981,12 @@ Builds an IRIX-compatible XFS v4 volume from Unix entry dictionaries and a 16-by
 
 Reads the XFS directories along the requested path and returns the selected inode and its borrowed data. An absent entry returns None. Symlinks are exposed as data, and unrelated directory trees are left unread.
 
+### `filesystem.yaffs2_factory`
+
+`filesystem.yaffs2_factory(file, maximum_entries=100000) -> list`
+
+Reads an Android mkyaffs2image factory image with 2048-byte data pages and 64-byte spare areas. Returns Unix entry dictionaries with ownership, modes, links and lazy file contents accepted by filesystem.ext4_build. Validates the original object and chunk tags in write order.
+
 ### `firmware.acpi_compatible_id`
 
 `firmware.acpi_compatible_id(device, compatible_id)`
@@ -7349,9 +7385,9 @@ Creates an explicit single-CPU x86-64 long-mode handoff from a portable physical
 
 ### `vmm.arm64_boot`
 
-`vmm.arm64_boot(image, address, memory_base, entry=None, registers=None, system=None) -> vmm_arm64_boot`
+`vmm.arm64_boot(image, address, memory_base, entry=None, registers=None, system=None, guest_debug_exceptions=False) -> vmm_arm64_boot`
 
-Creates a board-independent ARM64 handoff with explicit physical RAM base, image address, entry point and optional X0-X30/system registers. It contains no devices, firmware commands, NVRAM or board selection. Generic validation checks load ranges and instruction alignment; native backends separately enforce host-page constraints. Compose hardware with vmm.arm64_platform and pass it independently to vmm.machine. Native cc currently provides one CPU and headless execution; stopped cc.v1 exposes bounded read_physical and read_virtual until VM close.
+Creates a board-independent ARM64 handoff with explicit physical RAM base, image address, entry point and optional X0-X30/system registers. It contains no devices, firmware commands, NVRAM or board selection. Generic validation checks load ranges and instruction alignment; native backends separately enforce host-page constraints. Compose hardware with vmm.arm64_platform and pass it independently to vmm.machine. Native cc provides one CPU. Set guest_debug_exceptions=True to deliver architectural debug exceptions to the guest. After the machine stops, cc.v1 exposes bounded read_physical and read_virtual until VM close.
 
 ### `vmm.arm64_platform`
 
@@ -8875,6 +8911,12 @@ Methods and attributes: `entries`, `files`, `find(name, occurrence=0)`.
 One ar member, combining ownership, mode and timestamp metadata with a file view of its payload. Byte reads and slices operate on this member, not on the enclosing archive.
 
 Methods and attributes: `binary`, `bytes`, `gid`, `hex`, `mode`, `mtime`, `name`, `read`, `size`, `slice`, `uid`.
+
+### `arm_goldfish_machine` value
+
+An ARM926 Goldfish with bounded execution, a duplex serial channel, packed NAND banks, a keyboard and RGB565 display capture. Run results report the stop reason, step count, PC, CPSR and detail. Use Linux input key codes with key(). Read RAM and capture display while execution is paused between runs.
+
+Methods and attributes: `close()`, `key(code, down)`, `read_ram(address, size)`, `registers()`, `run(steps)`, `screenshot()`, `serial()`.
 
 ### `auto` value
 

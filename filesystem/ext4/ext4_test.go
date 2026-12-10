@@ -25,6 +25,34 @@ func imageBytes(t *testing.T, entries []unixfs.Entry, size int64) []byte {
 	return b
 }
 
+func TestReadSharedExtents(t *testing.T) {
+	const shared = "shared file contents"
+	b := imageBytes(t, []unixfs.Entry{
+		{Path: "one", Mode: 0100644, Data: strings.NewReader(shared)},
+		{Path: "two", Mode: 0100644, Data: strings.NewReader(strings.Repeat("x", len(shared)))},
+	}, 8<<20)
+	sb := b[1024:2048]
+	put32(sb, 100, u32(sb, 100)|0x4000)
+	table := int(u32(b[4096:], 8)) * 4096
+	inodeSize := int(u16(sb, 88))
+	first := b[table+10*inodeSize:]
+	second := b[table+11*inodeSize:]
+	copy(second[40:100], first[40:100])
+
+	root := auto.Open(bytes.NewReader(b), "shared.ext4", auto.Options{})
+	for _, name := range []string{"one", "two"} {
+		file, err := root.Resolve(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := file.Reader()
+		got, err := io.ReadAll(io.NewSectionReader(r, 0, r.Size()))
+		if err != nil || string(got) != shared {
+			t.Fatalf("%s: read %q, %v", name, got, err)
+		}
+	}
+}
+
 func TestSymlinkBoundaryAndExtendedAttributes(t *testing.T) {
 	target59 := strings.Repeat("a", 59)
 	target60 := strings.Repeat("b", 60)

@@ -34,7 +34,7 @@ func TestLinuxHandoff(t *testing.T) {
 	boot := &vmm.LinuxBoot{Kernel: bytes.NewReader(kernel), Initramfs: bytes.NewReader(initrd), CommandLine: commandLine}
 	cpu := &darwinTestCPU{}
 	p := &pc{cpu: cpu, ram: make([]byte, memorySize), framebuffer: make([]byte, ramfb.Size), acpi: &acpiPM{}, ports: make(map[uint16]byte)}
-	if err := p.installLinux(boot, true); err != nil {
+	if err := p.installLinux(boot, ramfb.FormatBGRX); err != nil {
 		t.Fatal(err)
 	}
 	r, s := cpu.regs, cpu.sys
@@ -68,7 +68,21 @@ func TestLinuxHandoff(t *testing.T) {
 	}
 
 	boot.Initramfs = bytes.NewReader(make([]byte, 3<<20))
-	if err := p.installLinux(boot, false); err == nil || !strings.Contains(err.Error(), "overlaps") {
+	if err := p.installLinux(boot, 0); err == nil || !strings.Contains(err.Error(), "overlaps") {
 		t.Fatalf("accepted initramfs overlapping decompressor workspace: %v", err)
+	}
+}
+
+func TestLinuxRGB565Framebuffer(t *testing.T) {
+	p := &pc{framebuffer: make([]byte, ramfb.Size)}
+	var screen [64]byte
+	p.installLinuxFramebuffer(screen[:], ramfb.FormatRGB565)
+	le := binary.LittleEndian
+	if le.Uint16(screen[0x16:]) != 16 || le.Uint16(screen[0x24:]) != 2560 ||
+		!bytes.Equal(screen[0x26:0x2e], []byte{5, 11, 6, 5, 5, 0, 0, 0}) {
+		t.Fatalf("wrong VESA screen info: %x", screen)
+	}
+	if le.Uint32(p.framebuffer[16:]) != 2560 || le.Uint32(p.framebuffer[20:]) != ramfb.FormatRGB565 {
+		t.Fatal("capture layout disagrees with RGB565 VESA screen info")
 	}
 }

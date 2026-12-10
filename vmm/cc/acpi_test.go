@@ -16,6 +16,34 @@ type acpiTestCPU struct{ hypervisor.X86 }
 
 func (*acpiTestCPU) SetIRQ(uint32, bool) error { return nil }
 
+type acpiTimerTestCPU struct{ acpiTestCPU }
+
+func (*acpiTimerTestCPU) LegacyPITIOAPICPin() byte { return 0 }
+
+func TestACPITimerOverrideFollowsInterruptController(t *testing.T) {
+	override := []byte{2, 10, 0, 0, 2, 0, 0, 0, 0, 0}
+	for _, tc := range []struct {
+		cpu      hypervisor.X86
+		override bool
+	}{
+		{&acpiTestCPU{}, true},
+		{&acpiTimerTestCPU{}, false},
+	} {
+		p := &pc{ram: make([]byte, 1<<20), cpu: tc.cpu, now: time.Now}
+		if err := p.installACPI(); err != nil {
+			t.Fatal(err)
+		}
+		start := bytes.Index(p.ram[0xe1000:0xf0000], []byte("APIC")) + 0xe1000
+		if start < 0xe1000 {
+			t.Fatal("missing APIC table")
+		}
+		length := int(binary.LittleEndian.Uint32(p.ram[start+4:]))
+		if found := bytes.Contains(p.ram[start+44:start+length], override); found != tc.override {
+			t.Errorf("%T: IRQ0 redirect = %t, want %t", tc.cpu, found, tc.override)
+		}
+	}
+}
+
 func TestPCIISABridgeHostsSerialPort(t *testing.T) {
 	p := &pc{isaBridge: true, ram: make([]byte, 1<<20), cpu: &acpiTestCPU{}, now: time.Now}
 	p.serial.Attached = true

@@ -2,6 +2,7 @@ package vmm
 
 import (
 	"context"
+	"image"
 
 	"github.com/tinyrange/trex/channel"
 )
@@ -28,6 +29,12 @@ type ARM64Device interface {
 	Contains(address uint64, size int) bool
 	Read(address uint64, size int) (uint64, error)
 	Write(address uint64, size int, value uint64) error
+}
+
+// ARM64FrameSource copies scanout while the execution thread owns guest RAM.
+// A nil frame means the device does not currently have an active scanout.
+type ARM64FrameSource interface {
+	CaptureFrame() (*image.RGBA, error)
 }
 
 // Optional device lifecycle methods are Poll() error, Flush(), Close() error.

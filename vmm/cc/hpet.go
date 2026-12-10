@@ -98,8 +98,8 @@ func (h *hpet) expire(i int, now time.Time) {
 	}
 }
 
-// irq uses the accelerator's legacy input line numbers (IRQ0 is routed to
-// IOAPIC pin 2 by the PC interrupt controller), not the programmable timer route.
+// In legacy mode the accelerator routes the timer's ISA input lines to its
+// interrupt controllers. Other modes use the comparator's programmed route.
 func (h *hpet) irq(i int) uint32 {
 	if h.config&2 != 0 && i < 2 {
 		if i == 0 {

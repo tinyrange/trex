@@ -30,7 +30,9 @@ type CPU struct {
 	exclusiveValid                  bool
 	x                               [31]uint64
 	sp, pc, nzcv                    uint64
-	currentEL                       uint64
+	spEL                            [3]uint64
+	useELStack                      bool
+	currentEL, mdscr                uint64
 	daif                            uint64
 	cycles                          uint64
 	pmcr, pmcnten, divider, pmovs   uint64
@@ -112,7 +114,7 @@ func (c *CPU) Register(name string) (uint64, error) {
 	case "pc":
 		return c.pc, nil
 	case "sp":
-		return c.sp, nil
+		return *c.stackPointer(), nil
 	case "nzcv":
 		return c.nzcv, nil
 	case "current_el":
@@ -192,7 +194,7 @@ func (c *CPU) SetRegister(name string, v uint64) error {
 		c.pc = v
 		return nil
 	case "sp":
-		c.sp = v
+		*c.stackPointer() = v
 		return nil
 	case "nzcv":
 		c.nzcv = v & 0xf0000000
@@ -232,10 +234,16 @@ func mask(n uint32) uint64 {
 	return (uint64(1) << n) - 1
 }
 func sext(v uint64, n uint32) uint64 { return uint64(int64(v<<(64-n)) >> (64 - n)) }
+func (c *CPU) stackPointer() *uint64 {
+	if c.useELStack && c.currentEL != 0 {
+		return &c.spEL[c.currentEL/4-1]
+	}
+	return &c.sp
+}
 func (c *CPU) r(n uint32, sp bool) uint64 {
 	if n == 31 {
 		if sp {
-			return c.sp
+			return *c.stackPointer()
 		}
 		return 0
 	}
@@ -245,7 +253,7 @@ func (c *CPU) w(n uint32, v uint64, width uint32, sp bool) {
 	v &= mask(width)
 	if n == 31 {
 		if sp {
-			c.sp = v
+			*c.stackPointer() = v
 		}
 		return
 	}
@@ -996,6 +1004,11 @@ func (c *CPU) step(m, physical cpu.Memory) (cpu.Effect, error) {
 		} else {
 			c.system[10] = pa&0x0000fffffffff000 | attributes
 		}
+	case opSPSelImmediate:
+		if c.currentEL == 0 {
+			return effect, fmt.Errorf("arm64: SPSel access at EL0")
+		}
+		c.useELStack = i&(1<<8) != 0
 	case opDAIFImmediate: // MSR DAIFSet/DAIFClr,#imm4
 		if c.currentEL == 0 {
 			return effect, fmt.Errorf("arm64: DAIF immediate access at EL0")

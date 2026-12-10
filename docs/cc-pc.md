@@ -323,9 +323,8 @@ repeated cancellation followed by resumed IO.
 
 `vmm.channel("serial", name="agent")` attaches COM1 at I/O 3f8h, IRQ 4,
 with BIOS data-area and ACPI enumeration. `vm.channel("agent")` provides the
-portable bidirectional byte-channel interface. One named endpoint is allowed:
-either serial or shared memory. Raw bytes are preserved; a full receive FIFO
-applies host backpressure instead of dropping input.
+portable bidirectional byte-channel interface. A PC can attach one COM1 or shared-memory endpoint. The channel preserves raw
+bytes and applies backpressure when the receive FIFO fills.
 
 The UART implements divisor latches, 1/16-byte receive buffering, FIFO interrupt
 thresholds, the four-character receive timeout, line/modem status, loopback,
@@ -334,6 +333,14 @@ has a bounded queue and also remains visible in the existing console capture.
 Fresh native USER communication smokes pass on Windows 1.01, 2.03 and 3.11.
 BIOS INT14 initialization and status operate on the same advertised COM1;
 absent ports and unimplemented BIOS functions retain explicit failure status.
+
+### Virtio console byte channels
+
+On a direct-boot x86-64 Linux PC, each `vmm.channel("virtio-console", name=...)`
+attaches an independent PCI console. Up to 32 consoles can coexist with COM1.
+The host accesses each port with `vm.channel(name)`. The guest virtio console
+driver exposes the ports as `/dev/hvc*`. Each direction buffers up to 1 MiB
+and resumes pending transfers as the receiver drains them.
 
 ### Shared-memory byte channel
 

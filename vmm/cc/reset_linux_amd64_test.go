@@ -65,6 +65,14 @@ func TestResetReconstructsHardwarePreservesDisk(t *testing.T) {
 						t.Fatalf("reset exited: %+v", event)
 					}
 					if event.Kind == "reset" {
+						want := "uefi"
+						if cycle == 1 {
+							want = "acpi"
+						}
+						payload, ok := event.Payload.(map[string]any)
+						if !ok || payload["source"] != want || payload["rip"] == nil {
+							t.Fatalf("reset source and caller: %+v", event)
+						}
 						break
 					}
 				}

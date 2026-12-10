@@ -14,6 +14,7 @@ import (
 
 	binaryapi "github.com/tinyrange/trex/binary"
 	"github.com/tinyrange/trex/binary/androidboot"
+	"github.com/tinyrange/trex/binary/androidsparse"
 	"github.com/tinyrange/trex/binary/berkeleydb"
 	"github.com/tinyrange/trex/binary/elfmeta"
 	irixbinary "github.com/tinyrange/trex/binary/irix"
@@ -122,10 +123,12 @@ func Builtins() starlark.StringDict {
 		"mips_coff_message_lengths":    starlark.NewBuiltin("mips_coff_message_lengths", mipscoff.MessageLengthsBuiltin),
 		"apple_device_tree":            starlark.NewBuiltin("apple_device_tree", appleDeviceTreeBuiltin),
 		"encode_apple_device_tree":     starlark.NewBuiltin("encode_apple_device_tree", encodeAppleDeviceTreeBuiltin),
+		"encode_fdt":                   starlark.NewBuiltin("encode_fdt", encodeFDTBuiltin),
 		"arm64_disassemble":            starlark.NewBuiltin("arm64_disassemble", arm64DisassembleBuiltin),
 		"amd64_translate":              starlark.NewBuiltin("amd64_translate", amd64TranslateBuiltin),
 		"amd64_user_page_tables":       starlark.NewBuiltin("amd64_user_page_tables", amd64UserPageTablesBuiltin),
 		"android_boot":                 starlark.NewBuiltin("android_boot", androidboot.Builtin),
+		"android_sparse":               starlark.NewBuiltin("android_sparse", androidsparse.Builtin),
 		"berkeley_db":                  starlark.NewBuiltin("berkeley_db", berkeleydb.Builtin),
 		"prep_boot_image":              starlark.NewBuiltin("prep_boot_image", prepBootImageBuiltin),
 		"aix_volume_metadata":          starlark.NewBuiltin("aix_volume_metadata", aixVolumeMetadata),

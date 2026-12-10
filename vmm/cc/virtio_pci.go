@@ -340,39 +340,54 @@ func (v *virtioPCI) process(queue uint16) error {
 	if v.common[20]&0xcf != 15 || !q.ready {
 		return fmt.Errorf("virtio PCI: notification before driver ready")
 	}
-	avail, err := v.memory(q.avail, 4+uint64(q.size)*2, false)
-	if err != nil {
+	request := func(parts []virtioBuffer) (uint32, bool, error) {
+		if v.options.QueueRequest != nil {
+			return v.options.QueueRequest(queue, parts)
+		}
+		if v.options.Request == nil {
+			return 0, false, fmt.Errorf("virtio PCI: no request handler")
+		}
+		n, err := v.options.Request(parts)
+		return n, true, err
+	}
+	interrupt, err := processVirtioQueue(q, v.memory, request)
+	if err != nil || !interrupt {
 		return err
 	}
-	used, err := v.memory(q.used, 4+uint64(q.size)*8, true)
+	v.isr |= 1
+	vector := binary.LittleEndian.Uint16(v.queueConfig[queue][2:])
+	if vector >= v.options.QueueCount+1 {
+		return nil
+	}
+	v.pending |= 1 << vector
+	return v.deliverPending()
+}
+
+type virtioDMA func(uint64, uint64, bool) ([]byte, error)
+
+func processVirtioQueue(q *inputQueue, memory virtioDMA, request func([]virtioBuffer) (uint32, bool, error)) (bool, error) {
+	avail, err := memory(q.avail, 4+uint64(q.size)*2, false)
 	if err != nil {
-		return err
+		return false, err
+	}
+	used, err := memory(q.used, 4+uint64(q.size)*8, true)
+	if err != nil {
+		return false, err
 	}
 	index := binary.LittleEndian.Uint16(avail[2:])
 	if uint32(uint16(index-q.last)) > q.size {
-		return fmt.Errorf("virtio PCI: available ring overrun")
-	}
-	if q.last == index {
-		return nil
+		return false, fmt.Errorf("virtio: available ring overrun")
 	}
 	before := q.last
 	for q.last != index {
 		head := binary.LittleEndian.Uint16(avail[4+uint32(q.last)%q.size*2:])
-		parts, err := v.buffers(queue, head)
+		parts, err := readVirtioBuffers(q, memory, head)
 		if err != nil {
-			return err
+			return false, err
 		}
-		var n uint32
-		ready := true
-		if v.options.QueueRequest != nil {
-			n, ready, err = v.options.QueueRequest(queue, parts)
-		} else if v.options.Request != nil {
-			n, err = v.options.Request(parts)
-		} else {
-			return fmt.Errorf("virtio PCI: no request handler")
-		}
+		n, ready, err := request(parts)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if !ready {
 			break
@@ -384,15 +399,7 @@ func (v *virtioPCI) process(queue uint16) error {
 		q.written++
 		binary.LittleEndian.PutUint16(used[2:], q.written)
 	}
-	if q.last != before && binary.LittleEndian.Uint16(avail)&1 == 0 {
-		v.isr |= 1
-		vector := binary.LittleEndian.Uint16(v.queueConfig[queue][2:])
-		if vector < v.options.QueueCount+1 {
-			v.pending |= 1 << vector
-			return v.deliverPending()
-		}
-	}
-	return nil
+	return q.last != before && binary.LittleEndian.Uint16(avail)&1 == 0, nil
 }
 
 // poll retries pending asynchronous requests. A not-ready callback must leave
@@ -416,26 +423,25 @@ type virtioBuffer struct {
 	write bool
 }
 
-func (v *virtioPCI) buffers(queue, head uint16) ([]virtioBuffer, error) {
-	q := &v.queues[queue]
+func readVirtioBuffers(q *inputQueue, memory virtioDMA, head uint16) ([]virtioBuffer, error) {
 	var parts []virtioBuffer
 	var total uint64
 	seen := map[uint16]bool{}
 	for {
 		if uint32(head) >= q.size || seen[head] {
-			return nil, fmt.Errorf("virtio PCI: invalid descriptor chain")
+			return nil, fmt.Errorf("virtio: invalid descriptor chain")
 		}
 		seen[head] = true
-		d, err := v.memory(q.desc+uint64(head)*16, 16, false)
+		d, err := memory(q.desc+uint64(head)*16, 16, false)
 		if err != nil {
 			return nil, err
 		}
 		flags := binary.LittleEndian.Uint16(d[12:])
 		length := uint64(binary.LittleEndian.Uint32(d[8:]))
 		if flags&^uint16(3) != 0 || length > 8<<20 || total+length > 8<<20 {
-			return nil, fmt.Errorf("virtio PCI: unsupported flags/length")
+			return nil, fmt.Errorf("virtio: unsupported flags/length")
 		}
-		p, err := v.memory(binary.LittleEndian.Uint64(d), length, flags&2 != 0)
+		p, err := memory(binary.LittleEndian.Uint64(d), length, flags&2 != 0)
 		if err != nil {
 			return nil, err
 		}

@@ -332,6 +332,15 @@ func (p *pc) pollDevices() (time.Time, func() error, func(), error) {
 	var deadline time.Time
 	var deliver func() error
 	var commit func()
+	if p.goldfishFB != nil {
+		if err := p.goldfishFB.Poll(now); err != nil {
+			return time.Time{}, nil, nil, err
+		}
+		deadline = p.goldfishFB.Deadline()
+		if !deadline.IsZero() {
+			deliver, commit = p.cpu.Cancel, func() {}
+		}
+	}
 	rate := p.cmos[0xa] & 15
 	if p.cmos[0xb]&0x40 == 0 || rate < 3 || (p.hpet != nil && p.hpet.config&2 != 0) {
 		p.rtcNext = time.Time{}

@@ -16,6 +16,8 @@ type ARM64Boot struct {
 	MemorySize uint64
 	X          [31]uint64
 	System     map[uint16]uint64
+	// GuestDebugExceptions lets the guest handle architectural debug exceptions.
+	GuestDebugExceptions bool
 }
 
 // ARM64Load places a separate input directly in guest RAM without concatenating

@@ -1,6 +1,7 @@
 package cc
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -8,6 +9,34 @@ import (
 	"github.com/tinyrange/trex/emulator/cpu"
 	"j5.nz/cc/hypervisor"
 )
+
+// resetDetails observes the caller before the reset discards memory and registers.
+func (d *driver) resetDetails() map[string]any {
+	detail := map[string]any{"source": d.resetSource}
+	core := d.resetCPU
+	if core == nil {
+		return detail
+	}
+	r, err := core.Registers()
+	if err != nil {
+		return detail
+	}
+	detail["rip"] = r.Rip
+	detail["rsp"] = r.Rsp
+	s, err := core.SystemRegisters()
+	if err != nil || s.Cs.L == 0 {
+		return detail
+	}
+	var stack [128]byte
+	if err := (efiMemory{p: d.pc, system: &s}).ReadMemory(r.Rsp, stack[:], cpu.Read); err == nil {
+		words := make([]any, len(stack)/8)
+		for i := range words {
+			words[i] = binary.LittleEndian.Uint64(stack[i*8:])
+		}
+		detail["stack"] = words
+	}
+	return detail
+}
 
 // tripleFaultDetail is called only after all CPU execution has stopped. Keep
 // the observation bounded and read-only; KVM shutdown alone does not identify

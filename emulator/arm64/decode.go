@@ -39,6 +39,7 @@ const (
 	opTLBI
 	opBarrier
 	opAddressTranslate
+	opSPSelImmediate
 	opDAIFImmediate
 	opSystem
 	opCurrentEL
@@ -155,6 +156,8 @@ func classifyInstruction(i uint32) instructionClass {
 		return opBarrier
 	case i&0xffffffe0 == 0xd5087800 || i&0xffffffe0 == 0xd5087820: // AT S1E1R/W
 		return opAddressTranslate
+	case i&0xfffffeff == 0xd50040bf: // MSR SPSel,#0 or #1
+		return opSPSelImmediate
 	case i&0xfffff0df == 0xd50340df: // MSR DAIFSet/DAIFClr,#imm4
 		return opDAIFImmediate
 	case i&0xffd00000 == 0xd5100000: // MRS/MSR system register
@@ -207,6 +210,10 @@ func classifyInstruction(i uint32) instructionClass {
 		return opMultiplyAdd
 	case i&0x3a000000 == 0x28000000: // load/store pair
 		return opLoadStorePair
+	case i&0xffc00000 == 0xf9800000 || i&0xff000000 == 0xd8000000 ||
+		i&0xffe00c00 == 0xf8a00800 || i&0xffe00c00 == 0xf8800000:
+		// PRFM and PRFUM are hints. There is no guest data cache to prefetch.
+		return opNop
 	case i&0x3b000000 == 0x39000000 || i&0x3b000000 == 0x38000000:
 		return opLoadStore
 	case i&0x3b000000 == 0x18000000:

@@ -59,9 +59,7 @@ func (s *image) readSharedXattr(id uint32) (xattr, error) {
 	if value, ok := s.xattrs.Load(id); ok {
 		return value.(xattr), nil
 	}
-	if s.sharedXattr == 0 {
-		return xattr{}, fmt.Errorf("missing shared extended attribute area")
-	}
+	// A shared entry can be addressed relative to block zero.
 	offset := s.sharedXattr + uint64(id)*4
 	header, err := s.read(offset, 4)
 	if err != nil {

@@ -3,12 +3,19 @@ package cc
 import (
 	"encoding/binary"
 	"fmt"
+
 	"github.com/tinyrange/trex/emulator/cpu"
 
 	"j5.nz/cc/hypervisor"
 )
 
 const isaBridgeSlot = 7
+
+// The root bridge owns the bus's fixed I/O and memory apertures. It has no
+// child BARs or programmable decode.
+var pcHostBridgeConfig = [256]byte{
+	0: 0x34, 1: 0x12, 2: 0x00, 3: 0xcc, 8: 1, 11: 6,
+}
 
 // This PCI-to-ISA bridge permanently decodes the fixed PC peripherals.
 // Class 060100 lets the guest bind its generic ISA nexus.
@@ -74,9 +81,29 @@ func (p *pc) pciIO(ex hypervisor.X86Exit) error {
 			}
 			continue
 		}
+		if ex.Port >= 0xcfc && int(ex.Port)+len(data) <= 0xd00 {
+			if device := p.virtioDeviceAtConfig(p.pciAddress); device != nil {
+				offset := uint64(p.pciAddress&0xfc) + uint64(ex.Port-0xcfc)
+				if ex.Write {
+					if err := device.write(offset, len(data), loadLE(data, len(data))); err != nil {
+						return err
+					}
+				} else {
+					value, err := device.read(offset, len(data))
+					if err != nil {
+						return err
+					}
+					storeLE(data, len(data), value)
+				}
+				continue
+			}
+		}
 		for j := range data {
 			port := int(ex.Port) + j
 			value := byte(0xff)
+			if port >= 0xcfc && port <= 0xcff && p.hasVirtioPCI() && p.pciAddress&0xffffff00 == 0x80000000 {
+				value = pcHostBridgeConfig[int(p.pciAddress&0xfc)+port-0xcfc]
+			}
 			if port >= 0xcfc && port <= 0xcff && p.isaBridge && p.pciAddress&0xffffff00 == 0x80000000|isaBridgeSlot<<11 {
 				value = isaBridgeConfig[int(p.pciAddress&0xfc)+port-0xcfc]
 			}

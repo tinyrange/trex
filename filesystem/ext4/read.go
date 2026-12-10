@@ -100,7 +100,10 @@ func Read(source storage.Reader, options auto.Options) (*Volume, error) {
 	if v.incompat & ^uint32(0x2|0x40|0x80|0x200|0x2000) != 0 {
 		return nil, fmt.Errorf("ext4: unsupported incompatible features %#x (including journal recovery)", v.incompat)
 	}
-	if v.ro & ^uint32(0x1|0x2|0x8|0x10|0x20|0x40|0x400|0x1000) != 0 {
+	// SHARED_BLOCKS permits different inodes to reference the same physical
+	// blocks. A read-only lookup follows each inode's ordinary extent map.
+	const sharedBlocks = 0x4000
+	if v.ro & ^uint32(0x1|0x2|0x8|0x10|0x20|0x40|0x400|0x1000|sharedBlocks) != 0 {
 		return nil, fmt.Errorf("ext4: unsupported read-only features %#x", v.ro)
 	}
 	if v.incompat&0x80 != 0 {

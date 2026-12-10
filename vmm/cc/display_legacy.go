@@ -21,6 +21,9 @@ func (p *pc) displayMemory() []byte {
 	if p.legacyDisplay {
 		return p.ram[legacyDisplayAddress : legacyDisplayAddress+legacyDisplaySize]
 	}
+	if frame := p.goldfishDisplay(); frame != nil {
+		return frame
+	}
 	return p.framebuffer
 }
 

@@ -13,11 +13,16 @@ const (
 	Size    = 8 << 20
 	Pixels  = 4096
 	Magic   = 0x31465254 // "TRF1", ABI version 1
+
+	FormatBGRX   = 1
+	FormatMono   = 2
+	FormatRGB565 = 3
 )
 
 // Header words: magic, active, width, height, stride, pixel format.
-// Format 1 is BGRX; format 2 is monochrome, most-significant bit first,
-// with zero black and one white. Each row starts at its declared stride.
+// Format 1 is BGRX, format 2 is monochrome (most-significant bit first
+// with zero black), and format 3 is little-endian RGB565.
+// Each row starts at its declared stride.
 // The host supplies magic; the driver publishes active last. Pixels are normal
 // guest RAM. Capture must run while the guest CPU is stopped.
 func Capture(memory []byte) (*image.RGBA, error) {
@@ -42,9 +47,10 @@ func CaptureInto(memory []byte, dst *image.RGBA) (*image.RGBA, error) {
 		out.Pix = out.Pix[:int(w*h*4)]
 	}
 	for y := uint64(0); y < h; y++ {
-		if format == 2 {
-			src := memory[Pixels+y*stride : Pixels+y*stride+(w+7)/8]
-			dst := out.Pix[int(y)*out.Stride:]
+		src := memory[Pixels+y*stride:]
+		dst := out.Pix[int(y)*out.Stride:]
+		switch format {
+		case FormatMono:
 			for x := uint64(0); x < w; x++ {
 				var value byte
 				if src[x/8]&(0x80>>(x%8)) != 0 {
@@ -52,12 +58,16 @@ func CaptureInto(memory []byte, dst *image.RGBA) (*image.RGBA, error) {
 				}
 				dst[x*4], dst[x*4+1], dst[x*4+2], dst[x*4+3] = value, value, value, 255
 			}
-			continue
-		}
-		src := memory[Pixels+y*stride : Pixels+y*stride+w*4]
-		dst := out.Pix[int(y)*out.Stride:]
-		for x := 0; x < len(src); x += 4 {
-			dst[x], dst[x+1], dst[x+2], dst[x+3] = src[x+2], src[x+1], src[x], 255
+		case FormatRGB565:
+			for x := uint64(0); x < w; x++ {
+				pixel := binary.LittleEndian.Uint16(src[x*2:])
+				r, g, b := byte(pixel>>11), byte(pixel>>5&63), byte(pixel&31)
+				dst[x*4], dst[x*4+1], dst[x*4+2], dst[x*4+3] = r<<3|r>>2, g<<2|g>>4, b<<3|b>>2, 255
+			}
+		case FormatBGRX:
+			for x := uint64(0); x < w*4; x += 4 {
+				dst[x], dst[x+1], dst[x+2], dst[x+3] = src[x+2], src[x+1], src[x], 255
+			}
 		}
 	}
 	compositeCursor(out, memory)
@@ -101,10 +111,15 @@ func Snapshot(memory, previous []byte) ([]byte, bool, error) {
 }
 
 func validPixelLayout(w, h, stride uint64, format uint32, available int) bool {
-	minimum := w * 4
-	if format == 2 {
+	var minimum uint64
+	switch format {
+	case FormatBGRX:
+		minimum = w * 4
+	case FormatMono:
 		minimum = (w + 7) / 8
-	} else if format != 1 {
+	case FormatRGB565:
+		minimum = w * 2
+	default:
 		return false
 	}
 	return w != 0 && h != 0 && w <= MaxWidth && h <= MaxHeight && stride >= minimum && stride*h <= uint64(available)
