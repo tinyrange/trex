@@ -12,7 +12,7 @@ import (
 
 func init() {
 	auto.Register("ufs", 30, func(p []byte, r storage.Reader, o auto.Options) (auto.View, error) {
-		matches := false
+		_, matches := nextLabelOffset(adapter.File(r))
 		for _, offset := range []int64{8192, 65536} {
 			if r.Size() < offset+1376 {
 				continue
@@ -55,7 +55,7 @@ func AutoView(source storage.Reader, o auto.Options) (auto.View, error) {
 			once.Do(func() {
 				mu.Lock()
 				defer mu.Unlock()
-				children, err := directoryEntries(current, parent, r.order, remaining, r.inode, r.modern)
+				children, err := directoryEntries(current, parent, r.order, remaining, r.inode, r.modern, r.directoryBlockSize())
 				if err != nil {
 					resultErr = err
 					return

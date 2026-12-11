@@ -106,6 +106,7 @@ type qemuDriver struct {
 	result        chan vmmapi.Result
 	channels      map[string]channelpkg.ByteChannel
 	gdb           channelpkg.ByteChannel
+	ethernet      []*ethernetLink
 	exports       []*qemuNBDExport
 	exportMu      sync.Mutex
 	exportsClosed bool
@@ -352,6 +353,20 @@ func startQEMU(parent context.Context, backend *qemuBackend, machine vmmapi.Mach
 		}
 	}
 	for _, network := range machine.Networks {
+		if network.Kind == "ethernet" {
+			stream, child, err := inheritedSocket(network.Name)
+			if err != nil {
+				_ = qmpParent.Close()
+				return fail(err)
+			}
+			driver.extra = append(driver.extra, child)
+			driver.ethernet = append(driver.ethernet, connectEthernet(stream, network.Switch.Connect()))
+			args = append(args, "-netdev", fmt.Sprintf("socket,id=%s,fd=%d", network.Name, 2+len(driver.extra)))
+			if !backend.hasNetworkDevice(network.Name) {
+				args = append(args, "-device", "e1000,netdev="+network.Name+",mac="+net.HardwareAddr(network.MAC[:]).String())
+			}
+			continue
+		}
 		if backend.hasNetdev(network.Name) {
 			continue
 		}
@@ -532,6 +547,17 @@ func inheritedSocket(name string) (channelpkg.ByteChannel, *os.File, error) {
 	return connection, child, nil
 }
 
+func (b *qemuBackend) hasNetworkDevice(id string) bool {
+	for _, d := range b.devices {
+		for _, p := range d.properties {
+			if p.name == "netdev" && p.value == id {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func qemuConfiguredArgs(backend *qemuBackend) []string {
 	var args []string
 	for _, audiodev := range backend.audiodevs {
@@ -573,6 +599,9 @@ func (d *qemuDriver) cleanupLaunch() {
 func (d *qemuDriver) releaseTransports() {
 	d.transportOnce.Do(func() {
 		d.cancel()
+		for _, link := range d.ethernet {
+			link.close()
+		}
 		d.recordMu.Lock()
 		if d.recording != nil {
 			_ = d.recording.Close()

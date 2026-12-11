@@ -27,7 +27,8 @@ const (
 type sunFFS struct {
 	order                            binary.ByteOrder
 	blockSize, inodeStart, dataStart int
-	solaris                          bool
+	solaris, nextStep                bool
+	directoryBlock, summaryFrags     int
 	image                            []byte
 	used                             []bool
 	next                             int
@@ -39,13 +40,21 @@ type sunFFS struct {
 }
 
 func buildSun(ctx context.Context, entries []unixfs.Entry, opts BuildOptions) (storage.Reader, error) {
-	if opts.Extra != 0 || opts.Size <= 0 || opts.Size%(sunFPG*sunFrag) != 0 || opts.Size > 128<<20 {
-		return nil, fmt.Errorf("sun FFS: specify capacity in whole 2 MiB cylinder groups up to 128 MiB")
+	limit := int64(128 << 20)
+	if opts.Layout == "nextstep" {
+		limit = 1 << 30
+	}
+	if opts.Extra != 0 || opts.Size <= 0 || opts.Size%(sunFPG*sunFrag) != 0 || opts.Size > limit {
+		return nil, fmt.Errorf("sun FFS: specify capacity in whole 2 MiB cylinder groups up to %d MiB", limit>>20)
 	}
 	b := sunFFS{order: binary.BigEndian, image: make([]byte, opts.Size), used: make([]bool, opts.Size/sunFrag), entries: entries,
 		inodes: map[string]int{}, children: map[string][]string{}, links: map[int]int{}, stamp: opts.Timestamp}
-	b.blockSize, b.inodeStart = 4096, 28
+	b.blockSize, b.inodeStart, b.directoryBlock = 4096, 28, 512
+	if opts.Layout == "nextstep" {
+		b.blockSize, b.inodeStart, b.directoryBlock = 8192, 32, 1024
+	}
 	b.solaris = opts.Layout == "solaris-sparc" || opts.Layout == "solaris-x86"
+	b.nextStep = opts.Layout == "nextstep"
 	if opts.Layout == "solaris-x86" || opts.Layout == "sun386i" || opts.Layout == "ultrix" {
 		b.order = binary.LittleEndian
 	}
@@ -64,7 +73,10 @@ func buildSun(ctx context.Context, entries []unixfs.Entry, opts BuildOptions) (s
 			b.used[g*sunFPG+i] = true
 		}
 	}
-	b.used[b.dataStart] = true // cylinder summary array, one fragment
+	b.summaryFrags = (groups*16 + sunFrag - 1) / sunFrag
+	for i := 0; i < b.summaryFrags; i++ {
+		b.used[b.dataStart+i] = true
+	}
 	ino := 2
 	for _, e := range entries {
 		if e.UID > 65535 || e.GID > 65535 || e.Major > 255 || e.Minor > 255 || len(e.Xattrs) > 0 {
@@ -148,7 +160,7 @@ func (b *sunFFS) directory(e unixfs.Entry) ([]byte, error) {
 			return fmt.Errorf("name too long")
 		}
 		size := (8 + len(name) + 1 + 3) &^ 3
-		if rem := 512 - len(data)%512; rem < size {
+		if rem := b.directoryBlock - len(data)%b.directoryBlock; rem < size {
 			b.order.PutUint16(data[last+4:], uint16(len(data)-last+rem))
 			data = append(data, make([]byte, rem)...)
 		}
@@ -167,7 +179,7 @@ func (b *sunFFS) directory(e unixfs.Entry) ([]byte, error) {
 			return nil, err
 		}
 	}
-	padding := (-len(data)) & 511
+	padding := (-len(data)) & (b.directoryBlock - 1)
 	b.order.PutUint16(data[last+4:], uint16(len(data)-last+padding))
 	return append(data, make([]byte, padding)...), nil
 }
@@ -275,7 +287,7 @@ func (b *sunFFS) finish(nextInode int) {
 	sb := b.image[8192 : 8192+2048]
 	put := func(pos int, v int) { b.order.PutUint32(sb[pos:], uint32(v)) }
 	// Cylinder groups are unstaggered, 16 cylinders of 8 tracks x 32 sectors.
-	for key, v := range map[int]int{8: 16, 12: 24, 16: b.inodeStart, 20: b.dataStart, 28: -1, 32: int(b.stamp), 36: len(b.used), 40: len(b.used) - (b.dataStart-16)*groups - 17, 44: groups, 48: b.blockSize, 52: sunFrag, 56: b.blockSize / sunFrag, 60: 5, 64: 4, 68: 60, 72: -b.blockSize, 76: -sunFrag, 80: bits.TrailingZeros(uint(b.blockSize)), 84: 10, 88: 1, 92: 256, 96: bits.TrailingZeros(uint(b.blockSize / sunFrag)), 100: 1, 104: 2048, 108: -b.blockSize / 16, 112: bits.TrailingZeros(uint(b.blockSize / 16)), 116: b.blockSize / 4, 120: b.blockSize / 128, 124: 2, 152: b.dataStart, 156: sunFrag, 160: 2048, 164: 8, 168: 32, 172: 256, 176: 16 * groups, 180: 16, 184: sunIPG, 188: sunFPG, 132: 32, 136: 1, 1356: -1, 1360: 8, 1372: 0x11954} {
+	for key, v := range map[int]int{8: 16, 12: 24, 16: b.inodeStart, 20: b.dataStart, 28: -1, 32: int(b.stamp), 36: len(b.used), 40: len(b.used) - (b.dataStart-16)*groups - 16 - b.summaryFrags, 44: groups, 48: b.blockSize, 52: sunFrag, 56: b.blockSize / sunFrag, 60: 5, 64: 4, 68: 60, 72: -b.blockSize, 76: -sunFrag, 80: bits.TrailingZeros(uint(b.blockSize)), 84: 10, 88: 1, 92: 256, 96: bits.TrailingZeros(uint(b.blockSize / sunFrag)), 100: 1, 104: 2048, 108: -b.blockSize / 16, 112: bits.TrailingZeros(uint(b.blockSize / 16)), 116: b.blockSize / 4, 120: b.blockSize / 128, 124: 2, 152: b.dataStart, 156: b.summaryFrags * sunFrag, 160: 2048, 164: 8, 168: 32, 172: 256, 176: 16 * groups, 180: 16, 184: sunIPG, 188: sunFPG, 132: 32, 136: 1, 1356: -1, 1360: 8, 1372: 0x11954} {
 		put(key, v)
 	}
 	b.order.PutUint64(sb[1340:], uint64(b.blockSize-1))
@@ -288,6 +300,13 @@ func (b *sunFFS) finish(nextInode int) {
 			put(1336, 32)
 		}
 		put(state, int(uint32(0x7c269d38)-b.stamp))
+	}
+	if b.nextStep {
+		// NeXT UFS uses these words for the legacy spare fields. The
+		// kernel clears the fragment high-water mark on mounting.
+		put(132, 0)
+		put(136, 0)
+		sb[209] = 1 // FS_STATE_CLEAN
 	}
 	fpb := b.blockSize / sunFrag
 	var totals [4]int

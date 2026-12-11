@@ -439,6 +439,13 @@ func (f StarFactory) run(life, apply context.Context, req StartRequest, guest *s
 		}
 		if console, ok := value(info, "console").(channel.ByteChannel); ok {
 			serial := &serialConsole{link: console, changed: make(chan struct{})}
+			if delay := value(info, "serial_input_delay_ms"); delay != nil {
+				var ms int
+				if err := starlark.AsInt(delay, &ms); err != nil || ms < 0 || ms > 1000 {
+					return nil, errors.New("serial_input_delay_ms must be between zero and 1000")
+				}
+				serial.inputDelay = time.Duration(ms) * time.Millisecond
+			}
 			surface := Surface{ID: "serial", Name: "Serial console", Kind: "terminal", Terminal: serial}
 			if value(info, "terminal") == starlark.String("vt220") {
 				surface.Name, surface.Columns, surface.Rows = "OPA0 · VT220", 80, 24
@@ -579,13 +586,14 @@ func (f StarFactory) run(life, apply context.Context, req StartRequest, guest *s
 }
 
 type serialConsole struct {
-	link    channel.ByteChannel
-	mu      sync.Mutex
-	writeMu sync.Mutex
-	text    []byte
-	end     uint64
-	changed chan struct{}
-	closed  bool
+	inputDelay time.Duration
+	link       channel.ByteChannel
+	mu         sync.Mutex
+	writeMu    sync.Mutex
+	text       []byte
+	end        uint64
+	changed    chan struct{}
+	closed     bool
 }
 
 func (s *serialConsole) read() {
@@ -704,7 +712,25 @@ func (s *serialConsole) Input(ctx context.Context, text string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return channel.WriteAll(s.link, []byte(text))
+	data := []byte(text)
+	if s.inputDelay == 0 || len(data) < 2 {
+		return channel.WriteAll(s.link, data)
+	}
+	tick := time.NewTicker(s.inputDelay)
+	defer tick.Stop()
+	for i := range data {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-tick.C:
+			}
+		}
+		if err := channel.WriteAll(s.link, data[i:i+1]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // machineStopped reads why a recipe's machine stopped. A power-off is

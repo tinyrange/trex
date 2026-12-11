@@ -28,7 +28,7 @@ func Build(ctx context.Context, input []unixfs.Entry, options BuildOptions) (sto
 		return nil, fmt.Errorf("ffs: capacity must be between zero and 32 GiB")
 	}
 	switch options.Layout {
-	case "raw", "openbsd", "sun", "sun386i", "solaris-sparc", "solaris-x86", "ultrix":
+	case "raw", "openbsd", "sun", "sun386i", "solaris-sparc", "solaris-x86", "ultrix", "nextstep":
 	default:
 		return nil, fmt.Errorf("ffs: unsupported layout %q", options.Layout)
 	}

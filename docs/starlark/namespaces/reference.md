@@ -5131,6 +5131,12 @@ Opens a bounded Apple pbze chunk stream as a lazy read-only file using native LZ
 
 Opens chunked Apple installer payloads as a lazy read-only concatenated file. Validates decoded/stored chunk lengths, XZ indexes and final short-chunk framing; stored chunks are borrowed. Uses a 64 MiB decoded cache and 64 MiB per-chunk bound. Optional nonnegative replay_cache_bytes adds a byte-bounded volatile indexed S2 cache of verified decoded chunks. Replay and decoded retention use independent 64 KiB blocks, avoiding whole-chunk work on small reads; first XZ verification still covers the complete original chunk. No eager reads or host intermediates. The returned file.stats dictionary separates cumulative successful xz_chunks/xz_bytes from replay_blocks/replay_bytes and includes decoded_cache/replay_cache counters; snapshots under concurrent reads are observational, not transactional. The budget charges exact retained encoded allocations; transient decode buffers are additional. Zero disables it. Omitted maximum_bytes has no total decoded ceiling; explicit positive limits are enforced. Read complete contents to force XZ checksums. Parse the resulting CPIO separately.
 
+### `archive.qnx_demo_boot`
+
+`archive.qnx_demo_boot(file) -> record`
+
+Opens the sector-encoded boot area of a QNX 4.05 network demo floppy and verifies its loader checksum. The boot field exposes the decoded byte-pair stream. with_boot(data) returns a new floppy after a same-size edit to the loaded program, preserving the boot sectors and ramdisk. The compressed stream must fit the original boot area.
+
 ### `archive.rar`
 
 `archive.rar(file, maximum_entries=100000) -> RAR archive`
@@ -6487,6 +6493,18 @@ Creates an ELF execution capability for shell.run(executable=...). Recognizes st
 
 Creates an in-process machine for the input's supported architecture, using native instruction execution and modeled Windows API callbacks. Instruction and memory limits bound execution; this is not a QEMU VM.
 
+### `emulator.pdp10`
+
+`emulator.pdp10(pack, secondary=None) -> record`
+
+Starts the DEC KS10 bootstrap from an RP06 pack. A second pack can be attached as unit 1. Pass writable block overlays for guest disk changes. The console is a byte channel. run(instructions) returns the stop reason, PC, accumulators and most recent page fault. read_words(address, count) reads physical memory without performing guest bus operations.
+
+### `emulator.pdp11`
+
+`emulator.pdp11(disks) -> record`
+
+Boots a PDP-11/45 from the first of one to eight RK05 packs. Each machine gets private writable media. Access the console byte channel and call run(instructions) for a bounded execution step returning reason and pc.
+
 ### `emulator.plugin`
 
 `emulator.plugin(install, name='plugin', state=None, attrs=None) -> plugin`
@@ -6755,7 +6773,7 @@ Builds a FAT32 volume from a directory and requested layout options. It produces
 
 `filesystem.ffs_build(entries, size=0, extra=0, layout='raw', timestamp=1700000000) -> file`
 
-Builds a sparse FFS1 root from Unix entry dictionaries, preserving ownership, special permissions, symlinks, hardlinks and BSD device numbers. Payload readers are borrowed. Raw layout is for FreeBSD/NetBSD. Openbsd adds an MBR and disklabel. The sun layout creates historical 4 KiB Sun FFS. The solaris-sparc and solaris-x86 layouts create 8 KiB UFS for a Solaris root slice. The ultrix layout builds historical little-endian 8 KiB FFS for Ultrix/VAX. Sun layouts require an explicit capacity in 2 MiB increments, up to 128 MiB. Size is filesystem capacity excluding the OpenBSD prefix; zero estimates capacity. Capacity and total file payload are bounded to 32 GiB. No host extraction, mounting or mkfs.
+Builds a sparse FFS1 root from Unix entry dictionaries, preserving ownership, special permissions, symlinks, hardlinks and BSD device numbers. Payload readers are borrowed. Raw layout is for FreeBSD/NetBSD. Openbsd adds an MBR and disklabel. The sun layout creates historical 4 KiB Sun FFS. The solaris-sparc and solaris-x86 layouts create 8 KiB UFS for a Solaris root slice. The ultrix layout builds historical little-endian 8 KiB FFS for Ultrix/VAX. The nextstep layout builds 8 KiB big-endian FFS with 1024-byte directory records for a NeXT disk. Historical layouts take an explicit capacity in 2 MiB increments up to 128 MiB, or 1 GiB for nextstep. Size is filesystem capacity excluding the OpenBSD prefix; zero estimates capacity. Capacity and total file payload are bounded to 32 GiB. No host extraction, mounting or mkfs.
 
 ### `filesystem.fossil_build`
 
@@ -6822,6 +6840,12 @@ Reads Alcohol MDS v1 descriptor metadata, including sessions, track geometry, pr
 `filesystem.mtree(file, maximum_entries=100000) -> list[record]`
 
 Reads a bounded BSD mtree metadata manifest natively, including /set and /unset defaults, directory descent and parent navigation, full ./ paths, line continuations, comments and octal or common escaped characters. Returns path/attributes records with metadata values preserved as strings, including Apple extensions. Bounds input, logical lines, records, expanded attributes and paths; rejects duplicates, malformed escapes and parent traversal. Does not read the described files, follow links or mutate a filesystem.
+
+### `filesystem.next_pc_disk`
+
+`filesystem.next_pc_disk(root, label, boot1, boot2) -> file`
+
+Builds a dedicated NeXT Intel IDE disk from a UFS root, a 560-byte dlV3 CD label and both vendor boot stages. Places the PC label at sector 15 and the secondary loader in both boot slots.
 
 ### `filesystem.ntfs`
 
@@ -6943,7 +6967,7 @@ Parses a UDF filesystem into directory and file views. Symbolic links expose dec
 
 `filesystem.ufs(file, maximum_entries=1M, maximum_blocks=1M) -> record`
 
-Reads historical and 4.4BSD UFS1, UFS2 and NetBSD UFS2EA in either byte order, checking superblocks at byte8192 or byte65536. UFS2 uses 256-byte inodes and 64-bit pointers; UFS1 uses 128-byte inodes and 32-bit pointers. The declared inode format selects old 16-bit ownership/16-bit directory name lengths or modern 32-bit ownership/typed directories and inline symlinks. Checks fragment/cylinder-group geometry, inode and data ranges, 512-byte directory records, dot entries, directory type/inode agreement, duplicate names and directory cycles. Returns entries, paths, find(path), block_size, fragment_size, groups and inode_format. Entries preserve inode identity, mode, link count, ownership, timestamps, flags, device number and borrowed data views. Reads 12 direct blocks and single/double/triple indirect pointers; zero pointers remain sparse zeroes. maximum_blocks bounds mapping work; maximum_entries bounds reachable paths. Hard-linked files share data, symlinks are not followed and device nodes are metadata only. Unknown inode formats, extended-attribute enumeration and journal replay remain unsupported. filesystem.ffs_build separately constructs FFS1 roots. Nested archives require separate decoders.
+Reads historical and 4.4BSD UFS1, UFS2 and NetBSD UFS2EA in either byte order, checking superblocks at byte8192 or byte65536. Recognizes NeXT dlV3 CD and Intel PC labels, 1024-byte NeXT directory records and flagged fast symlinks. UFS2 uses 256-byte inodes and 64-bit pointers; UFS1 uses 128-byte inodes and 32-bit pointers. The declared inode format selects old 16-bit ownership/16-bit directory name lengths or modern 32-bit ownership/typed directories and inline symlinks. Checks fragment/cylinder-group geometry, inode and data ranges, 512-byte directory records, dot entries, directory type/inode agreement, duplicate names and directory cycles. Returns entries, paths, find(path), block_size, fragment_size, groups and inode_format. Entries preserve inode identity, mode, link count, ownership, timestamps, flags, device number and borrowed data views. Reads 12 direct blocks and single/double/triple indirect pointers; zero pointers remain sparse zeroes. maximum_blocks bounds mapping work; maximum_entries bounds reachable paths. Hard-linked files share data, symlinks are not followed and device nodes are metadata only. Unknown inode formats, extended-attribute enumeration and journal replay remain unsupported. filesystem.ffs_build separately constructs FFS1 roots. Nested archives require separate decoders.
 
 ### `filesystem.ultrix_disk`
 
@@ -6962,6 +6986,12 @@ Reads the eight-slot DEC/Ultrix disk label at byte16312, validating magic, activ
 `filesystem.vhdx(file) -> VHDX disk`
 
 Parses a VHDX container and exposes its logical disk contents. This unwraps the virtual-disk format; parse the returned disk's partitions/filesystems separately.
+
+### `filesystem.vmdk_stream`
+
+`filesystem.vmdk_stream(file) -> file`
+
+Opens a standalone streamOptimized VMDK as a random-access disk. Reads compressed grains on demand and returns zeroes for unallocated sectors.
 
 ### `filesystem.xfs`
 

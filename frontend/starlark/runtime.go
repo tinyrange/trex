@@ -46,6 +46,7 @@ import (
 	"github.com/tinyrange/trex/archive/pacman"
 	"github.com/tinyrange/trex/archive/pbze"
 	"github.com/tinyrange/trex/archive/pbzx"
+	"github.com/tinyrange/trex/archive/qnxdemo"
 	"github.com/tinyrange/trex/archive/rar"
 	"github.com/tinyrange/trex/archive/rms"
 	"github.com/tinyrange/trex/archive/sevenzip"
@@ -106,6 +107,7 @@ import (
 	filesystemufs "github.com/tinyrange/trex/filesystem/ufs"
 	filesystemultrix "github.com/tinyrange/trex/filesystem/ultrix"
 	filesystemvhdx "github.com/tinyrange/trex/filesystem/vhdx"
+	filesystemvmdk "github.com/tinyrange/trex/filesystem/vmdk"
 	filesystemxfs "github.com/tinyrange/trex/filesystem/xfs"
 	"github.com/tinyrange/trex/filesystem/yaffs2"
 	acpistar "github.com/tinyrange/trex/firmware/acpi/star"
@@ -176,6 +178,7 @@ func dataBuiltins() starlark.StringDict {
 				"vmsbackup_blocks":    starlark.NewBuiltin("vmsbackup_blocks", vmsbackup.BlocksBuiltin),
 				"vmsbackup":           starlark.NewBuiltin("vmsbackup", vmsbackup.FilesBuiltin),
 				"bff":                 starlark.NewBuiltin("bff", bff.Builtin),
+				"qnx_demo_boot":       starlark.NewBuiltin("qnx_demo_boot", qnxdemo.Builtin),
 				"ibm9020_rld":         starlark.NewBuiltin("ibm9020_rld", ibm9020.RelocationsBuiltin),
 				"ibmi_save":           starlark.NewBuiltin("ibmi_save", ibmisave.Builtin),
 				"rms_variable":        starlark.NewBuiltin("rms_variable", rms.VariableBuiltin),
@@ -338,6 +341,7 @@ func predeclared() starlark.StringDict {
 				"hfs_build":            starlark.NewBuiltin("hfs_build", filesystemhfs.BuildBuiltin),
 				"hfs_classic_build":    starlark.NewBuiltin("hfs_classic_build", filesystemhfs.ClassicBuildBuiltin),
 				"ufs":                  starlark.NewBuiltin("ufs", filesystemufs.Builtin),
+				"next_pc_disk":         starlark.NewBuiltin("next_pc_disk", filesystemufs.NeXTPCDiskBuiltin),
 				"ods2":                 starlark.NewBuiltin("ods2", filesystemods2.Builtin),
 				"ods2_restore_image":   starlark.NewBuiltin("ods2_restore_image", filesystemods2.RestoreBuiltin),
 				"ultrix_label":         starlark.NewBuiltin("ultrix_label", filesystemultrix.Builtin),
@@ -392,6 +396,7 @@ func predeclared() starlark.StringDict {
 				"udf":                  starlark.NewBuiltin("udf", filesystemudf.UDFBuiltin),
 				"chd":                  starlark.NewBuiltin("chd", filesystemchd.Builtin),
 				"vhdx":                 starlark.NewBuiltin("vhdx", filesystemvhdx.VHDXBuiltin),
+				"vmdk_stream":          starlark.NewBuiltin("vmdk_stream", filesystemvmdk.Builtin),
 				"android_super":        starlark.NewBuiltin("android_super", androidlp.Builtin),
 			},
 		},
