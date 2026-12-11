@@ -22,6 +22,7 @@ var qemuKeyAliases = map[string]string{
 	"control":   "ctrl",
 	"enter":     "ret",
 	"escape":    "esc",
+	"space":     "spc",
 	"page_down": "pgdn",
 	"page_up":   "pgup",
 }

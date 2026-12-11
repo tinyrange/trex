@@ -197,6 +197,9 @@ func (b *qemuBackend) Validate(machine vmmapi.Machine) []vmmapi.ValidationIssue 
 		}
 	}
 	for index, network := range machine.Networks {
+		if network.Kind == "ethernet" && (network.Switch == nil || b.hasNetdev(network.Name) || !qemuAtomName.MatchString(network.Name)) {
+			issues = append(issues, vmmapi.ValidationIssue{Code: "qemu.ethernet", Field: fmt.Sprintf("networks[%d]", index), Message: "ethernet requires a switch and its own netdev ID"})
+		}
 		if network.Kind == "bridge" && !b.hasNetdev(network.Name) {
 			issues = append(issues, vmmapi.ValidationIssue{Code: "qemu.bridge", Field: fmt.Sprintf("networks[%d]", index), Message: "bridge networking requires a qemu.netdev specification with the matching id"})
 		}
@@ -241,7 +244,7 @@ func qemuCapabilities() []string {
 		"debugger.gdb", "disk", "disk.bus.auto", "disk.bus.floppy", "disk.bus.ide", "disk.bus.virtio", "disk.bus.nvme", "disk.geometry.chs",
 		"disk.snapshot", "disk.media.replace", "display.capturable", "display.interactive", "extension.qemu.v1",
 		"input.key", "input.pointer", "input.text", "lifecycle.pause", "lifecycle.powerdown",
-		"lifecycle.reset", "lifecycle.stop", "network.bridge", "network.nat", "screenshot", "video.record",
+		"lifecycle.reset", "lifecycle.stop", "network.bridge", "network.ethernet", "network.nat", "screenshot", "video.record",
 	}
 	if runtime.GOOS == "linux" {
 		capabilities = append(capabilities, "boot.linux")

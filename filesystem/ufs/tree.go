@@ -11,10 +11,10 @@ import (
 // Both on-disk UFS and BSD dump records use this directory layout.
 // lookup must return an immutable inode view; symlinks are not followed.
 func Walk(root Entry, order binary.ByteOrder, maximumEntries int, lookup func(uint32) (Entry, error)) ([]Entry, error) {
-	return walk(root, order, maximumEntries, lookup, false)
+	return walk(root, order, maximumEntries, lookup, false, 512)
 }
 
-func walk(root Entry, order binary.ByteOrder, maximumEntries int, lookup func(uint32) (Entry, error), modern bool) ([]Entry, error) {
+func walk(root Entry, order binary.ByteOrder, maximumEntries int, lookup func(uint32) (Entry, error), modern bool, directoryBlock int) ([]Entry, error) {
 	if maximumEntries < 1 || root.Inode != 2 || root.Data == nil {
 		return nil, fmt.Errorf("ufs: invalid tree root or limits")
 	}
@@ -31,7 +31,7 @@ func walk(root Entry, order binary.ByteOrder, maximumEntries int, lookup func(ui
 	seenDirs := map[uint32]bool{2: true}
 	for next := 0; next < len(queue); next++ {
 		current := queue[next]
-		children, err := directoryEntries(current.entry, current.parent, order, maximumEntries-len(entries), lookup, modern)
+		children, err := directoryEntries(current.entry, current.parent, order, maximumEntries-len(entries), lookup, modern, directoryBlock)
 		if err != nil {
 			return nil, err
 		}
@@ -50,21 +50,21 @@ func walk(root Entry, order binary.ByteOrder, maximumEntries int, lookup func(ui
 }
 
 // directoryEntries validates one directory without descending into children.
-func directoryEntries(directory Entry, parent uint32, order binary.ByteOrder, maximumEntries int, lookup func(uint32) (Entry, error), modern bool) ([]Entry, error) {
+func directoryEntries(directory Entry, parent uint32, order binary.ByteOrder, maximumEntries int, lookup func(uint32) (Entry, error), modern bool, directoryBlock int) ([]Entry, error) {
 	entries := []Entry{}
 	file := directory.Data
-	if file.Size()%512 != 0 {
-		return nil, fmt.Errorf("ufs: directory length is not a multiple of 512")
+	if file.Size()%int64(directoryBlock) != 0 {
+		return nil, fmt.Errorf("ufs: directory length is not a multiple of %d", directoryBlock)
 	}
 	seenNames := map[string]bool{}
 	dots := 0
-	for offset := int64(0); offset < file.Size(); offset += 512 {
-		var block [512]byte
+	block := make([]byte, directoryBlock)
+	for offset := int64(0); offset < file.Size(); offset += int64(directoryBlock) {
 		if _, err := starfile.ReadFullAt(file, block[:], offset); err != nil {
 			return nil, err
 		}
-		for pos := 0; pos < 512; {
-			if 512-pos < 8 {
+		for pos := 0; pos < directoryBlock; {
+			if directoryBlock-pos < 8 {
 				return nil, fmt.Errorf("ufs: truncated directory header")
 			}
 			inode := order.Uint32(block[pos:])
@@ -75,7 +75,7 @@ func directoryEntries(directory Entry, parent uint32, order binary.ByteOrder, ma
 				dirtype = block[pos+6]
 				namesize = int(block[pos+7])
 			}
-			if length < 8 || length%4 != 0 || length > 512-pos {
+			if length < 8 || length%4 != 0 || length > directoryBlock-pos {
 				return nil, fmt.Errorf("ufs: invalid directory record length")
 			}
 			if inode != 0 {

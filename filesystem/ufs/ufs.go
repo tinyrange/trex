@@ -33,11 +33,18 @@ type reader struct {
 	limit                                                                uint64
 	remaining                                                            int
 	cache                                                                map[uint32]Entry
-	modern, solaris                                                      bool
+	modern, solaris, next                                                bool
 	ufs2                                                                 bool
 	inodeSize, pointerSize, directOffset, indirectOffset                 uint64
 	inodeFormat                                                          int32
 	maxSymlink                                                           uint64
+}
+
+func (r *reader) directoryBlockSize() int {
+	if r.next {
+		return 1024
+	}
+	return 512
 }
 
 func (r *reader) rangeOK(offset, size uint64) bool {
@@ -175,7 +182,12 @@ func (r *reader) inode(number uint32) (Entry, error) {
 	if e.Links == 0 {
 		return e, fmt.Errorf("ufs: directory references unlinked inode")
 	}
-	if e.Kind == "symlink" && r.modern && size < r.maxSymlink {
+	// NeXT's IC_FASTLINK flag explicitly selects the 60-byte pointer union.
+	fastLink := e.Kind == "symlink" && r.next && e.Flags&1 != 0
+	if fastLink && size > 60 {
+		return e, fmt.Errorf("ufs: oversized NeXT inline symlink in inode %d", number)
+	}
+	if fastLink || e.Kind == "symlink" && r.modern && size < r.maxSymlink {
 		// Short links occupy the direct/indirect pointer area, not disk blocks.
 		e.Data = &starfile.Bytes{Data: append([]byte(nil), raw[r.directOffset:r.directOffset+size]...)}
 	} else if e.Kind == "file" || e.Kind == "directory" || e.Kind == "symlink" {
@@ -206,7 +218,7 @@ func Open(file starfile.File, maximumEntries, maximumBlocks int) (*Volume, error
 	if err != nil {
 		return nil, err
 	}
-	entries, err := walk(root, r.order, maximumEntries, r.inode, r.modern)
+	entries, err := walk(root, r.order, maximumEntries, r.inode, r.modern, r.directoryBlockSize())
 	if err != nil {
 		return nil, err
 	}
@@ -216,6 +228,14 @@ func Open(file starfile.File, maximumEntries, maximumBlocks int) (*Volume, error
 func openReader(file starfile.File, maximumEntries, maximumBlocks int) (*reader, Entry, error) {
 	if maximumEntries < 1 || maximumBlocks < 1 || file.Size() < 8192+1376 {
 		return nil, Entry{}, fmt.Errorf("ufs: invalid input or limits")
+	}
+	_, next := nextLabelOffset(file)
+	if next {
+		root, err := nextRoot(file)
+		if err != nil {
+			return nil, Entry{}, err
+		}
+		file = root
 	}
 	var sb [1376]byte
 	var order binary.ByteOrder
@@ -241,7 +261,7 @@ func openReader(file starfile.File, maximumEntries, maximumBlocks int) (*reader,
 	if order == nil {
 		return nil, Entry{}, fmt.Errorf("ufs: expected UFS1/UFS2 superblock")
 	}
-	r := reader{file: file, order: order, block: order.Uint32(sb[48:]), fragment: order.Uint32(sb[52:]), groups: order.Uint32(sb[44:]), ipg: order.Uint32(sb[184:]), fpg: order.Uint32(sb[188:]), inodeBase: order.Uint32(sb[16:]), groupOffset: order.Uint32(sb[24:]), groupMask: order.Uint32(sb[28:]), remaining: maximumBlocks, cache: map[uint32]Entry{}}
+	r := reader{file: file, next: next, order: order, block: order.Uint32(sb[48:]), fragment: order.Uint32(sb[52:]), groups: order.Uint32(sb[44:]), ipg: order.Uint32(sb[184:]), fpg: order.Uint32(sb[188:]), inodeBase: order.Uint32(sb[16:]), groupOffset: order.Uint32(sb[24:]), groupMask: order.Uint32(sb[28:]), remaining: maximumBlocks, cache: map[uint32]Entry{}}
 	r.inodeSize, r.pointerSize, r.directOffset, r.indirectOffset = 128, 4, 40, 88
 	r.ufs2 = magic != 0x11954
 	if r.ufs2 {
